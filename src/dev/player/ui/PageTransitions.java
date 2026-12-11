@@ -47,13 +47,15 @@ public final class PageTransitions {
     /** Swaps to a deeper page: adds to on top if needed, animates, removes from; onEnd may be null. */
     public static ValueAnimator forward(ViewGroup container, View from, View to, Runnable onEnd) {
         attach(container, from, to, true);
-        return run(container, from, to, true, 0f, 1f, DURATION, Ease.ACCEL_DECEL, true, onEnd);
+        return run(container, from, to, true, 0f, 1f, DURATION, Ease.ACCEL_DECEL, true, onEnd,
+                from.getLayerType(), to.getLayerType());
     }
 
     /** Swaps back to a shallower page: adds to below from if needed, animates, removes from; onEnd may be null. */
     public static ValueAnimator back(ViewGroup container, View from, View to, Runnable onEnd) {
         attach(container, from, to, false);
-        return run(container, from, to, false, 0f, 1f, DURATION, Ease.ACCEL_DECEL, true, onEnd);
+        return run(container, from, to, false, 0f, 1f, DURATION, Ease.ACCEL_DECEL, true, onEnd,
+                from.getLayerType(), to.getLayerType());
     }
 
     /** Starts a finger-driven back transition; feed it progress and then release it. */
@@ -71,6 +73,7 @@ public final class PageTransitions {
     public static final class BackDrag {
         private final ViewGroup container;
         private final View from, to;
+        private final int fromLayer, toLayer;
         private float progress;
         private boolean done;
         private ValueAnimator anim;
@@ -79,6 +82,11 @@ public final class PageTransitions {
             container = c;
             this.from = from;
             this.to = to;
+            // Both pages fade and scale under the finger: draw them through hardware layers for the whole drag.
+            fromLayer = from.getLayerType();
+            toLayer = to.getLayerType();
+            from.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            to.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             setProgress(0);
         }
 
@@ -98,7 +106,7 @@ public final class PageTransitions {
             done = true;
             boolean commit = shouldCommit(progress, velocityPxPerSec);
             anim = run(container, from, to, false, progress, commit ? 1f : 0f, commit ? COMMIT_MS : CANCEL_MS,
-                    Ease.ACCEL_DECEL, commit, onEnd == null ? null : () -> onEnd.accept(commit));
+                    Ease.ACCEL_DECEL, commit, onEnd == null ? null : () -> onEnd.accept(commit), fromLayer, toLayer);
             return commit;
         }
 
@@ -107,6 +115,8 @@ public final class PageTransitions {
             if (anim != null) anim.cancel();
             if (done) return;
             done = true;
+            from.setLayerType(fromLayer, null);
+            to.setLayerType(toLayer, null);
             finish(container, from, to, false);
         }
     }
@@ -133,8 +143,7 @@ public final class PageTransitions {
     }
 
     private static ValueAnimator run(ViewGroup c, View from, View to, boolean fwd, float t0, float t1, long ms,
-                                     TimeInterpolator ip, boolean commit, Runnable onEnd) {
-        final int fromLayer = from.getLayerType(), toLayer = to.getLayerType();
+                                     TimeInterpolator ip, boolean commit, Runnable onEnd, int fromLayer, int toLayer) {
         from.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         to.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         ValueAnimator a = ValueAnimator.ofFloat(t0, t1);
