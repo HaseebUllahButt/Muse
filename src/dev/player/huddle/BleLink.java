@@ -66,11 +66,16 @@ final class BleLink {
     static final UUID SERVICE = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a001");
     private static final UUID KEY_CHAR = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a002");
     private static final UUID INFO_CHAR = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a003");
+    /** Guest -> host, sealed: the guest's internet addresses, so the host can open its side of the path. */
+    private static final UUID CAND_CHAR = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a004");
     private static final int MAKER = 0xFFFF;       // "no company" id, used for tests and private signals
 
     /** What the host shares after the private exchange. */
     static final class Info {
         List<String> lan = new ArrayList<>();
+        /** Direct internet link: the host's addresses ("ip:port") and the shared secret for it. */
+        List<String> udp = new ArrayList<>();
+        byte[] udpSecret;
         int port, psm;
         String ssid, pass;
         int freq;
@@ -78,7 +83,13 @@ final class BleLink {
 
     interface Found { void on(String rid, String name, int port, BluetoothDevice dev); }
     interface Got { void on(Info info); }   // null = failed
-    interface HostInfo { Info now(); }
+    interface HostInfo {
+        Info now();
+        /** A guest sent its internet addresses: start opening the path to them. */
+        default void guestUdp(List<String> addresses) { }
+    }
+    /** Guest: its own internet addresses, made just before the exchange. */
+    interface Mine { List<String> udp(); }
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -89,6 +100,8 @@ final class BleLink {
     private AdvertiseCallback advCb;
     private BluetoothGattServer server;
     private final Map<String, byte[]> replies = Collections.synchronizedMap(new HashMap<>());
+    /** Host: the key agreed with each guest, to open what the guest sends next. */
+    private final Map<String, byte[]> keys = Collections.synchronizedMap(new HashMap<>());
 
     BleLink(Context c) {
         app = c.getApplicationContext();
@@ -163,7 +176,9 @@ final class BleLink {
 
     /** Connects to the host over Bluetooth and gets its link details in private. */
     @SuppressLint("MissingPermission")
-    void fetch(BluetoothDevice dev, Got got) {
+    void fetch(BluetoothDevice dev, Got got) { fetch(dev, null, got); }
+
+    void fetch(BluetoothDevice dev, Mine mine, Got got) {
         if (!usable()) { got.on(null); return; }
         final KeyPair kp;
         try { kp = newKeys(); } catch (Exception e) { got.on(null); return; }
@@ -191,12 +206,29 @@ final class BleLink {
                 if (!gatt.writeCharacteristic(k)) main.post(fail);
             }
             @Override public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic c, int status) {
+                if (CAND_CHAR.equals(c.getUuid())) { finish(gatt, got1); return; }
                 BluetoothGattCharacteristic i = gatt.getService(SERVICE).getCharacteristic(INFO_CHAR);
                 if (status != BluetoothGatt.GATT_SUCCESS || i == null || !gatt.readCharacteristic(i)) main.post(fail);
             }
+            private Info got1;
             @Override public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic c, int status) {
                 byte[] v = c.getValue();
                 Info info = status == BluetoothGatt.GATT_SUCCESS ? open(kp, v) : null;
+                // Send our own internet addresses back, sealed with the same key, then finish.
+                BluetoothGattCharacteristic cand = gatt.getService(SERVICE).getCharacteristic(CAND_CHAR);
+                List<String> my = mine == null ? null : mine.udp();
+                if (info != null && cand != null && my != null && !my.isEmpty() && got1 == null) {
+                    got1 = info;
+                    byte[] sealed = sealFor(kp, v, new JSONArray(my).toString());
+                    if (sealed != null) {
+                        cand.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                        cand.setValue(sealed);
+                        if (gatt.writeCharacteristic(cand)) return;      // finish in onCharacteristicWrite
+                    }
+                }
+                finish(gatt, info);
+            }
+            private void finish(BluetoothGatt gatt, Info info) {
                 main.post(() -> {
                     if (done[0]) return;
                     done[0] = true;
@@ -219,8 +251,15 @@ final class BleLink {
         server = app.getSystemService(BluetoothManager.class).openGattServer(app, new BluetoothGattServerCallback() {
             @Override public void onCharacteristicWriteRequest(BluetoothDevice d, int req, BluetoothGattCharacteristic c,
                                                                boolean prepared, boolean needReply, int off, byte[] v) {
-                byte[] reply = KEY_CHAR.equals(c.getUuid()) ? seal(v, info.now()) : null;
-                if (reply != null) replies.put(d.getAddress(), reply);
+                if (CAND_CHAR.equals(c.getUuid())) {
+                    List<String> theirs = openCandidates(keys.get(d.getAddress()), v);
+                    if (theirs != null) info.guestUdp(theirs);
+                    if (needReply) server.sendResponse(d, req, theirs != null ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
+                    return;
+                }
+                byte[][] keyOut = new byte[1][];
+                byte[] reply = KEY_CHAR.equals(c.getUuid()) ? seal(v, info.now(), keyOut) : null;
+                if (reply != null) { replies.put(d.getAddress(), reply); keys.put(d.getAddress(), keyOut[0]); }
                 if (needReply) server.sendResponse(d, req, reply != null ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
             }
             @Override public void onCharacteristicReadRequest(BluetoothDevice d, int req, int off, BluetoothGattCharacteristic c) {
@@ -229,7 +268,7 @@ final class BleLink {
                 server.sendResponse(d, req, BluetoothGatt.GATT_SUCCESS, off, Arrays.copyOfRange(all, off, all.length));
             }
             @Override public void onConnectionStateChange(BluetoothDevice d, int status, int state) {
-                if (state == BluetoothProfile.STATE_DISCONNECTED) replies.remove(d.getAddress());
+                if (state == BluetoothProfile.STATE_DISCONNECTED) { replies.remove(d.getAddress()); keys.remove(d.getAddress()); }
             }
         });
         if (server == null) return;
@@ -238,6 +277,8 @@ final class BleLink {
                 BluetoothGattCharacteristic.PERMISSION_WRITE));
         s.addCharacteristic(new BluetoothGattCharacteristic(INFO_CHAR, BluetoothGattCharacteristic.PROPERTY_READ,
                 BluetoothGattCharacteristic.PERMISSION_READ));
+        s.addCharacteristic(new BluetoothGattCharacteristic(CAND_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE));
         server.addService(s);
 
         byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
@@ -277,13 +318,15 @@ final class BleLink {
     }
 
     /** Host: guest key in, sealed reply out: [len][host key][12-byte nonce][sealed JSON]. */
-    private static byte[] seal(byte[] guestKey, Info info) {
+    private static byte[] seal(byte[] guestKey, Info info, byte[][] keyOut) {
         try {
             if (guestKey == null || guestKey.length < 32 || guestKey.length > 200 || info == null) return null;
             KeyPair kp = newKeys();
             byte[] mine = kp.getPublic().getEncoded();
             byte[] key = agree(kp, guestKey);
+            keyOut[0] = key;
             JSONObject j = new JSONObject();
+            if (!info.udp.isEmpty()) { j.put("udp", new JSONArray(info.udp)); j.put("us", android.util.Base64.encodeToString(info.udpSecret, android.util.Base64.NO_WRAP)); }
             j.put("lan", new JSONArray(info.lan));
             j.put("port", info.port);
             j.put("psm", info.psm);
@@ -323,11 +366,45 @@ final class BleLink {
             info.ssid = j.optString("ssid", null);
             info.pass = j.optString("pass", null);
             info.freq = j.optInt("freq");
+            JSONArray udp = j.optJSONArray("udp");
+            for (int i = 0; udp != null && i < udp.length(); i++) info.udp.add(udp.getString(i));
+            String us = j.optString("us", "");
+            if (!us.isEmpty()) info.udpSecret = android.util.Base64.decode(us, android.util.Base64.NO_WRAP);
             return info;
         } catch (Exception e) {
             Log.w(TAG, "open", e);
             return null;
         }
+    }
+
+    /** Guest: seals text for the host with the key from the host's reply v. [12-byte nonce][sealed]. */
+    private static byte[] sealFor(KeyPair kp, byte[] v, String text) {
+        try {
+            int kl = v[0] & 0xff;
+            byte[] key = agree(kp, Arrays.copyOfRange(v, 1, 1 + kl));
+            byte[] nonce = new byte[12];
+            new SecureRandom().nextBytes(nonce);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+            byte[] ct = c.doFinal(text.getBytes(StandardCharsets.UTF_8));
+            byte[] out = new byte[12 + ct.length];
+            System.arraycopy(nonce, 0, out, 0, 12);
+            System.arraycopy(ct, 0, out, 12, ct.length);
+            return out.length <= 240 ? out : null;
+        } catch (Exception e) { return null; }
+    }
+
+    /** Host: opens a guest's sealed address list. Null if it is not from that guest. */
+    private static List<String> openCandidates(byte[] key, byte[] v) {
+        try {
+            if (key == null || v == null || v.length < 29) return null;
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, Arrays.copyOfRange(v, 0, 12)));
+            JSONArray a = new JSONArray(new String(c.doFinal(Arrays.copyOfRange(v, 12, v.length)), StandardCharsets.UTF_8));
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < a.length() && i < 8; i++) out.add(a.getString(i));
+            return out;
+        } catch (Exception e) { return null; }
     }
 
     private static byte[] agree(KeyPair mine, byte[] theirs) throws Exception {

@@ -39,6 +39,8 @@ public final class Discovery {
         public final String rid;
         public String name, host, ssid, pass;
         int freq;                          // Wi-Fi Direct channel of the host, MHz
+        java.util.List<String> udp;        // host's internet addresses for the direct link
+        byte[] udpSecret;
         public int port;
         long seen;
         /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
@@ -67,6 +69,17 @@ public final class Discovery {
     private String ownRid;
     final BleLink ble;
     private String groupSsid, groupPass;
+    /** Direct internet link (host): our addresses, the secret, and what to do with a guest's addresses. */
+    private volatile java.util.function.Supplier<java.util.List<String>> udpMine;
+    private volatile byte[] udpSecret;
+    private volatile java.util.function.Consumer<java.util.List<String>> udpGuest;
+
+    void setUdp(java.util.function.Supplier<java.util.List<String>> mine, byte[] secret,
+                java.util.function.Consumer<java.util.List<String>> onGuest) {
+        udpMine = mine;
+        udpSecret = secret;
+        udpGuest = onGuest;
+    }
     private int groupFreq;     // our Wi-Fi Direct group, shared only in private
 
     private String advName;
@@ -286,15 +299,23 @@ public final class Discovery {
         int port = advPort;
         if (rid == null) return;
         try {                                          // Bluetooth is extra: a failure must not stop the Huddle
-            ble.advertise(rid, port, name, () -> {
-                BleLink.Info i = new BleLink.Info();
-                i.lan = BleLink.localAddresses();
-                i.port = port;
-                i.ssid = groupSsid;
-                i.pass = groupPass;
-                i.freq = groupFreq;
-                i.psm = btListener == null ? 0 : btListener.psm;
-                return i;
+            ble.advertise(rid, port, name, new BleLink.HostInfo() {
+                @Override public BleLink.Info now() {
+                    BleLink.Info i = new BleLink.Info();
+                    i.lan = BleLink.localAddresses();
+                    i.port = port;
+                    i.ssid = groupSsid;
+                    i.pass = groupPass;
+                    i.freq = groupFreq;
+                    i.psm = btListener == null ? 0 : btListener.psm;
+                    java.util.function.Supplier<java.util.List<String>> u = udpMine;
+                    if (u != null && udpSecret != null) { i.udp = u.get(); i.udpSecret = udpSecret; }
+                    return i;
+                }
+                @Override public void guestUdp(java.util.List<String> a) {
+                    java.util.function.Consumer<java.util.List<String>> g = udpGuest;
+                    if (g != null) g.accept(a);
+                }
             });
         } catch (RuntimeException e) { Log.w(TAG, "no Bluetooth signal", e); }
     }
@@ -369,7 +390,9 @@ public final class Discovery {
     // ---- Joining (guest) ----
 
     /** Gets the host's addresses and Wi-Fi Direct password over Bluetooth, if it was found that way. */
-    void prepare(Room r, Runnable done) {
+    void prepare(Room r, Runnable done) { prepare(r, null, done); }
+
+    void prepare(Room r, BleLink.Mine mine, Runnable done) {
         if (r.lan != null) { done.run(); return; }
         if (r.dev == null) {
             if (!ble.usable()) { done.run(); return; }
@@ -379,18 +402,20 @@ public final class Discovery {
                 if (over[0]) return;
                 over[0] = true;
                 if (!scanning) ble.stopScan();
-                if (r.dev != null) prepare(r, done); else done.run();
+                if (r.dev != null) prepare(r, mine, done); else done.run();
             };
             ble.startScan((rid, name, port, dev) -> { if (rid.equals(r.rid)) { r.dev = dev; finish.run(); } });
             main.postDelayed(finish, 8000);
             return;
         }
-        ble.fetch(r.dev, info -> {
+        ble.fetch(r.dev, mine, info -> {
             if (info != null) {
                 r.lan = info.lan;
                 if (info.port > 0) r.port = info.port;
                 r.ssid = info.ssid;
                 r.freq = info.freq;
+                r.udp = info.udp;
+                r.udpSecret = info.udpSecret;
                 r.pass = info.pass;
                 r.psm = info.psm;
             }

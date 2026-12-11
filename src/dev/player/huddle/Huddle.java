@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 
+import dev.player.huddle.core.Udp;
 import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.Files;
 import dev.player.huddle.core.GuestCore;
@@ -20,6 +21,7 @@ import dev.player.library.Song;
 import dev.player.playback.Player;
 
 import java.io.File;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -228,6 +230,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (h != null) h.acceptLink(link); else link.close();
             });
             player.setExact(true);                    // exact timing: everyone follows what this phone really plays
+            startHostUdp();
             player.addListener(this);
             announceTrack();
             main.post(hostTick);
@@ -269,17 +272,100 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 else bluetooth.run();
             });
         };
+        // Different networks: a direct path over the internet, opened from both ends at once.
+        Udp gu = startGuestUdp();
+        Runnable internet = () -> {
+            if (role != JOINING) return;
+            if (gu == null || r.udp == null || r.udp.isEmpty() || r.udpSecret == null) { direct.run(); return; }
+            gu.setSecret(r.udpSecret);
+            lastMessage = "Connecting over the internet…";
+            fire();
+            List<InetSocketAddress> theirs = addresses(r.udp);
+            new Thread(() -> {
+                InetSocketAddress ok = null;
+                try { ok = gu.punch(theirs, 8000); } catch (InterruptedException ignored) { }
+                InetSocketAddress a = ok;
+                main.post(() -> {
+                    if (role != JOINING) return;
+                    Log.i(TAG, a == null ? "no direct internet path to " + r.udp : "direct internet path open to " + a);
+                    if (a == null) { direct.run(); return; }
+                    connect("Internet", r.port, gu.dialer(a), direct);
+                });
+            }, "huddle-punch").start();
+        };
         // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
-        Runnable viaBluetooth = () -> discovery.prepare(r, () -> {
+        Runnable viaBluetooth = () -> discovery.prepare(r, () -> guestCands, () -> {
             if (role != JOINING) return;
             if (onlyBluetooth) { bluetooth.run(); return; }               // test: skip every Wi-Fi path
             if (onlyDirect) { direct.run(); return; }                     // test: skip shared Wi-Fi
-            tryEach(r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan), r.port, direct);
+            tryEach(r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan), r.port, internet);
         });
         if (onlyBluetooth || onlyDirect) { viaBluetooth.run(); return; }
         // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links.
         if (r.host != null) connect(r.host, r.port, viaBluetooth);
         else viaBluetooth.run();
+    }
+
+    // ---- Direct internet link ----
+
+    private Udp hostUdp, guestUdp;
+    private volatile List<String> hostCands = new ArrayList<>(), guestCands = new ArrayList<>();
+
+    /** Host: opens the port other phones punch through to, and learns our internet address. */
+    private void startHostUdp() {
+        try {
+            Udp u = new Udp();
+            byte[] secret = new byte[16];
+            new java.security.SecureRandom().nextBytes(secret);
+            u.setSecret(secret);
+            u.setAccept(link -> { HostCore h = host; if (h != null) h.acceptLink(link); else link.close(); });
+            hostUdp = u;
+            hostCands = localCands(u.port());
+            new Thread(() -> { hostCands = withPublic(u, localCands(u.port())); Log.i(TAG, "internet addresses " + hostCands.size()); }, "huddle-stun").start();
+            discovery.setUdp(() -> hostCands, secret, theirs -> new Thread(() -> {
+                try {
+                    InetSocketAddress ok = u.punch(addresses(theirs), 15000);
+                    Log.i(TAG, ok == null ? "no direct internet path to a guest" : "direct internet path open to " + ok);
+                } catch (InterruptedException ignored) { }
+            }, "huddle-punch").start());
+        } catch (Exception e) { Log.w(TAG, "no internet link", e); }
+    }
+
+    /** Guest: a port of our own, and our internet address, ready before the Bluetooth exchange ends. */
+    private Udp startGuestUdp() {
+        if (guestUdp != null) { guestUdp.close(); guestUdp = null; }
+        try {
+            Udp u = new Udp();
+            guestUdp = u;
+            guestCands = localCands(u.port());
+            new Thread(() -> guestCands = withPublic(u, localCands(u.port())), "huddle-stun").start();
+            return u;
+        } catch (Exception e) { Log.w(TAG, "no internet link", e); return null; }
+    }
+
+    private static List<String> localCands(int port) {
+        List<String> out = new ArrayList<>();
+        for (String ip : BleLink.localAddresses()) out.add(ip + ":" + port);
+        return out;
+    }
+
+    private static List<String> withPublic(Udp u, List<String> local) {
+        List<String> out = new ArrayList<>(local);
+        for (InetSocketAddress a : u.publicAddresses(1500)) {
+            String t = a.getAddress().getHostAddress() + ":" + a.getPort();
+            if (!out.contains(t)) out.add(0, t);
+        }
+        return out;
+    }
+
+    private static List<InetSocketAddress> addresses(List<String> text) {
+        List<InetSocketAddress> out = new ArrayList<>();
+        for (String t : text) {
+            int c = t.lastIndexOf(':');
+            if (c <= 0) continue;
+            try { out.add(new InetSocketAddress(t.substring(0, c), Integer.parseInt(t.substring(c + 1)))); } catch (Exception ignored) { }
+        }
+        return out;
     }
 
     /** Tries each address in turn (2 s each), then runs onFail. */
@@ -363,6 +449,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.removeCallbacks(hostTick);
             player.removeListener(this);
             player.setExact(false);
+            discovery.setUdp(null, null, null);
+            if (hostUdp != null) { hostUdp.close(); hostUdp = null; }
             host.close();
             host = null;
             discovery.stopAdvertise();
@@ -382,6 +470,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void endGuest() {
         BtLink.unboost();
+        if (guestUdp != null) { guestUdp.close(); guestUdp = null; }
         main.removeCallbacks(guestTick);
         player.setRemote(null);
         player.syncSpeed(1f);
@@ -1052,6 +1141,47 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (i.getBooleanExtra("huddle_kick_all", false)) for (Person p : people()) if (!p.me) remove(p);
         if (i.getBooleanExtra("huddle_deny_all", false)) for (HostCore.Member m : requests()) deny(m);
         if (i.getBooleanExtra("huddle_allow_all", false)) for (HostCore.Member m : requests()) allow(m);
+        if (i.getBooleanExtra("huddle_net", false)) new Thread(() -> {     // test: what the internet link would use
+            try {
+                Udp u = new Udp();
+                Log.i(TAG, "net: local " + BleLink.localAddresses() + ", public " + u.publicAddresses(2000) + " " + u.lastStunError);
+                StringBuilder b = new StringBuilder("net: interfaces");
+                try {
+                    for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces()))
+                        b.append(' ').append(ni.getName()).append(ni.isUp() ? "+" : "-").append(java.util.Collections.list(ni.getInetAddresses()).size());
+                } catch (Exception e) { b.append(" error ").append(e); }
+                Log.i(TAG, b.toString());
+                long t0 = System.currentTimeMillis();
+                try (java.net.Socket so = new java.net.Socket()) { so.connect(new InetSocketAddress("1.1.1.1", 80), 4000); Log.i(TAG, "net: tcp ok " + (System.currentTimeMillis() - t0) + " ms"); }
+                catch (Exception e) { Log.i(TAG, "net: tcp failed " + e); }
+                // Plain UDP checks: a DNS question to 8.8.8.8 (port 53), and a STUN question over IPv6.
+                try (java.net.DatagramSocket d = new java.net.DatagramSocket()) {
+                    d.setSoTimeout(3000);
+                    byte[] q = { 0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 6, 'g', 'o', 'o', 'g', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1 };
+                    d.send(new java.net.DatagramPacket(q, q.length, new InetSocketAddress("8.8.8.8", 53)));
+                    java.net.DatagramPacket r = new java.net.DatagramPacket(new byte[512], 512);
+                    d.receive(r);
+                    Log.i(TAG, "net: udp 53 ok, " + r.getLength() + " bytes");
+                } catch (Exception e) { Log.i(TAG, "net: udp 53 failed " + e); }
+                for (String host : new String[] { "stun.l.google.com", "stun.cloudflare.com" }) {
+                    try (java.net.DatagramSocket d = new java.net.DatagramSocket()) {
+                        d.setSoTimeout(3000);
+                        for (java.net.InetAddress ad : java.net.InetAddress.getAllByName(host)) {
+                            byte[] q = new byte[20];
+                            q[1] = 1; q[4] = 0x21; q[5] = 0x12; q[6] = (byte) 0xA4; q[7] = 0x42;
+                            int port = host.contains("google") ? 19302 : 3478;
+                            try {
+                                d.send(new java.net.DatagramPacket(q, 20, new InetSocketAddress(ad, port)));
+                                java.net.DatagramPacket r = new java.net.DatagramPacket(new byte[512], 512);
+                                d.receive(r);
+                                Log.i(TAG, "net: stun " + host + " " + (ad instanceof java.net.Inet6Address ? "v6" : "v4") + " ok");
+                            } catch (Exception e) { Log.i(TAG, "net: stun " + host + " " + (ad instanceof java.net.Inet6Address ? "v6" : "v4") + " failed " + e.getClass().getSimpleName()); }
+                        }
+                    } catch (Exception e) { Log.i(TAG, "net: stun " + host + " " + e); }
+                }
+                u.close();
+            } catch (Exception e) { Log.w(TAG, "net", e); }
+        }).start();
         if (i.hasExtra("huddle_only_direct")) onlyDirect = i.getBooleanExtra("huddle_only_direct", false);
         if (i.hasExtra("huddle_only_bt")) onlyBluetooth = i.getBooleanExtra("huddle_only_bt", false);
         if (i.getBooleanExtra("huddle_join_any", false)) joinFirstFound(30);
