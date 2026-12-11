@@ -876,7 +876,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private void preloadArt(Song s) {
         if (s == null) return;
         int coverPx = Math.round(Math.min(cover.getWidth(), cover.getHeight()) - 2 * Ui.dp(8f));
-        if (coverPx > 0) art.load(s, coverPx, b -> { });
+        // The cover bitmap is big: start its upload to the GPU now, so the first frame of the open does not pay for it.
+        if (coverPx > 0) art.load(s, coverPx, b -> { if (b != null) b.prepareToDraw(); });
         art.load(s, BG_ART_PX, b -> { });
         art.load(s, MINI_ART_PX, b -> { });
     }
@@ -895,7 +896,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     @Override public void onTrackChanged(Song song, int direction) {
         long t0 = android.os.SystemClock.uptimeMillis();
         try { onTrackChanged0(song, direction); } finally {
-            android.util.Log.d("SmoothT", "MainScreen.onTrackChanged " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+            android.util.Log.w("SmoothT", "MainScreen.onTrackChanged " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
         }
     }
 
@@ -1200,7 +1201,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             swipeChange = true;
             long t0 = android.os.SystemClock.uptimeMillis();
             player.playAt(index);
-            android.util.Log.d("SmoothT", "playAt total " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+            android.util.Log.w("SmoothT", "playAt total " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
         }
         @Override public void onCategory(int direction) {
             if (direction > 0) player.nextCategory(); else player.prevCategory();

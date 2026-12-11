@@ -153,6 +153,18 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     /** Shows the home page with no animation. */
     public void showHome() {
         hideKeyboard();
+        Page old = stack.isEmpty() ? null : stack.get(0);
+        if (old != null && old.kind == HOME && !animating && libVersion == Library.get().version()) {
+            // Reuse the home page (it rebuilds itself when its data changes): no rebuild, and no layout at all
+            // when it is already the only page.
+            if (stack.size() == 1 && host.getChildCount() == 1 && host.getChildAt(0) == old.view) return;
+            host.removeAllViews();
+            stack.clear();
+            stack.add(old);
+            host.addView(old.view);
+            configureBar(old);
+            return;
+        }
         host.removeAllViews();
         stack.clear();
         Page home = newPage(HOME, null);
@@ -576,6 +588,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         Item it = p.items.get(pos);
         launchPage = p;
         launchPos = it.song != null ? pos : -1;
+        launchAt = android.os.SystemClock.uptimeMillis();
         if (p.kind == SEARCH && it.recent == null) saveRecent(p);
         if (it.click != null) { it.click.run(); return; }
         if (it.queueIndex >= 0) { Player.get().playAt(it.queueIndex); return; }
@@ -682,6 +695,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private java.util.function.Consumer<Song> songPressed;
     private Page launchPage;
     private int launchPos = -1;
+    private long launchAt;
 
     /** Called when a finger lands on a song row (the main screen preloads its art). */
     public void setOnSongPressed(java.util.function.Consumer<Song> c) { songPressed = c; }
@@ -695,6 +709,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         int pos = launchPos;
         launchPage = null;
         launchPos = -1;
+        if (android.os.SystemClock.uptimeMillis() - launchAt > 1000) return false; // not from this tap
         return p != null && pos >= 0 && stack.contains(p) && p.list.getRowArtRect(pos, relativeTo, out);
     }
 

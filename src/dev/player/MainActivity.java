@@ -137,16 +137,5 @@ public class MainActivity extends Activity {
             getWindow().setBackgroundDrawable((f & 2) != 0 ? null : new android.graphics.drawable.ColorDrawable(0xFF000000));
             screen.applyDebugFlags(f);
         }
-        // Debug only: --es debug_folder /storage/XXXX/Music sets the music folder without the system picker.
-        if (i != null && i.hasExtra("debug_folder") && screen != null) {
-            String f = i.getStringExtra("debug_folder");
-            if (f != null && !MusicFolders.get(this).contains(f)) {
-                java.util.Set<String> set = MusicFolders.get(this);
-                set.add(f);
-                Prefs.get(this).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
-                Library.get().reload(this, null);
-            }
-            if (MusicFolders.isChosen(this)) screen.hidePermissionScreen();
-        }
     }
 }
