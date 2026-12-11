@@ -123,8 +123,6 @@ public class MainActivity extends Activity {
         // Debug only: --ei debug_shrink_dp 180 pretends the screen is that much shorter (small-phone check).
         if (i != null && i.hasExtra("debug_shrink_dp") && screen != null)
             screen.setDebugShrink(Math.round(i.getIntExtra("debug_shrink_dp", 0) * getResources().getDisplayMetrics().density));
-        // Debug only: --ez debug_over_lock true shows the app above the lock screen (timing tests on a locked phone).
-        if (i != null && i.getBooleanExtra("debug_over_lock", false)) { setShowWhenLocked(true); setTurnScreenOn(true); }
         // Debug only: --es debug_folder /storage/XXXX/Music sets the music folder without the system picker.
         if (i != null && i.hasExtra("debug_folder") && screen != null) {
             String f = i.getStringExtra("debug_folder");
