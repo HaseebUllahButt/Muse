@@ -3,17 +3,26 @@ package dev.player.library;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.net.Uri;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 
+import dev.player.Prefs;
+
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +38,12 @@ public final class Library {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayList<Runnable> listeners = new ArrayList<>();
     private final ArrayList<Runnable> waiting = new ArrayList<>();
-    private boolean loaded, loading;
+    private boolean loaded, loading, reloadAgain;
+    private int version, hidden;
+    private boolean scannedWithPermission;
+    private Context app;
+    private ContentObserver observer;
+    private final Runnable rescan = () -> { if (loaded && app != null && hasPermission(app)) start(app, null); };
 
     private List<Song> songs = Collections.emptyList();
     private List<Album> albums = Collections.emptyList();
@@ -38,6 +52,11 @@ public final class Library {
     private Map<Long, Song> byId = Collections.emptyMap();
     private Map<Long, Album> albumById = Collections.emptyMap();
     private Map<String, Folder> folderByPath = Collections.emptyMap();
+    private List<Group> genres = Collections.emptyList(), years = Collections.emptyList(),
+            albumArtists = Collections.emptyList();
+    private Map<String, Artist> artistByKey = Collections.emptyMap();
+    private Map<String, FolderNode> nodeByPath = Collections.emptyMap();
+    private FolderNode folderRoot;
 
     private Library() {}
 
@@ -57,7 +76,7 @@ public final class Library {
 
     /** Loads once; runs done (may be null) on the main thread when ready. */
     public void load(Context c, Runnable done) {
-        if (loaded && !loading) { if (done != null) main.post(done); return; }
+        if (loaded && !loading && (scannedWithPermission || !hasPermission(c))) { if (done != null) main.post(done); return; }
         start(c, done);
     }
 
@@ -66,6 +85,15 @@ public final class Library {
 
     /** True once the first scan has finished. */
     public boolean isLoaded() { return loaded; }
+
+    /** True while a scan runs. */
+    public boolean isLoading() { return loading; }
+
+    /** Goes up by one after every finished scan, so views can tell if their data is stale. */
+    public int version() { return version; }
+
+    /** Songs left out by the short-song and excluded-folder settings in the last scan. */
+    public int hiddenCount() { return hidden; }
 
     /** Adds a callback run on the main thread after every (re)load. */
     public void addListener(Runnable r) { if (!listeners.contains(r)) listeners.add(r); }
@@ -94,38 +122,120 @@ public final class Library {
     /** The folder a song is in, or null. */
     public Folder folderOf(Song s) { return s == null ? null : folderByPath.get(s.folder); }
 
+    /** Genres by name; songs without a genre are in "Unknown genre" at the end. */
+    public List<Group> genres() { return genres; }
+
+    /** Years, newest first; "Unknown year" last. */
+    public List<Group> years() { return years; }
+
+    /** Album artists by name, each with its albums. */
+    public List<Group> albumArtists() { return albumArtists; }
+
+    /** The album with this id, or null. */
+    public Album album(long id) { return albumById.get(id); }
+
+    /** The artist with this name (any case), or null. */
+    public Artist artist(String name) { return name == null ? null : artistByKey.get(name.toLowerCase(Locale.ROOT)); }
+
+    /** The group of this kind and name, or null. */
+    public Group group(int kind, String name) {
+        List<Group> list = kind == Group.GENRE ? genres : kind == Group.YEAR ? years : albumArtists;
+        for (Group g : list) if (g.name.equals(name)) return g;
+        return null;
+    }
+
+    /** Top of the folder tree: the deepest folder that holds every music folder. Null before the first scan. */
+    public FolderNode folderRoot() { return folderRoot; }
+
+    /** The folder tree node for a path, or null. */
+    public FolderNode folderNode(String path) { return nodeByPath.get(path); }
+
+    /** Songs for these ids, in the same order, skipping ids that are gone. */
+    public List<Song> songs(List<Long> ids) {
+        ArrayList<Song> out = new ArrayList<>(ids.size());
+        for (Long id : ids) { Song s = byId.get(id); if (s != null) out.add(s); }
+        return out;
+    }
+
     private void start(Context c, Runnable done) {
         if (done != null) waiting.add(done);
-        if (loading) return;
+        Context appCtx = c.getApplicationContext();
+        app = appCtx;
+        watch(appCtx);
+        if (loading) { reloadAgain = true; return; }
         loading = true;
-        Context app = c.getApplicationContext();
         Thread t = new Thread(() -> {
-            Scan scan = scan(app);
+            Scan scan = scan(appCtx);
             main.post(() -> publish(scan));
         }, "library-scan");
         t.setPriority(Thread.NORM_PRIORITY - 1);
         t.start();
     }
 
+    /** Rescans a moment after MediaStore reports a change (songs added, removed or edited). */
+    private void watch(Context c) {
+        if (observer != null) return;
+        observer = new ContentObserver(main) {
+            @Override public void onChange(boolean self, Uri uri) {
+                main.removeCallbacks(rescan);
+                main.postDelayed(rescan, 2000);
+            }
+        };
+        try {
+            c.getContentResolver().registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot watch MediaStore", e);
+        }
+    }
+
     private void publish(Scan s) {
         songs = s.songs; albums = s.albums; artists = s.artists; folders = s.folders;
         byId = s.byId; albumById = s.albumById; folderByPath = s.folderByPath;
+        genres = s.genres; years = s.years; albumArtists = s.albumArtists; artistByKey = s.artistByKey;
+        nodeByPath = s.nodeByPath; folderRoot = s.folderRoot; hidden = s.hidden;
+        scannedWithPermission = s.permitted;
         loaded = true;
         loading = false;
+        version++;
         ArrayList<Runnable> run = new ArrayList<>(waiting);
         waiting.clear();
         for (Runnable r : new ArrayList<>(listeners)) r.run();
         for (Runnable r : run) r.run();
+        if (reloadAgain && app != null) { reloadAgain = false; start(app, null); }
     }
 
     private static final class Scan {
         List<Song> songs; List<Album> albums; List<Artist> artists; List<Folder> folders;
         Map<Long, Song> byId; Map<Long, Album> albumById; Map<String, Folder> folderByPath;
+        List<Group> genres, years, albumArtists;
+        Map<String, Artist> artistByKey;
+        Map<String, FolderNode> nodeByPath;
+        FolderNode folderRoot;
+        int hidden;
+        boolean permitted;
     }
+
+    /** True if the song should be left out by the library settings. */
+    private static boolean hiddenBy(Song s, int minMs, Set<String> excluded) {
+        if (s.duration > 0 && s.duration < minMs) return true;
+        for (String ex : excluded) {
+            if (ex == null || ex.isEmpty()) continue;
+            if (s.folder.equals(ex) || s.folder.startsWith(ex.endsWith("/") ? ex : ex + "/")) return true;
+        }
+        return false;
+    }
+
+    private static final Comparator<Album> ALBUM_BY_YEAR = (a, b) -> {
+        int c = Integer.compare(a.year, b.year);
+        return c != 0 ? c : Text.compareKeys(a.key, b.key);
+    };
 
     private static Scan scan(Context c) {
         long t0 = SystemClock.uptimeMillis();
         ArrayList<Song> all = new ArrayList<>();
+        int minMs = Prefs.integer(c, Prefs.MIN_SONG_MS, 30000);
+        Set<String> excluded = new HashSet<>(Prefs.get(c).getStringSet(Prefs.EXCLUDED_FOLDERS, Collections.emptySet()));
+        int hidden = 0;
         if (hasPermission(c)) {
             String[] cols = {
                 MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
@@ -133,15 +243,18 @@ public final class Library {
                 MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
                 MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.DATA,
                 MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ARTIST_ID,
+                MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.BITRATE, MediaStore.Audio.Media.MIME_TYPE,
             };
             try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
                     MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)) {
                 if (q != null) {
                     all.ensureCapacity(q.getCount());
                     while (q.moveToNext()) {
-                        all.add(new Song(q.getLong(0), q.getString(1), q.getString(2), q.getString(3),
+                        Song s = new Song(q.getLong(0), q.getString(1), q.getString(2), q.getString(3),
                                 q.getString(4), q.getString(5), q.getInt(6), q.getInt(7), q.getInt(8),
-                                q.getLong(9), q.getString(10), q.getLong(11), q.getLong(12)));
+                                q.getLong(9), q.getString(10), q.getLong(11), q.getLong(12),
+                                q.getLong(13), q.getInt(14), q.getString(15));
+                        if (hiddenBy(s, minMs, excluded)) hidden++; else all.add(s);
                     }
                 }
             } catch (RuntimeException e) {
@@ -150,6 +263,8 @@ public final class Library {
         }
 
         Scan s = new Scan();
+        s.hidden = hidden;
+        s.permitted = hasPermission(c);
         HashMap<Long, Song> byId = new HashMap<>();
         LinkedHashMap<Long, ArrayList<Song>> albumSongs = new LinkedHashMap<>();
         LinkedHashMap<String, ArrayList<Song>> folderSongs = new LinkedHashMap<>();
@@ -181,27 +296,38 @@ public final class Library {
         }
         folders.sort(Sort.FOLDER_NAME);
 
-        // Artists by lower-case name; albums go under their album artist.
+        // Artists by lower-case name; an artist's albums are those with any of their songs or credited to them.
         LinkedHashMap<String, ArrayList<Song>> artistSongs = new LinkedHashMap<>();
         HashMap<String, String> artistName = new HashMap<>();
+        HashMap<String, LinkedHashSet<Album>> artistAlbums = new HashMap<>();
         for (Song song : all) {
-            String key = song.artist.toLowerCase();
+            String key = song.artist.toLowerCase(Locale.ROOT);
             artistName.putIfAbsent(key, song.artist);
             artistSongs.computeIfAbsent(key, k -> new ArrayList<>()).add(song);
+            Album a = albumById.get(song.albumId);
+            if (a != null) artistAlbums.computeIfAbsent(key, k -> new LinkedHashSet<>()).add(a);
         }
-        HashMap<String, ArrayList<Album>> artistAlbums = new HashMap<>();
-        for (Album a : albums) artistAlbums.computeIfAbsent(a.artist.toLowerCase(), k -> new ArrayList<>()).add(a);
         ArrayList<Artist> artists = new ArrayList<>();
+        HashMap<String, Artist> artistByKey = new HashMap<>();
         for (Map.Entry<String, ArrayList<Song>> e : artistSongs.entrySet()) {
             ArrayList<Song> list = e.getValue();
             list.sort(Sort.ALBUM);
-            ArrayList<Album> al = artistAlbums.getOrDefault(e.getKey(), new ArrayList<>());
-            artists.add(new Artist(artistName.get(e.getKey()), Collections.unmodifiableList(al),
-                    Collections.unmodifiableList(list)));
+            LinkedHashSet<Album> set = artistAlbums.get(e.getKey());
+            ArrayList<Album> al = set == null ? new ArrayList<>() : new ArrayList<>(set);
+            al.sort(ALBUM_BY_YEAR);
+            Artist ar = new Artist(artistName.get(e.getKey()), Collections.unmodifiableList(al),
+                    Collections.unmodifiableList(list));
+            artists.add(ar);
+            artistByKey.put(e.getKey(), ar);
         }
         artists.sort(Sort.ARTIST_NAME);
 
         all.sort(Sort.TITLE);
+        s.genres = groups(all, albumById, Group.GENRE);
+        s.years = groups(all, albumById, Group.YEAR);
+        s.albumArtists = groups(all, albumById, Group.ALBUM_ARTIST);
+        buildTree(s, folders);
+
         s.songs = Collections.unmodifiableList(all);
         s.albums = Collections.unmodifiableList(albums);
         s.artists = Collections.unmodifiableList(artists);
@@ -209,8 +335,73 @@ public final class Library {
         s.byId = byId;
         s.albumById = albumById;
         s.folderByPath = folderByPath;
-        Log.i(TAG, "scanned " + all.size() + " songs, " + albums.size() + " albums, " + artists.size()
-                + " artists, " + folders.size() + " folders in " + (SystemClock.uptimeMillis() - t0) + " ms");
+        s.artistByKey = artistByKey;
+        Log.i(TAG, "scanned " + all.size() + " songs (" + hidden + " hidden), " + albums.size() + " albums, "
+                + artists.size() + " artists, " + folders.size() + " folders in " + (SystemClock.uptimeMillis() - t0) + " ms");
         return s;
+    }
+
+    /** Groups songs (already in title order) by genre, year or album artist. */
+    private static List<Group> groups(List<Song> all, Map<Long, Album> albumById, int kind) {
+        LinkedHashMap<String, ArrayList<Song>> bySongs = new LinkedHashMap<>();
+        HashMap<String, String> names = new HashMap<>();
+        for (Song s : all) {
+            String name;
+            if (kind == Group.GENRE) name = s.genre.isEmpty() ? "" : s.genre.trim();
+            else if (kind == Group.YEAR) name = s.year > 0 ? String.valueOf(s.year) : "";
+            else name = s.albumArtist;
+            String key = name.toLowerCase(Locale.ROOT);
+            names.putIfAbsent(key, name);
+            bySongs.computeIfAbsent(key, k -> new ArrayList<>()).add(s);
+        }
+        ArrayList<Group> out = new ArrayList<>();
+        Group unknown = null;
+        for (Map.Entry<String, ArrayList<Song>> e : bySongs.entrySet()) {
+            ArrayList<Song> list = e.getValue();
+            list.sort(Sort.ALBUM);
+            LinkedHashSet<Album> set = new LinkedHashSet<>();
+            for (Song s : list) { Album a = albumById.get(s.albumId); if (a != null) set.add(a); }
+            ArrayList<Album> al = new ArrayList<>(set);
+            al.sort(ALBUM_BY_YEAR);
+            String name = names.get(e.getKey());
+            boolean none = name.isEmpty();
+            int year = kind == Group.YEAR && !none ? Integer.parseInt(name) : 0;
+            if (none) name = kind == Group.GENRE ? "Unknown genre" : kind == Group.YEAR ? "Unknown year" : "Unknown artist";
+            Group g = new Group(kind, name, year, Collections.unmodifiableList(list), Collections.unmodifiableList(al));
+            if (none) unknown = g; else out.add(g);
+        }
+        if (kind == Group.YEAR) out.sort((a, b) -> Integer.compare(b.year, a.year));
+        else out.sort((a, b) -> Text.compareKeys(a.key, b.key));
+        if (unknown != null) out.add(unknown);
+        return Collections.unmodifiableList(out);
+    }
+
+    /** Builds the folder tree and picks its top: the deepest folder that holds everything. */
+    private static void buildTree(Scan s, List<Folder> folders) {
+        HashMap<String, FolderNode> nodes = new HashMap<>();
+        FolderNode top = new FolderNode("/", "/", null);
+        nodes.put("/", top);
+        for (Folder f : folders) {
+            FolderNode n = node(nodes, f.path);
+            n.songs = f.songs;
+            for (FolderNode p = n; p != null; p = p.parent) p.total += f.songs.size();
+        }
+        for (FolderNode n : nodes.values()) n.children.sort((a, b) -> Text.compareKeys(a.key, b.key));
+        FolderNode root = top;
+        while (root.songs.isEmpty() && root.children.size() == 1) root = root.children.get(0);
+        s.folderRoot = root;
+        s.nodeByPath = nodes;
+    }
+
+    private static FolderNode node(HashMap<String, FolderNode> nodes, String path) {
+        FolderNode n = nodes.get(path);
+        if (n != null) return n;
+        int slash = path.lastIndexOf('/');
+        String parentPath = slash > 0 ? path.substring(0, slash) : "/";
+        FolderNode parent = node(nodes, parentPath);
+        n = new FolderNode(path, path.substring(slash + 1), parent);
+        parent.children.add(n);
+        nodes.put(path, n);
+        return n;
     }
 }

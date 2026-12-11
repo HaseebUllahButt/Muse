@@ -17,9 +17,16 @@ public final class Song {
     public final int year;
     /** Date added, seconds since epoch. */
     public final long dateAdded;
+    /** File size in bytes, bit rate in bits per second (0 if unknown) and MIME type ("" if unknown). */
+    public final long size;
+    public final int bitrate;
+    public final String mime;
+    /** Folded (lower-case, no accents) sort keys for title, artist, album and file name. */
+    public final String titleKey, artistKey, albumKey, fileKey;
 
     Song(long id, String title, String artist, String album, String albumArtist, String genre,
-         int duration, int trackRaw, int year, long dateAdded, String path, long albumId, long artistId) {
+         int duration, int trackRaw, int year, long dateAdded, String path, long albumId, long artistId,
+         long size, int bitrate, String mime) {
         this.id = id;
         this.path = path == null ? "" : path;
         int slash = this.path.lastIndexOf('/');
@@ -37,6 +44,20 @@ public final class Song {
         this.dateAdded = dateAdded;
         this.albumId = albumId;
         this.artistId = artistId;
+        this.size = size;
+        this.bitrate = bitrate;
+        this.mime = mime == null ? "" : mime;
+        this.titleKey = Text.fold(this.title);
+        this.artistKey = Text.fold(this.artist);
+        this.albumKey = Text.fold(this.album);
+        this.fileKey = Text.fold(file);
+    }
+
+    /** Upper-case file extension ("MP3", "FLAC"), or "" when there is none. */
+    public String format() {
+        int dot = path.lastIndexOf('.');
+        return dot >= 0 && dot > path.lastIndexOf('/') && dot < path.length() - 1
+                ? path.substring(dot + 1).toUpperCase(java.util.Locale.ROOT) : "";
     }
 
     /** Content URI used to open this song. */
