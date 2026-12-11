@@ -118,7 +118,7 @@ final class LibRowStyle {
 
     android.graphics.drawable.Drawable placeholder(int icon) {
         android.graphics.drawable.Drawable d = placeholders.get(icon);
-        if (d == null) placeholders.put(icon, d = LibIcons.make(ctx, icon, Ui.TEXT_DISABLED, 24));
+        if (d == null) placeholders.put(icon, d = LibIcons.make(ctx, icon, 0xFF8A8A8A, 24));
         return d;
     }
 

@@ -367,7 +367,7 @@ final class LibRowView extends View {
             if (dt >= ART_FADE_MS) artFadeStart = 0;
             else { alpha = (int) (255 * dt / ART_FADE_MS); postInvalidateOnAnimation(); }
         }
-        paintArt(c, art, r, row, alpha, 0.4f);
+        paintArt(c, art, r, row, alpha, type == LibRowStyle.TYPE_SMALL ? 0.62f : 0.4f);
     }
 
     /** Shadow, placeholder (icon on dark) and the bitmap cross-faded in, inside artRect. */
