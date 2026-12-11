@@ -25,7 +25,6 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -754,8 +753,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private void shuffleAll() {
         List<Song> all = new ArrayList<>(Library.get().songs());
         if (all.isEmpty()) return;
-        Collections.shuffle(all);
-        player.play(all, 0);
+        player.play(all, new java.util.Random().nextInt(all.size()));
+        if (!player.getShuffle()) player.setShuffle(true);
         hint("Shuffling " + all.size() + " songs", Icons.SHUFFLE);
     }
 
