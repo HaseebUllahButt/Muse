@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- App icon mark: five rounded wave bars, like the player's wave seek bar. Our own design. -->
+<!-- Crate app icon mark ("Needle Drop"): a record rising out of a crate with a handle. Our own design. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
-        android:pathData="M54,32V76"/>
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
-        android:pathData="M42,40V68M66,40V68"/>
-    <path android:strokeColor="#99FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
-        android:pathData="M30,48V60M78,48V60"/>
+    <group android:translateY="3">  <!-- optical centre in the round mask -->
+        <path android:fillColor="#FFFAF9F6" android:pathData="M32,47a22,22 0 1,0 44,0a22,22 0 1,0 -44,0Z"/>
+        <path android:fillColor="#FF111113" android:pathData="M40,46A14,14 0 0,1 54,33V36A11,11 0 0,0 43,46Z"/>
+        <path android:fillColor="#FF111113" android:pathData="M50,47a4,4 0 1,0 8,0a4,4 0 1,0 -8,0Z"/>
+        <path android:fillColor="#FF111113" android:pathData="M25,53H83L77,75H31Z"/>
+        <path android:fillColor="#FFFAF9F6" android:pathData="M28,57H80L74,75H34Z"/>
+        <path android:fillColor="#FF111113" android:pathData="M47.5,63H60.5A2.5,2.5 0 0,1 60.5,68H47.5A2.5,2.5 0 0,1 47.5,63Z"/>
+    </group>
 </vector>
