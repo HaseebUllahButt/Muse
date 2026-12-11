@@ -24,6 +24,12 @@ public class WaveBlockView extends FrameLayout {
         void onSeek(long ms);
         /** The wave started or stopped being held (dim the meta line etc.). */
         void onSeekingChanged(boolean seeking);
+        /** Extra buttons: previous (-1) / next (+1) category. */
+        default void onCategoryButton(int dir) { }
+        /** Extra buttons: short jump back (-1) or forward (+1). */
+        default void onSeekStep(int dir) { }
+        /** Extra buttons: rewind (-1) / fast-forward (+1) held, 0 = let go. */
+        default void onSeekHold(int dir) { }
     }
 
     /** How long a fresh seek is trusted over stale player updates that still report the old time. */
@@ -70,6 +76,9 @@ public class WaveBlockView extends FrameLayout {
             @Override public void onToggle() { if (listener != null) listener.onToggle(); }
             @Override public void onStop() { if (listener != null) listener.onStop(); }
             @Override public void onRestart() { if (listener != null) listener.onRestart(); }
+            @Override public void onCategoryButton(int dir) { if (listener != null) listener.onCategoryButton(dir); }
+            @Override public void onSeekStep(int dir) { if (listener != null) listener.onSeekStep(dir); }
+            @Override public void onSeekHold(int dir) { if (listener != null) listener.onSeekHold(dir); }
         });
     }
 
@@ -125,6 +134,12 @@ public class WaveBlockView extends FrameLayout {
         seeking = s;
         controls.setSeeking(s);
         if (listener != null) listener.onSeekingChanged(s);
+    }
+
+    /** Disabled (no track): the wave and controls take no touches. */
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (!isEnabled()) return false;
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override protected void onMeasure(int wSpec, int hSpec) {

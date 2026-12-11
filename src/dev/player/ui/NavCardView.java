@@ -104,6 +104,7 @@ public class NavCardView extends View {
     private int settleTarget;
     private final NavAnim settle, miniAnim, iconAnim;
     private float miniFrac = 1f;
+    private float miniArtAlpha = 1f;
 
     private boolean playing;
     private float playA = 1f, pauseA = 0f, crossInStart, crossOutStart;
@@ -245,6 +246,17 @@ public class NavCardView extends View {
         miniAnim.start(miniFrac, show ? 1 : 0, show ? 250 : 500, Ease.DECEL2, null);
     }
 
+    /** Writes where the mini-player art sits, in this view's coordinates (for the shared cover move). */
+    public void getMiniArtRect(RectF out) { out.set(artRect); }
+
+    /** Alpha of the current track's mini art (0..1); the scene change hides it while the big cover flies in. */
+    public void setMiniArtAlpha(float a) {
+        a = Ease.clamp(a, 0, 1);
+        if (a == miniArtAlpha) return;
+        miniArtAlpha = a;
+        invalidate();
+    }
+
     /** Current mini row fraction. */
     public float getMiniVisible() { return miniFrac; }
 
@@ -349,7 +361,7 @@ public class NavCardView extends View {
             if (!p.exists) continue;
             int s2 = c.save();
             c.translate(d * w, 0);
-            drawPage(c, p, a);
+            drawPage(c, p, a, k == 0 ? miniArtAlpha : 1f);
             c.restoreToCount(s2);
         }
         c.restoreToCount(save);
@@ -365,10 +377,15 @@ public class NavCardView extends View {
         if (pauseA > 0.004f) pauseIcon.draw(c);
     }
 
-    private void drawPage(Canvas c, Page p, int a) {
-        if (p.art.has()) {
-            p.art.draw(c, artRect, artR, a);
+    private void drawPage(Canvas c, Page p, int a, float artAlpha) {
+        int aa = Math.round(a * artAlpha);
+        if (aa <= 0) {
+            // hidden: the big cover is flying into this spot
+        } else if (p.art.has()) {
+            p.art.draw(c, artRect, artR, aa);
         } else {
+            noArt.setAlpha(aa);
+            songIcon.setAlpha(aa);
             c.drawRoundRect(artRect, artR, artR, noArt);
             songIcon.draw(c);
         }
