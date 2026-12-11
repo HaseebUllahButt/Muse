@@ -20,6 +20,9 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.KeyEvent;
+
+import dev.player.Prefs;
 
 import dev.player.R;
 import dev.player.library.ArtLoader;
@@ -38,6 +41,8 @@ public class PlaybackService extends Service implements Player.Listener {
     private static final long PAUSED_FOREGROUND_MS = 10 * 60 * 1000;
     private static final String ACTION_TOGGLE = "dev.player.TOGGLE", ACTION_NEXT = "dev.player.NEXT",
             ACTION_PREV = "dev.player.PREV", ACTION_DISMISS = "dev.player.DISMISS";
+    /** Presses closer together than this count as one double or triple press. */
+    private static final long MULTI_PRESS_MS = 400;
 
     private Player player;
     private MediaSession session;
@@ -51,6 +56,15 @@ public class PlaybackService extends Service implements Player.Listener {
         stopForeground(false);
         foreground = false;
         nm.notify(NOTIFICATION_ID, buildNotification());
+    };
+
+    private int presses;
+    private final Runnable pressDone = () -> {
+        int n = presses;
+        presses = 0;
+        if (n == 1) player.toggle();
+        else if (n == 2) player.next();
+        else if (n >= 3) player.previousSong();
     };
 
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
@@ -73,6 +87,9 @@ public class PlaybackService extends Service implements Player.Listener {
             @Override public void onSkipToNext() { player.next(); }
             @Override public void onSkipToPrevious() { player.prev(); }
             @Override public void onSeekTo(long pos) { player.seekTo((int) pos); }
+            @Override public boolean onMediaButtonEvent(Intent i) {
+                return onHeadsetButton(i) || super.onMediaButtonEvent(i);
+            }
         });
         session.setSessionActivity(openAppIntent());
         session.setActive(true);
@@ -99,6 +116,7 @@ public class PlaybackService extends Service implements Player.Listener {
 
     @Override public void onDestroy() {
         handler.removeCallbacks(leaveForeground);
+        handler.removeCallbacks(pressDone);
         player.removeListener(this);
         player.detach(this);
         unregisterReceiver(noisy);
@@ -109,6 +127,20 @@ public class PlaybackService extends Service implements Player.Listener {
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    /** Headset button: 1 press = play/pause, 2 = next, 3 = previous (Prefs.HEADSET_MULTI_PRESS). */
+    private boolean onHeadsetButton(Intent i) {
+        KeyEvent e = i == null ? null : i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+        if (e == null) return false;
+        int code = e.getKeyCode();
+        if (code != KeyEvent.KEYCODE_HEADSETHOOK && code != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return false;
+        if (e.getAction() != KeyEvent.ACTION_DOWN || e.getRepeatCount() > 0) return true;
+        if (!Prefs.bool(this, Prefs.HEADSET_MULTI_PRESS, true)) { player.toggle(); return true; }
+        presses++;
+        handler.removeCallbacks(pressDone);
+        if (presses >= 3) pressDone.run(); else handler.postDelayed(pressDone, MULTI_PRESS_MS);
+        return true;
+    }
 
     // ---- Player events ----
 
@@ -129,7 +161,7 @@ public class PlaybackService extends Service implements Player.Listener {
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
-                .setState(state, player.getPosition(), player.isPlaying() ? 1f : 0f, SystemClock.elapsedRealtime())
+                .setState(state, player.getPosition(), player.isPlaying() ? player.getSpeed() : 0f, SystemClock.elapsedRealtime())
                 .build());
         Notification n = buildNotification();
         if (player.isPlaying()) {

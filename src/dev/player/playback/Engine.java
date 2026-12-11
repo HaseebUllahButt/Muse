@@ -5,32 +5,85 @@ import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.MediaTimestamp;
 import android.media.PlaybackParams;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 import dev.player.library.Song;
 
-/** Two MediaPlayers: the current one and the next one, chained for gapless playback. */
+/**
+ * Two MediaPlayers on one shared audio session (so the equalizer covers both): the current one and
+ * the next one. With crossfade off they are chained for gapless playback; with crossfade on, the next
+ * one starts early and the two volumes ramp across. Also does the short fades on play and pause, and
+ * playback speed. Main thread only.
+ */
 final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnErrorListener {
     interface Callback {
-        /** Current song finished. switched = the next player already took over seamlessly. */
+        /** Current song finished, or a crossfade into the next song began. switchedTo = the next player
+         *  already took over (gapless or crossfade); null = playback stopped at the end. */
         void onCompleted(Song switchedTo);
         /** The current player failed. */
         void onError();
+        /** True while listening together: no crossfade, no user speed (gapless stays). */
+        boolean syncActive();
     }
 
     private static final String TAG = "Engine";
     private static final AudioAttributes ATTRS = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
+    private static final int FADE_IN_MS = 300, FADE_OUT_MS = 180, TICK_MS = 16, WATCH_MS = 100;
+
+    /** One MediaPlayer plus its own volume ramp. */
+    private static final class Track {
+        final MediaPlayer mp;
+        Song song;
+        float gain = 1f, from, to = 1f, speed = 1f;
+        long t0;
+        int dur;
+        boolean equalPower;   // crossfade curve (sin/cos) instead of linear
+        Runnable done;
+
+        Track(MediaPlayer mp) { this.mp = mp; }
+
+        void ramp(float target, int ms, boolean eqPower, Runnable then) {
+            from = gain; to = target; t0 = SystemClock.uptimeMillis(); dur = Math.max(1, ms);
+            equalPower = eqPower; done = then;
+        }
+
+        boolean ramping() { return gain != to || done != null; }
+
+        /** Advances the ramp; returns true when it has just finished. */
+        boolean step(long now) {
+            if (gain == to && done == null) return false;
+            float t = Math.min(1f, (now - t0) / (float) dur);
+            if (equalPower) {
+                double a = t * Math.PI / 2;
+                gain = (float) (to > from ? from + (to - from) * Math.sin(a) : to + (from - to) * Math.cos(a));
+            } else {
+                gain = from + (to - from) * t;
+            }
+            if (t >= 1f) { gain = to; return true; }
+            return false;
+        }
+    }
 
     private final Context ctx;
     private final Callback cb;
-    private MediaPlayer cur, next;
-    private Song curSong, nextSong;
-    private boolean nextReady, looping;
-    private float volume = 1f;
+    private final int session;
+    private final Handler h = new Handler(Looper.getMainLooper());
+    private Track cur, next, fading;
+    private boolean nextReady, nextChained, looping, wantPlay;
+    private float base = 1f, master = 1f;
+    /** Final speed = (user speed, or 1 while listening together) x small sync factor. Set in one place. */
+    private float userSpeed = 1f, syncSpeed = 1f, speed = 1f;
+    private int crossfadeMs;
+    private boolean gapless = true;
 
-    Engine(Context ctx, Callback cb) { this.ctx = ctx; this.cb = cb; }
+    Engine(Context ctx, Callback cb, int sessionId) { this.ctx = ctx; this.cb = cb; this.session = sessionId; }
+
+    int sessionId() { return session; }
 
     /** Opens a song (paused). Returns false if it cannot be played. */
     boolean load(Song s) {
@@ -40,134 +93,306 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             mp.setDataSource(ctx, s.uri());
             mp.prepare();
         } catch (Exception e) {
-            Log.w(TAG, "cannot open " + s.path, e);
+            Log.w(TAG, "cannot open " + s.path + ": " + e);
             mp.release();
             return false;
         }
-        cur = mp;
-        curSong = s;
-        cur.setLooping(looping);
+        cur = new Track(mp);
+        cur.song = s;
+        mp.setLooping(looping);
+        applyVolume(cur);
         return true;
     }
 
     /** Prepares the song that follows, or clears it when s is null. */
     void setNext(Song s) {
         if (cur == null) return;
-        if (s != null && s == nextSong && next != null && !looping) return;
+        if (s != null && next != null && s == next.song && !looping) {
+            chainIfReady();
+            return;
+        }
         dropNext();
         if (s == null || looping) return;
-        MediaPlayer mp = create();
-        next = mp;
-        nextSong = s;
-        mp.setOnPreparedListener(p -> {
-            if (p != next || cur == null) return;
-            try { cur.setNextMediaPlayer(p); nextReady = true; }
-            catch (Exception e) { Log.w(TAG, "setNextMediaPlayer failed", e); }
+        Track t = new Track(create());
+        t.song = s;
+        next = t;
+        applyVolume(t);                   // full volume for a gapless hand-over; crossfade resets it
+        t.mp.setOnPreparedListener(p -> {
+            if (next != t || cur == null) return;
+            nextReady = true;
+            chainIfReady();
+            watch();
         });
         try {
-            mp.setDataSource(ctx, s.uri());
-            mp.prepareAsync();
+            t.mp.setDataSource(ctx, s.uri());
+            t.mp.prepareAsync();
         } catch (Exception e) {
-            Log.w(TAG, "cannot open next " + s.path, e);
+            Log.w(TAG, "cannot open next " + s.path + ": " + e);
             dropNext();
         }
     }
 
+    /** Gapless chain only when crossfade is off and gapless is on. */
+    private void chainIfReady() {
+        if (cur == null || next == null || !nextReady) return;
+        boolean want = cb.syncActive() || (crossfadeMs == 0 && gapless);
+        if (want == nextChained) return;
+        try {
+            cur.mp.setNextMediaPlayer(want ? next.mp : null);
+            nextChained = want;
+        } catch (Exception e) { Log.w(TAG, "setNextMediaPlayer failed", e); }
+    }
+
     private void dropNext() {
-        if (cur != null && nextReady) {
-            try { cur.setNextMediaPlayer(null); } catch (Exception ignored) { }
+        if (cur != null && nextChained) {
+            try { cur.mp.setNextMediaPlayer(null); } catch (Exception ignored) { }
         }
-        if (next != null) next.release();
+        if (next != null) next.mp.release();
         next = null;
-        nextSong = null;
         nextReady = false;
+        nextChained = false;
+    }
+
+    private void dropFading() {
+        if (fading == null) return;
+        fading.mp.release();
+        fading = null;
     }
 
     void release() {
         dropNext();
-        if (cur != null) cur.release();
+        dropFading();
+        if (cur != null) cur.mp.release();
         cur = null;
-        curSong = null;
+        wantPlay = false;
+        h.removeCallbacks(tick);
+        h.removeCallbacks(watcher);
     }
 
     boolean hasSong() { return cur != null; }
-    Song song() { return curSong; }
-    void start() { if (cur != null) cur.start(); }
-    void pause() { if (cur != null && cur.isPlaying()) cur.pause(); }
-    boolean isPlaying() { return cur != null && cur.isPlaying(); }
-    int position() { return cur == null ? 0 : cur.getCurrentPosition(); }
-    int duration() { return cur == null ? 0 : cur.getDuration(); }
-    void seekTo(int ms) { if (cur != null) cur.seekTo(ms, MediaPlayer.SEEK_PREVIOUS_SYNC); }
-
-    // ---- Listen-together (Huddle) helpers ----
-
-    private float speed = 1f;
-
-    /** Exact media time anchored to System.nanoTime, or null. */
-    MediaTimestamp timestamp() {
-        try { return cur == null ? null : cur.getTimestamp(); } catch (Exception e) { return null; }
+    Song song() { return cur == null ? null : cur.song; }
+    boolean isPlaying() { return cur != null && wantPlay; }
+    int position() {
+        try { return cur == null ? 0 : cur.mp.getCurrentPosition(); } catch (IllegalStateException e) { return 0; }
+    }
+    int duration() {
+        try { return cur == null ? 0 : cur.mp.getDuration(); } catch (IllegalStateException e) { return 0; }
     }
 
-    /** Seeks to the exact position, not the nearest key frame. */
-    void seekExact(int ms) { if (cur != null) cur.seekTo(ms, MediaPlayer.SEEK_CLOSEST); }
-
-    /** Small speed change to catch up or fall back. Only acts while playing: on a paused
-     *  MediaPlayer a speed change starts playback. */
-    void setSpeed(float s) {
-        if (cur == null || !cur.isPlaying()) return;
-        if (Math.abs(s - speed) < 0.0005f && Math.abs(currentSpeed() - s) < 0.0005f) return;
-        try {
-            cur.setPlaybackParams(new PlaybackParams().setSpeed(s).setPitch(1f));
-            speed = s;
-        } catch (Exception e) { Log.w(TAG, "speed " + s + " failed", e); }
+    /** Starts playing; fade = short volume ramp up from silence. */
+    void start(boolean fade) {
+        if (cur == null) return;
+        wantPlay = true;
+        boolean wasRunning = cur.mp.isPlaying();
+        if (fade) {
+            if (!wasRunning) { cur.gain = 0f; applyVolume(cur); }
+            cur.ramp(1f, FADE_IN_MS, false, null);
+        } else {
+            cur.gain = 1f; cur.to = 1f; cur.done = null;
+            applyVolume(cur);
+        }
+        if (!wasRunning) {
+            try { cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
+        }
+        applySpeed(cur);
+        if (fading != null && !fading.mp.isPlaying()) {
+            try { fading.mp.start(); } catch (IllegalStateException ignored) { dropFading(); }
+        }
+        kick();
+        watch();
     }
 
-    private float currentSpeed() {
-        try { return cur.getPlaybackParams().getSpeed(); } catch (Exception e) { return 1f; }
+    /** Pauses; fade = short volume ramp down first. */
+    void pause(boolean fade) {
+        if (cur == null) return;
+        wantPlay = false;
+        dropFading();                     // a running crossfade ends at once on pause
+        if (!cur.mp.isPlaying()) { cur.ramp(cur.gain, 1, false, null); return; }
+        if (fade) {
+            Track t = cur;
+            t.ramp(0f, FADE_OUT_MS, false, () -> {
+                if (t == cur && !wantPlay) {
+                    try { t.mp.pause(); } catch (IllegalStateException ignored) { }
+                }
+            });
+            kick();
+        } else {
+            try { cur.mp.pause(); } catch (IllegalStateException ignored) { }
+        }
+    }
+
+    void seekTo(int ms) {
+        if (cur == null) return;
+        dropFading();
+        if (cur.gain < 1f && wantPlay && cur.done == null) { cur.ramp(1f, FADE_IN_MS, false, null); kick(); }
+        try { cur.mp.seekTo(ms, MediaPlayer.SEEK_PREVIOUS_SYNC); } catch (IllegalStateException ignored) { }
     }
 
     void setLooping(boolean on) {
         looping = on;
-        if (cur != null) cur.setLooping(on);
+        if (cur != null) cur.mp.setLooping(on);
         if (on) dropNext();
     }
 
-    void setVolume(float v) {
-        volume = v;
-        if (cur != null) cur.setVolume(v, v);
-        if (next != null) next.setVolume(v, v);
+    /** Base volume: 0 in silent test mode, lower when ducked. */
+    void setVolume(float v) { base = v; applyAll(); }
+
+    /** Extra volume factor, used by the sleep timer fade. */
+    void setMaster(float v) { master = Math.max(0f, Math.min(1f, v)); applyAll(); }
+
+    void setCrossfade(int ms) {
+        crossfadeMs = Math.max(0, ms);
+        chainIfReady();
+        watch();
+    }
+
+    void setGapless(boolean on) { gapless = on; chainIfReady(); }
+
+    /** The user's speed setting (Prefs.SPEED). */
+    void setUserSpeed(float s) { userSpeed = Math.max(0.5f, Math.min(2f, s)); updateSpeed(); }
+
+    /** Small change (about 0.97 - 1.03) to stay in time with other phones. */
+    void setSyncSpeed(float s) { syncSpeed = s; updateSpeed(); }
+
+    private void updateSpeed() {
+        speed = (cb.syncActive() ? 1f : userSpeed) * syncSpeed;
+        if (cur != null && wantPlay) applySpeed(cur);
+        if (fading != null) applySpeed(fading);
+    }
+
+    private void applySpeed(Track t) {
+        if (Math.abs(t.speed - speed) < 0.0005f) return;
+        try {
+            if (!t.mp.isPlaying()) return;           // setting params on a paused player would start it
+            t.mp.setPlaybackParams(new PlaybackParams().setSpeed(speed).setPitch(1f));
+            t.speed = speed;
+        } catch (Exception e) { Log.w(TAG, "speed " + speed + " failed", e); }
+    }
+
+    /** Exact media time of the player heard now, anchored to System.nanoTime, or null. */
+    MediaTimestamp timestamp() {
+        try { return cur == null ? null : cur.mp.getTimestamp(); } catch (Exception e) { return null; }
+    }
+
+    /** Seeks to the exact position, not the nearest key frame. */
+    void seekExact(int ms) {
+        if (cur == null) return;
+        dropFading();
+        try { cur.mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST); } catch (IllegalStateException ignored) { }
+    }
+
+    private void applyAll() {
+        if (cur != null) applyVolume(cur);
+        if (next != null) applyVolume(next);
+        if (fading != null) applyVolume(fading);
+    }
+
+    private void applyVolume(Track t) {
+        float v = base * master * t.gain;
+        try { t.mp.setVolume(v, v); } catch (IllegalStateException ignored) { }
     }
 
     private MediaPlayer create() {
         MediaPlayer mp = new MediaPlayer();
         mp.setAudioAttributes(ATTRS);
+        try { mp.setAudioSessionId(session); } catch (Exception e) { Log.w(TAG, "session id", e); }
         mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK);
         mp.setOnCompletionListener(this);
         mp.setOnErrorListener(this);
-        mp.setVolume(volume, volume);
+        mp.setVolume(0f, 0f);
         return mp;
     }
 
+    // ---- Volume ramps ----
+
+    private void kick() { h.removeCallbacks(tick); h.post(tick); }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            long now = SystemClock.uptimeMillis();
+            boolean more = false;
+            for (Track t : new Track[] {cur, fading}) {
+                if (t == null) continue;
+                boolean finished = t.step(now);
+                applyVolume(t);
+                if (finished && t.done != null) { Runnable d = t.done; t.done = null; d.run(); }
+                else if (!finished && t.ramping()) more = true;
+            }
+            if (more) h.postDelayed(this, TICK_MS);
+        }
+    };
+
+    // ---- Crossfade watcher ----
+
+    private void watch() {
+        h.removeCallbacks(watcher);
+        if (crossfadeMs > 0 && cur != null && wantPlay && !looping && !cb.syncActive()) h.postDelayed(watcher, WATCH_MS);
+    }
+
+    private final Runnable watcher = new Runnable() {
+        @Override public void run() {
+            if (crossfadeMs <= 0 || cur == null || !wantPlay || looping || cb.syncActive()) return;
+            if (next != null && nextReady && fading == null) {
+                int dur = duration(), pos = position();
+                int fadeMs = Math.min(crossfadeMs, Math.max(1000, dur / 3));
+                int left = (int) ((dur - pos) / speed);
+                if (dur > 0 && left <= fadeMs) { beginCrossfade(Math.max(300, left)); return; }
+            }
+            h.postDelayed(this, WATCH_MS);
+        }
+    };
+
+    private void beginCrossfade(int ms) {
+        Log.i(TAG, "crossfade " + ms + " ms");
+        dropFading();
+        fading = cur;
+        Track old = fading;
+        old.ramp(0f, ms, true, () -> { if (fading == old) dropFading(); });
+        cur = next;
+        next = null;
+        nextReady = false;
+        nextChained = false;
+        cur.gain = 0f;
+        cur.ramp(1f, ms, true, null);
+        cur.mp.setLooping(looping);
+        applyVolume(cur);
+        try { cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "crossfade start", e); }
+        applySpeed(cur);
+        kick();
+        cb.onCompleted(cur.song);
+        watch();
+    }
+
+    // ---- MediaPlayer events ----
+
     @Override public void onCompletion(MediaPlayer mp) {
-        if (mp != cur) return;
-        if (nextReady && next != null) {
-            MediaPlayer old = cur;
+        if (fading != null && mp == fading.mp) { dropFading(); return; }
+        if (cur == null || mp != cur.mp) return;
+        if (nextChained && next != null) {             // gapless: next already running
+            Track old = cur;
             cur = next;
-            curSong = nextSong;
             next = null;
-            nextSong = null;
             nextReady = false;
-            old.release();
-            cb.onCompleted(curSong);
+            nextChained = false;
+            cur.gain = old.gain;
+            applyVolume(cur);
+            old.mp.release();
+            applySpeed(cur);
+            cb.onCompleted(cur.song);
+            watch();
+        } else if (crossfadeMs > 0 && next != null && nextReady && !cb.syncActive()) {
+            beginCrossfade(300);                       // too short to fade in time; quick blend
         } else {
+            wantPlay = false;
             cb.onCompleted(null);
         }
     }
 
     @Override public boolean onError(MediaPlayer mp, int what, int extra) {
         Log.w(TAG, "error " + what + "/" + extra);
-        if (mp == next) { dropNext(); return true; }
-        if (mp == cur) { release(); cb.onError(); }
+        if (next != null && mp == next.mp) { dropNext(); return true; }
+        if (fading != null && mp == fading.mp) { dropFading(); return true; }
+        if (cur != null && mp == cur.mp) { release(); cb.onError(); }
         return true;
     }
 }
