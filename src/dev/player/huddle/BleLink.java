@@ -71,7 +71,7 @@ final class BleLink {
     /** What the host shares after the private exchange. */
     static final class Info {
         List<String> lan = new ArrayList<>();
-        int port;
+        int port, psm;
         String ssid, pass;
     }
 
@@ -272,6 +272,7 @@ final class BleLink {
             JSONObject j = new JSONObject();
             j.put("lan", new JSONArray(info.lan));
             j.put("port", info.port);
+            j.put("psm", info.psm);
             if (info.ssid != null) { j.put("ssid", info.ssid); j.put("pass", info.pass); }
             byte[] nonce = new byte[12];
             new SecureRandom().nextBytes(nonce);
@@ -304,6 +305,7 @@ final class BleLink {
             JSONArray lan = j.optJSONArray("lan");
             for (int i = 0; lan != null && i < lan.length(); i++) info.lan.add(lan.getString(i));
             info.port = j.optInt("port");
+            info.psm = j.optInt("psm");
             info.ssid = j.optString("ssid", null);
             info.pass = j.optString("pass", null);
             return info;
@@ -322,6 +324,14 @@ final class BleLink {
         d.update(ka.generateSecret());
         d.update("huddle-ble-1".getBytes(StandardCharsets.US_ASCII));
         return d.digest();
+    }
+
+    /** Host: opens a Bluetooth channel listener for guests with no Wi-Fi path. Null if not possible. */
+    @SuppressLint("MissingPermission")
+    BtLink.Listener listen(java.util.function.Consumer<dev.player.huddle.core.Link> onLink) {
+        if (!usable()) return null;
+        try { return new BtLink.Listener(adapter, onLink); }
+        catch (Exception e) { Log.w(TAG, "no Bluetooth channel", e); return null; }
     }
 
     /** This phone's local IPv4 addresses (Wi-Fi, hotspot, Wi-Fi Direct); not mobile data or VPN. */

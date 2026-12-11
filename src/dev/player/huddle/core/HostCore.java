@@ -31,6 +31,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
         public volatile String status = "joining";
         public volatile int progress = -1, errMs;
+        /** On a slow link (Bluetooth). */
+        public volatile boolean slow;
 
         Member(String id, String name, Conn conn, int filePort) {
             this.id = id; this.name = name; this.conn = conn; this.filePort = filePort;
@@ -56,6 +58,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public int port() { return server.port(); }
+
+    /** Takes a guest link that arrived over Bluetooth. */
+    public void acceptLink(Link l) { server.accept(l); }
 
     public void setTrack(TrackInfo t) { track = t == null ? new Msg("track") : t.into(new Msg("track")); broadcast(track); }
 
@@ -90,6 +95,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     /** Gets a guest's song file (after an offer). */
     public boolean fetchFrom(Member m, String key, String what, File dest, Files.Progress p) {
+        if (m.slow) return false;          // songs offered over Bluetooth are not fetched back
         return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
     }
 
@@ -123,6 +129,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         for (Member old : members) if (old.id.equals(hello.str("id"))) old.conn.close();   // same phone again
         for (Member old : waiting) if (old.id.equals(hello.str("id"))) { waiting.remove(old); old.conn.close(); }
         Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
+        m.slow = hello.bool("slow");
         c.tag = m;
         waiting.add(m);
         c.send(new Msg("wait"));

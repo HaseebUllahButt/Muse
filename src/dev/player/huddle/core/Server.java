@@ -46,13 +46,24 @@ public final class Server {
         }
     }
 
+    /** Takes a link that arrived another way (Bluetooth). Call off the main thread. */
+    public void accept(Link l) {
+        Thread t = new Thread(() -> handle(l, null), "huddle-link");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void handle(Socket s) {
+        try { s.setSoTimeout(10000); handle(new Link.Tcp(s), s); }
+        catch (IOException e) { try { s.close(); } catch (IOException ignored) { } }
+    }
+
+    private void handle(Link l, Socket s) {
         Conn c;
         try {
-            s.setSoTimeout(10000);
-            c = new Conn(s, true);
+            c = new Conn(l, true);
             Msg first = c.readOne();
-            s.setSoTimeout(0);
+            if (s != null) s.setSoTimeout(0);
             if ("get".equals(first.type)) {
                 if (gate != null && gate.allows(first.str("tok"))) Files.serve(c, first, files);
                 else { c.sendNow(new Msg("nofile")); c.close(); }
@@ -61,7 +72,7 @@ public final class Server {
             if ("hello".equals(first.type) && control != null) { control.onHello(c, first); return; }
             c.close();
         } catch (IOException e) {
-            try { s.close(); } catch (IOException ignored) { }
+            l.close();
         }
     }
 

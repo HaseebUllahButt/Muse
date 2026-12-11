@@ -39,7 +39,10 @@ public final class Transcode {
     }
 
     /** Writes dest (.opus). Returns false on any problem; dest is then not created. */
-    public static boolean toOpus(File src, File dest) {
+    public static boolean toOpus(File src, File dest) { return toOpus(src, dest, BITRATE); }
+
+    /** Same, with a chosen bitrate (stereo bits per second). */
+    public static boolean toOpus(File src, File dest, int bitrate) {
         File part = new File(dest.getPath() + ".part");
         long t0 = System.nanoTime();
         MediaExtractor ex = new MediaExtractor();
@@ -57,7 +60,7 @@ public final class Transcode {
             dec.configure(inFmt, null, null, 0);
             dec.start();
 
-            Job job = new Job(out, tags(src));
+            Job job = new Job(out, tags(src), bitrate);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inEos = false;
             int rate = inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE), chIn = inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
@@ -125,13 +128,15 @@ public final class Transcode {
         private short[] pending = new short[0];
         private int pendingLen;
 
-        Job(OutputStream out, List<String> comments) { this.out = out; this.comments = comments; }
+        private final int bitrate;
+
+        Job(OutputStream out, List<String> comments, int bitrate) { this.out = out; this.comments = comments; this.bitrate = bitrate; }
 
         MediaCodec start(int rate, int chIn) throws Exception {
             ch = Math.min(2, chIn);
             rs = new Resampler(rate, OUT_RATE, ch);
             MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, OUT_RATE, ch);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE * ch / 2);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate * ch / 2);
             f.setInteger(MediaFormat.KEY_COMPLEXITY, 5);
             f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, OUT_RATE * 2 * ch / 2);   // half a second per piece
             enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS);

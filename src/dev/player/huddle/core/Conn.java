@@ -14,7 +14,7 @@ public final class Conn {
         void onClosed(Conn c);
     }
 
-    public final Socket socket;
+    public final Link link;
     private final DataInputStream in;
     private final DataOutputStream out;
     private volatile Handler handler;
@@ -25,13 +25,14 @@ public final class Conn {
     /** The same 4 digits show on both phones when the link is safe. */
     public final int code;
 
-    /** Opens a locked link. server = this side accepted the link. */
-    public Conn(Socket s, boolean server) throws IOException {
-        socket = s;
-        s.setTcpNoDelay(true);
-        s.setKeepAlive(true);
-        Secure sec = Secure.handshake(new BufferedInputStream(s.getInputStream(), 128 * 1024),
-                new BufferedOutputStream(s.getOutputStream(), 128 * 1024), server);
+    /** Opens a locked link over a Wi-Fi socket. server = this side accepted the link. */
+    public Conn(Socket s, boolean server) throws IOException { this(new Link.Tcp(s), server); }
+
+    /** Opens a locked link over any link. */
+    public Conn(Link l, boolean server) throws IOException {
+        link = l;
+        Secure sec = Secure.handshake(new BufferedInputStream(l.input(), 128 * 1024),
+                new BufferedOutputStream(l.output(), 128 * 1024), server);
         code = sec.code;
         in = new DataInputStream(sec.in);
         out = new DataOutputStream(sec.out);
@@ -113,7 +114,7 @@ public final class Conn {
         }
     }
 
-    public String remoteIp() { return socket.getInetAddress().getHostAddress(); }
+    public String remoteIp() { return link.peer(); }
 
     public boolean isClosed() { return closed; }
 
@@ -121,7 +122,7 @@ public final class Conn {
         if (closed) return;
         closed = true;
         queue.add(STOP);
-        try { socket.close(); } catch (IOException ignored) { }
+        link.close();
         Handler h = handler;
         if (h != null) h.onClosed(this);
     }

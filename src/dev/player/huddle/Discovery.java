@@ -43,6 +43,7 @@ public final class Discovery {
         /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
         android.bluetooth.BluetoothDevice dev;
         java.util.List<String> lan;
+        int psm;
         Room(String rid) { this.rid = rid; }
         /** Short text about how this room is reached. */
         public String how() { return host != null ? "Same Wi-Fi" : dev != null ? "Nearby" : "Direct link"; }
@@ -214,7 +215,10 @@ public final class Discovery {
     // ---- Being found (host) ----
 
     @SuppressLint("MissingPermission")
-    void advertise(String name, String rid, int port) {
+    private BtLink.Listener btListener;
+
+    void advertise(String name, String rid, int port, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
+        btListener = ble.listen(onBtLink);
         ownRid = rid;
         NsdServiceInfo si = new NsdServiceInfo();
         si.setServiceName(name);
@@ -235,6 +239,7 @@ public final class Discovery {
             i.port = port;
             i.ssid = groupSsid;
             i.pass = groupPass;
+            i.psm = btListener == null ? 0 : btListener.psm;
             return i;
         });
 
@@ -282,6 +287,7 @@ public final class Discovery {
         ownRid = null;
         groupSsid = groupPass = null;
         ble.stopAdvertise();
+        if (btListener != null) { btListener.close(); btListener = null; }
         main.removeCallbacks(stayVisible);
         if (nsdReg != null) { try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { } nsdReg = null; }
         if (ch != null && p2pService != null) {
@@ -302,6 +308,7 @@ public final class Discovery {
                 if (info.port > 0) r.port = info.port;
                 r.ssid = info.ssid;
                 r.pass = info.pass;
+                r.psm = info.psm;
             }
             done.run();
         });

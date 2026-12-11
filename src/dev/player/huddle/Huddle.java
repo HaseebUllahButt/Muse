@@ -101,6 +101,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private volatile int connectTimeoutMs = 6000;
     // rejoin after a short link loss
     private String lastIp;
+    private dev.player.huddle.core.Link.Dialer lastDialer;
     private int lastPort;
     private long retryUntil;
 
@@ -217,7 +218,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
             role = HOSTING;
             lastMessage = "";
             discovery.stopScan();
-            discovery.advertise(room, rid, host.port());
+            discovery.advertise(room, rid, host.port(), link -> {
+                HostCore h = host;
+                if (h != null) h.acceptLink(link); else link.close();
+            });
             player.addListener(this);
             announceTrack();
             main.post(hostTick);
@@ -239,14 +243,24 @@ public final class Huddle implements Player.Listener, Player.Remote {
         fire();
         discovery.stopScan();
         String fail = "Could not reach " + r.name + ". Move closer and try again.";
+        // Last link: Bluetooth only. Slow, so songs come as small copies.
+        Runnable bluetooth = () -> {
+            if (role != JOINING) return;
+            if (r.dev == null || r.psm <= 0 || !discovery.bluetoothOn()) {
+                failJoin(r.pass == null && r.dev == null ? "Turn on Bluetooth on both phones to join without shared Wi-Fi." : fail);
+                return;
+            }
+            lastMessage = "No Wi-Fi link. Using Bluetooth: songs take about a minute to arrive.";
+            fire();
+            connect("Bluetooth", r.psm, BtLink.to(r.dev, r.psm), () -> failJoin(fail));
+        };
         Runnable direct = () -> {
             if (role != JOINING) return;
-            if (r.pass == null) { failJoin("Turn on Bluetooth on both phones to join without shared Wi-Fi."); return; }
-            if (!discovery.directAllowed()) { failJoin(fail); return; }
+            if (r.pass == null || !discovery.directAllowed()) { bluetooth.run(); return; }
             discovery.connectDirect(r, (ip, ok) -> {
                 if (role != JOINING) return;
-                if (ok) connect(ip, r.port, () -> failJoin(fail));
-                else failJoin(fail);
+                if (ok) connect(ip, r.port, bluetooth);
+                else bluetooth.run();
             });
         };
         // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
@@ -279,9 +293,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     /** Connects to the host. onFail runs if it cannot (null = give up with a message). */
-    private void connect(String ip, int port, Runnable onFail) {
-        GuestCore g = new GuestCore(ip, port, guestEvents);
+    private void connect(String ip, int port, Runnable onFail) { connect(ip, port, null, onFail); }
+
+    /** Connects through dialer (null = Wi-Fi to ip:port). */
+    private void connect(String ip, int port, dev.player.huddle.core.Link.Dialer dialer, Runnable onFail) {
+        GuestCore g = new GuestCore(ip, port, dialer, guestEvents);
         guest = g;
+        lastDialer = dialer;
         lastIp = ip;
         lastPort = port;
         work.execute(() -> {
@@ -321,7 +339,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         main.postDelayed(() -> {
             if (role != JOINING || guest != null) return;
             if (System.currentTimeMillis() >= retryUntil) { failJoin("Lost the link to the host."); return; }
-            connect(lastIp, lastPort, null);
+            connect(lastIp, lastPort, lastDialer, null);
         }, 2000);
     }
 
@@ -542,16 +560,41 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         // Lossless next song: make a small Opus copy first (while this song plays), then announce it.
         host.setNext(null);
+        served.put(k, n);
         if (!converting.add(k)) return;
         File out = small(t);
         work.execute(() -> {
-            boolean ok = dev.player.huddle.opus.Transcode.toOpus(new File(n.path), out);
+            File made = smallCopy(k);
+            boolean ok = made != null && made.equals(out);
             main.post(() -> {
                 converting.remove(k);
                 if (role == HOSTING && k.equals(hostNextKey)) host.setNext(toSend(n));
                 if (!ok) Log.w(TAG, "Opus copy failed, sending the original");
             });
         });
+    }
+
+    private final Object smallLock = new Object();
+
+    /**
+     * The small Opus copy of a song, made now if needed (blocks; call off the main thread).
+     * Lossless songs get 160 kbps, others 128 kbps. Falls back to the original file.
+     */
+    private File smallCopy(String key) {
+        Song s = served.get(key);
+        if (s == null) return null;
+        File src = new File(s.path);
+        String n = src.getName().toLowerCase();
+        if (n.endsWith(".opus")) return src;
+        TrackInfo t = info(s);
+        if (t == null) return null;
+        File o = small(t);
+        synchronized (smallLock) {
+            if (o.isFile() && o.length() > 0) return o;
+            boolean lossless = dev.player.huddle.opus.Transcode.worthIt(src);
+            if (dev.player.huddle.opus.Transcode.toOpus(src, o, lossless ? 160_000 : 128_000)) return o;
+        }
+        return src;
     }
 
     /** Where the small Opus copy of a song lives. */
@@ -593,6 +636,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Files other phones may ask for: the songs we announced, and their lyrics files. */
     private File findFile(String key, String what) {
+        if ("small".equals(what)) return smallCopy(key);
         if ("file".equals(what) && sendFile.containsKey(key)) return sendFile.get(key);
         Song s = served.get(key);
         if (s == null) s = ready.get(key);
@@ -679,9 +723,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (t == null || ready.containsKey(t.key) || loading.contains(t.key)) return;
         Song local = libraryByKey == null ? null : libraryByKey.get(t.key);
         if (local != null) { markReady(t, local); return; }
-        File f = cacheFile(t, t.ext);
-        if (f.isFile() && f.length() == t.size) { markReady(t, external(t, f)); return; }
         GuestCore g = guest;
+        boolean small = g != null && g.slow();
+        File f = small ? cacheFile(t, "opus") : cacheFile(t, t.ext);
+        if (f.isFile() && (small ? f.length() > 0 : f.length() == t.size)) { markReady(t, external(t, f)); return; }
         if (g == null) return;
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
@@ -689,7 +734,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         work.execute(() -> {
             boolean ok = false;
             for (int attempt = 0; attempt < 3 && !ok && guest == g; attempt++) {   // bad networks: try again
-                ok = g.fetch(t.key, "file", f, (done, total) -> {
+                ok = g.fetch(t.key, small ? "small" : "file", f, (done, total) -> {
                     if (!current) return;
                     int p = (int) (done * 100 / Math.max(1, total));
                     main.post(() -> { if (want == t) { progress = p; sendStatus("loading"); fire(); } });
