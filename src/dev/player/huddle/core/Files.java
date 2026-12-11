@@ -6,8 +6,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 
 /** Sends and fetches song files over a separate link, so big files never delay control messages. */
 public final class Files {
@@ -30,8 +28,8 @@ public final class Files {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
             }
             out.flush();
-            c.socket.shutdownOutput();
-            c.socket.getInputStream().read();   // wait for the other side to close
+            c.link.endOutput();
+            c.input().read();                   // wait for the other side to close
         } catch (IOException e) {
             System.err.println("huddle serve: " + e);
         } finally {
@@ -41,12 +39,17 @@ public final class Files {
 
     /** Downloads key/what from host:port into dest (through a .part file). False if missing or failed. */
     public static boolean fetch(String host, int port, String token, String key, String what, File dest, Progress p) {
+        return fetch(Link.Tcp.to(host, port, 5000), token, key, what, dest, p);
+    }
+
+    /** Same, over any kind of link. */
+    public static boolean fetch(Link.Dialer dialer, String token, String key, String what, File dest, Progress p) {
         File part = new File(dest.getPath() + ".part");
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(host, port), 5000);
-            s.setSoTimeout(15000);
-            s.setReceiveBufferSize(512 * 1024);
-            Conn c = new Conn(s, false);
+        Link l = null;
+        try {
+            l = dialer.dial();
+            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(l.slow() ? 60000 : 15000);
+            Conn c = new Conn(l, false);
             c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             if (!"file".equals(head.type)) return false;
@@ -68,6 +71,7 @@ public final class Files {
             System.err.println("huddle fetch: " + e);
             return false;
         } finally {
+            if (l != null) l.close();
             part.delete();
         }
     }

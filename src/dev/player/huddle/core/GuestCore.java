@@ -2,8 +2,6 @@ package dev.player.huddle.core;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.util.Arrays;
 import java.util.List;
 
@@ -31,18 +29,32 @@ public final class GuestCore implements Conn.Handler {
     private volatile String why = "lost";
     private volatile String token = "", hostToken = "";
 
-    public GuestCore(String host, int port, Events events) {
+    private final Link.Dialer dialer;
+    private volatile boolean slow;
+
+    public GuestCore(String host, int port, Events events) { this(host, port, null, events); }
+
+    /** dialer = how to reach the host (null = Wi-Fi to host:port). */
+    public GuestCore(String host, int port, Link.Dialer dialer, Events events) {
         this.host = host;
         this.port = port;
+        this.dialer = dialer;
         this.events = events;
     }
 
+    /** True if the link is slow (Bluetooth): ask for small song copies. */
+    public boolean slow() { return slow; }
+
     /** Connects and says hello. Blocking: call off the main thread. */
-    public void connect(String name, String id, int filePort) throws IOException {
-        Socket s = new Socket();
-        s.connect(new InetSocketAddress(host, port), 6000);
-        conn = new Conn(s, false);
-        conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort));
+    public void connect(String name, String id, int filePort) throws IOException { connect(name, id, filePort, 6000); }
+
+    /** Same, with a connect time limit in ms. */
+    public void connect(String name, String id, int filePort, int timeoutMs) throws IOException {
+        Link l = (dialer != null ? dialer : Link.Tcp.to(host, port, timeoutMs)).dial();
+        slow = l.slow();
+        conn = new Conn(l, false);
+        conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
+                .put("slow", slow));
         conn.start(this);
         Thread t = new Thread(this::pingLoop, "huddle-ping");
         t.setDaemon(true);
@@ -63,7 +75,7 @@ public final class GuestCore implements Conn.Handler {
     public void offer(TrackInfo t) { send(t.into(new Msg("offer"))); }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
-        return Files.fetch(host, port, token, key, what, dest, p);
+        return Files.fetch(dialer != null ? dialer : Link.Tcp.to(host, port, 5000), token, key, what, dest, p);
     }
 
     /** True if token is the host's pass (the host may get our offered songs). */

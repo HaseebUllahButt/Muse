@@ -40,9 +40,13 @@ public final class Discovery {
         public String name, host, ssid, pass;
         public int port;
         long seen;
+        /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
+        android.bluetooth.BluetoothDevice dev;
+        java.util.List<String> lan;
+        int psm;
         Room(String rid) { this.rid = rid; }
         /** Short text about how this room is reached. */
-        public String how() { return host != null ? "Same Wi-Fi" : "Direct link"; }
+        public String how() { return host != null ? "Same Wi-Fi" : dev != null ? "Nearby" : "Direct link"; }
     }
 
     interface Joined { void done(String ip, boolean ok); }
@@ -60,13 +64,19 @@ public final class Discovery {
     private NsdManager.RegistrationListener nsdReg;
     private WifiP2pDnsSdServiceInfo p2pService;
     private String ownRid;
+    final BleLink ble;
+    private String groupSsid, groupPass;     // our Wi-Fi Direct group, shared only in private
 
     Discovery(Context c, Runnable changed) {
         app = c.getApplicationContext();
         this.changed = changed;
         nsd = app.getSystemService(NsdManager.class);
         p2p = app.getSystemService(WifiP2pManager.class);
+        ble = new BleLink(app);
     }
+
+    /** True if Bluetooth is on and allowed, so phones off this Wi-Fi can be found. */
+    public boolean bluetoothOn() { return ble.usable(); }
 
     /** True if the phone allows Wi-Fi Direct (needs a permission on this Android version). */
     public boolean directAllowed() {
@@ -112,6 +122,14 @@ public final class Discovery {
         try { nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, nsdFind); }
         catch (Exception e) { Log.w(TAG, "nsd", e); nsdFind = null; }
         startDirectScan();
+        ble.startScan((rid, name, port, dev) -> {
+            if (rid.equals(ownRid)) return;
+            Room r = room(rid);
+            if (r.name == null) r.name = name;
+            if (r.port == 0) r.port = port;
+            r.dev = dev;
+            changed.run();
+        });
         main.post(rescan);
     }
 
@@ -119,6 +137,7 @@ public final class Discovery {
         if (!scanning) return;
         scanning = false;
         main.removeCallbacks(rescan);
+        ble.stopScan();
         if (nsdFind != null) { try { nsd.stopServiceDiscovery(nsdFind); } catch (Exception ignored) { } nsdFind = null; }
         if (channel() != null && directAllowed()) {
             try { p2p.clearServiceRequests(ch, null); p2p.stopPeerDiscovery(ch, null); } catch (Exception ignored) { }
@@ -174,8 +193,6 @@ public final class Discovery {
                     if (rid == null || !domain.contains("_huddle")) return;
                     Room r = room(rid);
                     if (r.name == null) r.name = txt.get("n");
-                    r.ssid = txt.get("s");
-                    r.pass = txt.get("k");
                     try { r.port = r.host == null ? Integer.parseInt(txt.get("p")) : r.port; } catch (Exception ignored) { }
                     changed.run();
                 });
@@ -198,7 +215,10 @@ public final class Discovery {
     // ---- Being found (host) ----
 
     @SuppressLint("MissingPermission")
-    void advertise(String name, String rid, int port) {
+    private BtLink.Listener btListener;
+
+    void advertise(String name, String rid, int port, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
+        btListener = ble.listen(onBtLink);
         ownRid = rid;
         NsdServiceInfo si = new NsdServiceInfo();
         si.setServiceName(name);
@@ -213,6 +233,15 @@ public final class Discovery {
             @Override public void onServiceUnregistered(NsdServiceInfo s) { }
         };
         try { nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, nsdReg); } catch (Exception e) { Log.w(TAG, "nsd reg", e); }
+        ble.advertise(rid, port, name, () -> {
+            BleLink.Info i = new BleLink.Info();
+            i.lan = BleLink.localAddresses();
+            i.port = port;
+            i.ssid = groupSsid;
+            i.pass = groupPass;
+            i.psm = btListener == null ? 0 : btListener.psm;
+            return i;
+        });
 
         if (channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
@@ -230,11 +259,11 @@ public final class Discovery {
         p2p.createGroup(ch, cfg, new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
                 Log.i(TAG, "direct group " + ssid);
+                groupSsid = ssid;
+                groupPass = pass;
                 HashMap<String, String> txt = new HashMap<>();
                 txt.put("rid", rid);
                 txt.put("n", name);
-                txt.put("s", ssid);
-                txt.put("k", pass);
                 txt.put("p", String.valueOf(port));
                 p2pService = WifiP2pDnsSdServiceInfo.newInstance(rid, TYPE, txt);
                 p2p.addLocalService(ch, p2pService, null);
@@ -256,6 +285,9 @@ public final class Discovery {
 
     void stopAdvertise() {
         ownRid = null;
+        groupSsid = groupPass = null;
+        ble.stopAdvertise();
+        if (btListener != null) { btListener.close(); btListener = null; }
         main.removeCallbacks(stayVisible);
         if (nsdReg != null) { try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { } nsdReg = null; }
         if (ch != null && p2pService != null) {
@@ -265,11 +297,26 @@ public final class Discovery {
         }
     }
 
-    // ---- Joining over Wi-Fi Direct (guest) ----
+    // ---- Joining (guest) ----
+
+    /** Gets the host's addresses and Wi-Fi Direct password over Bluetooth, if it was found that way. */
+    void prepare(Room r, Runnable done) {
+        if (r.dev == null || r.lan != null) { done.run(); return; }
+        ble.fetch(r.dev, info -> {
+            if (info != null) {
+                r.lan = info.lan;
+                if (info.port > 0) r.port = info.port;
+                r.ssid = info.ssid;
+                r.pass = info.pass;
+                r.psm = info.psm;
+            }
+            done.run();
+        });
+    }
 
     @SuppressLint("MissingPermission")
     void connectDirect(Room r, Joined cb) {
-        if (channel() == null || !directAllowed() || r.ssid == null) { cb.done(null, false); return; }
+        if (channel() == null || !directAllowed() || r.ssid == null || r.pass == null) { cb.done(null, false); return; }
         WifiP2pConfig cfg = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass).build();
         p2p.connect(ch, cfg, new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() { directJoined = true; waitForLink(cb, 0); }

@@ -1,0 +1,9 @@
+<!-- Huddle mark "Shared Play": a rounded square with two play shapes cut out. One colour; tint as needed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="128" android:viewportHeight="128">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M41,14H87A27,27 0,0 1,114,41V87A27,27 0,0 1,87,114H41A27,27 0,0 1,14,87V41A27,27 0,0 1,41,14Z
+            M38,38C35,38 33,40 33,44V78C33,82 37,84 41,82L49,77V51C49,48 50,46 52,45L41,39C40,38.5 39,38 38,38Z
+            M62,45C58,43 54,45 54,50V86C54,90 58,92 62,90L91,72C95,70 95,65 91,63Z"/>
+</vector>
