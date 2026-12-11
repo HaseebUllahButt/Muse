@@ -1,0 +1,846 @@
+package dev.player.huddle;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.media.MediaTimestamp;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+
+import dev.player.huddle.core.ClockSync;
+import dev.player.huddle.core.Files;
+import dev.player.huddle.core.GuestCore;
+import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.TrackInfo;
+import dev.player.library.Library;
+import dev.player.library.Song;
+import dev.player.playback.Player;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Listen together. One phone hosts; the others follow its song, position and play state.
+ * Song files go to the guests over Wi-Fi; each guest keeps its sound in time with the host.
+ * Call everything on the main thread; listeners are called on the main thread.
+ */
+public final class Huddle implements Player.Listener, Player.Remote {
+    /** Shown name of the feature. Change it here only. */
+    public static final String NAME = "Huddle";
+
+    public static final int IDLE = 0, HOSTING = 1, JOINING = 2, JOINED = 3;
+
+    public interface Listener { void onHuddleChanged(); }
+
+    /** One shown member: name plus status text. */
+    public static final class Person {
+        public final String name, status;
+        public final boolean me;
+        final HostCore.Member member;
+        Person(String name, String status, boolean me, HostCore.Member m) {
+            this.name = name; this.status = status; this.me = me; this.member = m;
+        }
+    }
+
+    private static final String TAG = "Huddle";
+    private static final int TICK_MS = 100, HOST_STATE_MS = 1000, STATUS_MS = 1000;
+    private static Huddle instance;
+
+    private final Context app;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final SharedPreferences prefs;
+    private final Player player;
+    final Latency latency;
+    final Discovery discovery;
+    private final ArrayList<Listener> listeners = new ArrayList<>();
+    private final ExecutorService work = Executors.newFixedThreadPool(2);
+    private final File cache;
+
+    private int role = IDLE;
+    private String room = "", lastMessage = "";
+    private boolean guestsControl = true;
+
+    // host
+    private HostCore host;
+    private final java.util.concurrent.ConcurrentHashMap<String, Song> served = new java.util.concurrent.ConcurrentHashMap<>();     // key -> song we can send
+    private String hostKey, hostNextKey;
+
+    // guest
+    private GuestCore guest;
+    private dev.player.huddle.core.Server guestFiles;
+    private TrackInfo want, wantNext;
+    private String stKey;
+    private boolean stPlay;
+    private long stPos, stAt;
+    private boolean haveState;
+    private final java.util.concurrent.ConcurrentHashMap<String, Song> ready = new java.util.concurrent.ConcurrentHashMap<>();      // key -> playable song here
+    private final HashSet<String> loading = new HashSet<>();
+    private HashMap<String, Song> libraryByKey;
+    private List<String> names = new ArrayList<>();
+    private int progress = -1, errMs;
+    private boolean inSync;
+    private long settleUntil, lastStatus;
+    private float speed = 1f;
+    /** How far ahead to aim a jump, learned per phone: a jump takes time before sound comes out. */
+    private int seekLeadMs;
+    private boolean judgeJump;
+    private int waitCode = -1;
+    // rejoin after a short link loss
+    private String lastIp;
+    private int lastPort;
+    private long retryUntil;
+
+    private Huddle(Context c) {
+        app = c.getApplicationContext();
+        prefs = app.getSharedPreferences("huddle", Context.MODE_PRIVATE);
+        player = Player.init(app);
+        latency = new Latency(app);
+        discovery = new Discovery(app, this::fire);
+        cache = new File(app.getCacheDir(), "huddle");
+        cache.mkdirs();
+        seekLeadMs = prefs.getInt("seek_lead", 150);
+    }
+
+    public static Huddle get(Context c) {
+        if (instance == null) instance = new Huddle(c);
+        return instance;
+    }
+
+    public void addListener(Listener l) { if (!listeners.contains(l)) listeners.add(l); }
+
+    public void removeListener(Listener l) { listeners.remove(l); }
+
+    // ---- What the screen shows ----
+
+    public int role() { return role; }
+
+    public String roomName() { return room; }
+
+    /** Last short message for the user (for example why a session ended). */
+    public String message() { return lastMessage; }
+
+    public String myName() {
+        String n = prefs.getString("name", null);
+        if (n != null && !n.trim().isEmpty()) return n;
+        String dev = Settings.Global.getString(app.getContentResolver(), Settings.Global.DEVICE_NAME);
+        return dev != null && !dev.isEmpty() ? dev : Build.MODEL;
+    }
+
+    public void setMyName(String n) { prefs.edit().putString("name", n.trim()).apply(); fire(); }
+
+    public boolean guestsCanControl() { return guestsControl; }
+
+    public void setGuestsCanControl(boolean on) { guestsControl = on; fire(); }
+
+    /** The people in the session, me first. */
+    public List<Person> people() {
+        ArrayList<Person> out = new ArrayList<>();
+        if (role == HOSTING) {
+            out.add(new Person(myName(), "Host", true, null));
+            for (HostCore.Member m : host.members) out.add(new Person(m.name, memberStatus(m), false, m));
+        } else if (role == JOINED) {
+            for (String n : names) out.add(new Person(n, "", false, null));
+        }
+        return out;
+    }
+
+    /** One line about this phone's sync, for guests. */
+    public String syncText() {
+        if (role != JOINED) return "";
+        if (want == null) return "Waiting for the host to play a song";
+        if (progress >= 0 && !ready.containsKey(want.key)) return "Getting the song… " + progress + "%";
+        if (!stPlay) return "Paused by the host";
+        if (inSync) return "In sync";
+        return "Catching up…";
+    }
+
+    /** Sync error in ms (guests), for the small detail text. */
+    public int syncErrorMs() { return errMs; }
+
+    /** Clock accuracy text for guests, for example "±3 ms". */
+    public String clockText() {
+        if (guest == null) return "";
+        ClockSync c = guest.clock;
+        return c.samples() == 0 ? "" : "±" + Math.max(1, c.bestRttNs() / 2_000_000) + " ms";
+    }
+
+    public String outputName() { return latency.outputName(); }
+
+    public int delayMs() { return latency.extraMs(); }
+
+    public void setDelayMs(int ms) {
+        latency.setExtraMs(ms);
+        if (role == HOSTING) sendHostState();
+        settleUntil = 0;
+    }
+
+    private static String memberStatus(HostCore.Member m) {
+        switch (m.status) {
+            case "loading": return m.progress >= 0 ? "Getting song " + m.progress + "%" : "Getting song";
+            case "sync": return "In sync";
+            case "catch": return "Catching up";
+            case "paused": return "Ready";
+            case "wait": return "Waiting";
+            default: return "Joined";
+        }
+    }
+
+    // ---- Start, join, leave ----
+
+    /** Starts a session on this phone. */
+    public void host() {
+        if (role != IDLE) return;
+        try {
+            String rid = UUID.randomUUID().toString().substring(0, 8);
+            host = new HostCore(myName(), rid, this::findFile, hostEvents);
+            room = myName();
+            role = HOSTING;
+            lastMessage = "";
+            discovery.stopScan();
+            discovery.advertise(room, rid, host.port());
+            player.addListener(this);
+            announceTrack();
+            main.post(hostTick);
+            HuddleService.start(app);
+            fire();
+        } catch (Exception e) {
+            Log.w(TAG, "cannot host", e);
+            lastMessage = "Could not start. Check that Wi-Fi is on.";
+            fire();
+        }
+    }
+
+    /** Joins a room found nearby. */
+    public void join(Discovery.Room r) {
+        if (role != IDLE) return;
+        role = JOINING;
+        room = r.name;
+        lastMessage = "";
+        fire();
+        discovery.stopScan();
+        Runnable direct = () -> discovery.connectDirect(r, (ip, ok) -> {
+            if (role != JOINING) return;
+            if (ok) connect(ip, r.port, () -> failJoin("Could not reach " + r.name + ". Move closer and try again."));
+            else failJoin("Could not reach " + r.name + ". Move closer and try again.");
+        });
+        // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links: then use Wi-Fi Direct.
+        if (r.host != null) connect(r.host, r.port, r.ssid != null && discovery.directAllowed() ? direct
+                : () -> failJoin("This Wi-Fi blocks phone-to-phone links. Allow Nearby devices to use a direct link."));
+        else direct.run();
+    }
+
+    /** Joins by address, for tests: "192.168.1.5:47820". */
+    public void joinAddress(String hostPort) {
+        if (role != IDLE) return;
+        String[] p = hostPort.split(":");
+        role = JOINING;
+        room = p[0];
+        fire();
+        connect(p[0], p.length > 1 ? Integer.parseInt(p[1]) : dev.player.huddle.core.Server.PORT, null);
+    }
+
+    /** Connects to the host. onFail runs if it cannot (null = give up with a message). */
+    private void connect(String ip, int port, Runnable onFail) {
+        GuestCore g = new GuestCore(ip, port, guestEvents);
+        guest = g;
+        lastIp = ip;
+        lastPort = port;
+        work.execute(() -> {
+            try {
+                if (guestFiles == null) guestFiles = new dev.player.huddle.core.Server(this::findFile,
+                        tok -> { GuestCore x = guest; return x != null && x.isHost(tok); }, null);
+                g.connect(myName(), deviceId(), guestFiles.port());
+            } catch (Exception e) {
+                Log.w(TAG, "connect failed", e);
+                main.post(() -> {
+                    if (guest != g) return;
+                    guest = null;
+                    if (System.currentTimeMillis() < retryUntil) { retrySoon(); return; }
+                    if (onFail != null) onFail.run(); else failJoin("Could not reach the host.");
+                });
+            }
+        });
+    }
+
+    private void failJoin(String why) {
+        guest = null;
+        waitCode = -1;
+        boolean wasIn = retryUntil > 0;
+        retryUntil = 0;
+        endGuest();
+        if (wasIn) player.syncPlay(false);
+        role = IDLE;
+        lastMessage = why;
+        HuddleService.stop(app);
+        fire();
+    }
+
+    /** Tries the same host again in 2 s, while the rejoin window is open. */
+    private void retrySoon() {
+        main.postDelayed(() -> {
+            if (role != JOINING || guest != null) return;
+            if (System.currentTimeMillis() >= retryUntil) { failJoin("Lost the link to the host."); return; }
+            connect(lastIp, lastPort, null);
+        }, 2000);
+    }
+
+    /** Ends hosting or leaves the session. */
+    public void leave() {
+        if (role == HOSTING) {
+            main.removeCallbacks(hostTick);
+            player.removeListener(this);
+            host.close();
+            host = null;
+            discovery.stopAdvertise();
+            served.clear();
+        } else {
+            GuestCore g = guest;
+            guest = null;
+            retryUntil = 0;
+            if (g != null) work.execute(g::leave);
+            endGuest();
+        }
+        role = IDLE;
+        HuddleService.stop(app);
+        fire();
+    }
+
+    private void endGuest() {
+        main.removeCallbacks(guestTick);
+        player.setRemote(null);
+        player.syncSpeed(1f);
+        speed = 1f;
+        if (guestFiles != null) { guestFiles.close(); guestFiles = null; }
+        discovery.disconnectDirect();
+        want = wantNext = null;
+        haveState = false;
+        names = new ArrayList<>();
+        progress = -1;
+    }
+
+    /** Phones waiting for the host to let them in. */
+    public List<HostCore.Member> requests() {
+        return role == HOSTING ? new ArrayList<>(host.waiting) : new ArrayList<>();
+    }
+
+    /** Lets a phone in; it is remembered and joins without asking next time. */
+    public void allow(HostCore.Member m) {
+        if (role != HOSTING) return;
+        java.util.Set<String> t = new HashSet<>(trusted());
+        t.add(m.id);
+        prefs.edit().putStringSet("trusted", t).apply();
+        work.execute(() -> host.allow(m));
+    }
+
+    public void deny(HostCore.Member m) { if (role == HOSTING) work.execute(() -> host.deny(m)); }
+
+    /** If on, the host must tap Allow for each new phone. Off: phones join at once. */
+    public boolean askFirst() { return prefs.getBoolean("ask_first", false); }
+
+    public void setAskFirst(boolean on) { prefs.edit().putBoolean("ask_first", on).apply(); fire(); }
+
+    /** Every permission the app needs, missing ones only. Ask them all on first open. */
+    public static String[] missingPermissions(android.app.Activity a) {
+        ArrayList<String> want = new ArrayList<>();
+        want.add(Library.permission());
+        if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
+        want.add(Discovery.directPermission());
+        ArrayList<String> out = new ArrayList<>();
+        for (String p : want) if (a.checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) out.add(p);
+        return out.toArray(new String[0]);
+    }
+
+    /**
+     * First-open setup: shows all permission prompts at once, then asks once not to limit the
+     * app's battery use (so a session is not cut when the screen is off). Safe to call every start.
+     */
+    public static void setUp(android.app.Activity a, int requestCode) {
+        String[] miss = missingPermissions(a);
+        if (miss.length > 0) { a.requestPermissions(miss, requestCode); return; }
+        askBatteryOnce(a);
+    }
+
+    /** Call from onRequestPermissionsResult of the same request. */
+    public static void afterPermissions(android.app.Activity a) { askBatteryOnce(a); }
+
+    static void askBatteryOnce(android.app.Activity a) {
+        android.os.PowerManager pm = a.getSystemService(android.os.PowerManager.class);
+        if (pm == null || pm.isIgnoringBatteryOptimizations(a.getPackageName())) return;
+        SharedPreferences p = a.getSharedPreferences("huddle", Context.MODE_PRIVATE);
+        if (p.getBoolean("asked_battery", false)) return;
+        p.edit().putBoolean("asked_battery", true).apply();
+        try {
+            a.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:" + a.getPackageName())));
+        } catch (Exception ignored) { }
+    }
+
+    private java.util.Set<String> trusted() { return prefs.getStringSet("trusted", new HashSet<>()); }
+
+    /** While joining: the 4-digit code the host also sees, or -1. */
+    public int waitCode() { return waitCode; }
+
+    /** Removes a guest (host only). */
+    public void remove(Person p) {
+        if (role == HOSTING && p.member != null) { HostCore.Member m = p.member; work.execute(() -> host.kick(m)); }
+    }
+
+    /** Plays the current song for everyone (guest) — the host gets the file and plays it next. */
+    public void shareCurrent() {
+        Song s = player.getCurrent();
+        if (s != null && role == JOINED && !s.isExternal()) offer(s);
+    }
+
+    // ---- Host ----
+
+    private final HostCore.Events hostEvents = new HostCore.Events() {
+        @Override public void onMembersChanged() { main.post(Huddle.this::fire); }
+
+        @Override public void onJoinRequest(HostCore.Member m) {
+            main.post(() -> {
+                if (role != HOSTING) return;
+                if (!askFirst() || trusted().contains(m.id)) { work.execute(() -> host.allow(m)); return; }
+                HuddleService.ask(app, m.name);
+                fire();
+            });
+        }
+
+        @Override public void onCommand(HostCore.Member m, String cmd, int arg) {
+            main.post(() -> {
+                if (!guestsControl || role != HOSTING) return;
+                switch (cmd) {
+                    case "play": player.resume(); break;
+                    case "pause": player.pause(); break;
+                    case "next": player.next(); break;
+                    case "prev": player.prev(); break;
+                    case "seek": player.seekTo(arg); break;
+                }
+            });
+        }
+
+        @Override public void onOffer(HostCore.Member m, TrackInfo t) {
+            if (!guestsControl) return;
+            work.execute(() -> {
+                File f = cacheFile(t, t.ext);
+                boolean ok = f.isFile() || host.fetchFrom(m, t.key, "file", f, null);
+                if (ok && t.hasLrc) host.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null);
+                main.post(() -> {
+                    if (!ok || role != HOSTING) return;
+                    Song s = external(t, f);
+                    served.put(t.key, s);
+                    player.playNext(s);
+                    player.next();
+                    if (!player.isPlaying()) player.resume();
+                    lastMessage = m.name + " played " + t.title;
+                    fire();
+                });
+            });
+        }
+    };
+
+    private final Runnable hostTick = new Runnable() {
+        @Override public void run() {
+            if (role != HOSTING) return;
+            sendHostState();
+            main.postDelayed(this, HOST_STATE_MS);
+        }
+    };
+
+    private void announceTrack() {
+        if (host == null) return;
+        Song cur = player.getCurrent();
+        TrackInfo t = info(cur);
+        hostKey = t == null ? null : t.key;
+        if (t != null) served.put(t.key, cur);
+        host.setTrack(t);
+        announceNext();
+        sendHostState();
+    }
+
+    private void announceNext() {
+        List<Song> q = player.getQueue();
+        int i = player.getIndex() + 1;
+        Song n = i > 0 && i < q.size() ? q.get(i) : null;
+        TrackInfo t = info(n);
+        String k = t == null ? null : t.key;
+        if (k != null && k.equals(hostNextKey)) return;
+        hostNextKey = k;
+        if (t != null) served.put(t.key, n);
+        host.setNext(t);
+    }
+
+    private void sendHostState() {
+        if (host == null) return;
+        long now = System.nanoTime();
+        long pos = mediaPosUs(now) - latency.extraMs() * 1000L;
+        host.sendState(hostKey == null ? "" : hostKey, player.isPlaying(), pos, now);
+    }
+
+    @Override public void onTrackChanged(Song song, int direction) { if (role == HOSTING) announceTrack(); }
+
+    @Override public void onPlayStateChanged(boolean playing) {
+        if (role == HOSTING) main.postDelayed(this::sendHostState, playing ? 150 : 0);
+    }
+
+    @Override public void onSeeked(int ms) { if (role == HOSTING) main.postDelayed(this::sendHostState, 120); }
+
+    @Override public void onQueueChanged() { if (role == HOSTING) announceNext(); }
+
+    /** Files other phones may ask for: the songs we announced, and their lyrics files. */
+    private File findFile(String key, String what) {
+        Song s = served.get(key);
+        if (s == null) s = ready.get(key);
+        if (s == null) return null;
+        File f = new File(s.path);
+        if ("lrc".equals(what)) return lrcOf(f);
+        return f;
+    }
+
+    private static File lrcOf(File song) {
+        String p = song.getPath();
+        int dot = p.lastIndexOf('.');
+        File f = new File((dot > 0 ? p.substring(0, dot) : p) + ".lrc");
+        return f.isFile() ? f : null;
+    }
+
+    // ---- Guest ----
+
+    private final GuestCore.Events guestEvents = new GuestCore.Events() {
+        @Override public void onWaiting(int code) {
+            main.post(() -> { if (role == JOINING) { waitCode = code; fire(); } });
+        }
+
+        @Override public void onJoined(String r) {
+            main.post(() -> {
+                if (role != JOINING) return;
+                role = JOINED;
+                retryUntil = 0;
+                waitCode = -1;
+                lastMessage = "";
+                room = r;
+                player.setRemote(Huddle.this);
+                main.post(guestTick);
+                HuddleService.start(app);
+                buildLibraryIndex();
+                fire();
+            });
+        }
+
+        @Override public void onLeft(String why) {
+            main.post(() -> {
+                if (role != JOINED && role != JOINING) return;
+                guest = null;
+                if (role == JOINED && "lost".equals(why)) {     // short drop: keep the music going, rejoin
+                    role = JOINING;
+                    retryUntil = System.currentTimeMillis() + 30_000;
+                    lastMessage = "Reconnecting to " + room + "…";
+                    main.removeCallbacks(guestTick);
+                    retrySoon();
+                    fire();
+                    return;
+                }
+                retryUntil = 0;
+                endGuest();
+                player.syncPlay(false);
+                role = IDLE;
+                lastMessage = "ended".equals(why) ? "The host ended the " + NAME + "."
+                        : "removed".equals(why) ? "The host removed you."
+                        : "denied".equals(why) ? "The host did not let you in."
+                        : "version".equals(why) ? "Update the app on both phones."
+                        : "left".equals(why) ? "" : "Lost the link to the host.";
+                HuddleService.stop(app);
+                fire();
+            });
+        }
+
+        @Override public void onTrack(TrackInfo t) { main.post(() -> { want = t; ensure(t, true); fire(); }); }
+
+        @Override public void onNext(TrackInfo t) { main.post(() -> { wantNext = t; ensure(t, false); }); }
+
+        @Override public void onState(String key, boolean playing, long posUs, long hostNs) {
+            main.post(() -> {
+                boolean changed = !key.equals(stKey) || playing != stPlay;
+                stKey = key; stPlay = playing; stPos = posUs; stAt = hostNs; haveState = true;
+                if (changed) { settleUntil = 0; follow(); fire(); }
+            });
+        }
+
+        @Override public void onMembers(List<String> n) { main.post(() -> { names = new ArrayList<>(n); fire(); }); }
+    };
+
+    /** Makes sure the song file is here: from this phone's library, the cache, or the host. */
+    private void ensure(TrackInfo t, boolean current) {
+        if (t == null || ready.containsKey(t.key) || loading.contains(t.key)) return;
+        Song local = libraryByKey == null ? null : libraryByKey.get(t.key);
+        if (local != null) { markReady(t, local); return; }
+        File f = cacheFile(t, t.ext);
+        if (f.isFile() && f.length() == t.size) { markReady(t, external(t, f)); return; }
+        GuestCore g = guest;
+        if (g == null) return;
+        loading.add(t.key);
+        if (current) { progress = 0; sendStatus("loading"); }
+        work.execute(() -> {
+            boolean ok = false;
+            for (int attempt = 0; attempt < 3 && !ok && guest == g; attempt++) {   // bad networks: try again
+                ok = g.fetch(t.key, "file", f, (done, total) -> {
+                    if (!current) return;
+                    int p = (int) (done * 100 / Math.max(1, total));
+                    main.post(() -> { if (want == t) { progress = p; sendStatus("loading"); fire(); } });
+                });
+            }
+            if (ok && t.hasLrc) g.fetch(t.key, "lrc", cacheFile(t, "lrc"), null);
+            boolean got = ok;
+            main.post(() -> {
+                loading.remove(t.key);
+                if (got) markReady(t, external(t, f));
+                else if (want == t) { lastMessage = "Could not get " + t.title + ". The Wi-Fi is too weak or blocks big transfers."; fire(); }
+            });
+        });
+        trimCache();
+    }
+
+    private void markReady(TrackInfo t, Song s) {
+        ready.put(t.key, s);
+        if (want == t) progress = -1;
+        follow();
+        fire();
+    }
+
+    private final Runnable guestTick = new Runnable() {
+        @Override public void run() {
+            if (role != JOINED) return;
+            follow();
+            main.postDelayed(this, inSync ? 250 : TICK_MS);    // check less often once in time: saves battery
+        }
+    };
+
+    /** Brings this phone in line with the host: right song, play state and position. */
+    private void follow() {
+        if (role != JOINED || !haveState || guest == null) return;
+        long now = System.nanoTime();
+        if (stKey.isEmpty() || want == null) { if (player.isPlaying()) player.syncPlay(false); return; }
+        Song s = ready.get(stKey);
+        if (s == null) {                                   // still getting the file
+            if (player.isPlaying()) player.syncPlay(false);
+            return;
+        }
+        int extra = latency.extraMs();
+        long hostNow = now + guest.clock.offsetNs();
+        long targetUs = stPos + (stPlay ? (hostNow - stAt) / 1000 : 0);
+        int targetMs = (int) (targetUs / 1000) + extra;     // media position this phone should be at
+
+        if (player.getCurrent() != s) {
+            ArrayList<Song> list = new ArrayList<>(Arrays.asList(s));
+            Song n = wantNext == null ? null : ready.get(wantNext.key);
+            if (n != null && n != s) list.add(n);
+            speed = 1f;
+            player.syncOpen(list, 0, Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)), stPlay);
+            settleUntil = now + 700_000_000L;
+            judgeJump = stPlay;
+            inSync = false;
+            return;
+        }
+        attachNext(s);
+
+        if (!stPlay) {
+            if (player.isPlaying()) player.syncPlay(false);
+            if (Math.abs(player.getPosition() - targetMs) > 40) player.syncSeek(Math.max(0, targetMs));
+            inSync = true;
+            errMs = 0;
+            report("paused");
+            return;
+        }
+        if (!player.isPlaying()) {
+            player.syncSeek(Math.max(0, targetMs + seekLeadMs));
+            player.syncPlay(true);
+            speed = 1f;
+            settleUntil = now + 700_000_000L;
+            judgeJump = true;
+            return;
+        }
+        if (now < settleUntil) return;
+
+        int err = (int) ((mediaPosUs(now) / 1000) - targetMs);   // positive = this phone is ahead
+        errMs = err;
+        int a = Math.abs(err);
+        if (judgeJump) {                     // learn from the last jump: aim further or closer next time
+            judgeJump = false;
+            if (a < 1500) {
+                seekLeadMs = Math.max(0, Math.min(1500, seekLeadMs - err * 4 / 5));
+                prefs.edit().putInt("seek_lead", seekLeadMs).apply();
+            }
+        }
+        if (a > 80) {
+            player.syncSpeed(1f);
+            speed = 1f;
+            player.syncSeek(Math.max(0, targetMs + seekLeadMs));
+            settleUntil = now + 700_000_000L;
+            judgeJump = true;
+            inSync = false;
+        } else {
+            float step = a <= 6 ? 0f : a <= 25 ? 0.005f : a <= 70 ? 0.015f : 0.03f;
+            float sp = err > 0 ? 1f - step : 1f + step;
+            if (Math.abs(sp - speed) > 0.0001f) { player.syncSpeed(sp); speed = sp; }
+            if (a <= 20) inSync = true; else if (a > 40) inSync = false;
+        }
+        report(inSync ? "sync" : "catch");
+    }
+
+    /** Puts the prefetched next song after the current one so the change is gapless. */
+    private void attachNext(Song cur) {
+        if (wantNext == null) return;
+        Song n = ready.get(wantNext.key);
+        if (n == null || n == cur) return;
+        List<Song> q = player.getQueue();
+        int i = player.getIndex() + 1;
+        if (i < q.size() && q.get(i) == n) return;
+        player.syncSetNext(n);
+    }
+
+    private void report(String status) {
+        long now = System.currentTimeMillis();
+        if (now - lastStatus < STATUS_MS) return;
+        lastStatus = now;
+        logSync();
+        sendStatus(status);
+        fire();
+    }
+
+    private void sendStatus(String status) {
+        GuestCore g = guest;
+        int p = progress, e = errMs;
+        if (g != null) work.execute(() -> g.sendStatus(status, p, e));
+    }
+
+    // Guest controls go to the host.
+    @Override public boolean onCommand(String cmd, int arg) {
+        if (role != JOINED || guest == null) return false;
+        GuestCore g = guest;
+        if ("seek".equals(cmd)) {
+            // Seek locally at once so the bar feels quick; the host state follows.
+            player.syncSeek(arg);
+            settleUntil = System.nanoTime() + 800_000_000L;
+        }
+        work.execute(() -> g.sendCmd(cmd, arg));
+        return true;
+    }
+
+    // A song picked on a guest plays for everyone.
+    @Override public boolean onPlay(Song s) {
+        if (role != JOINED || s.isExternal()) return false;
+        offer(s);
+        return true;
+    }
+
+    private void offer(Song s) {
+        TrackInfo t = info(s);
+        if (t == null || guest == null) return;
+        ready.put(t.key, s);
+        GuestCore g = guest;
+        work.execute(() -> g.offer(t));
+        lastMessage = "Sent " + s.title + " to the " + NAME;
+        fire();
+    }
+
+    /** Index of this phone's songs by key, so a song we already have is not downloaded. */
+    private void buildLibraryIndex() {
+        List<Song> songs = new ArrayList<>(Library.get().songs());
+        work.execute(() -> {
+            HashMap<String, Song> m = new HashMap<>();
+            for (Song s : songs) {
+                long size = new File(s.path).length();
+                if (size > 0) m.put(TrackInfo.keyFor(size, s.duration, s.title, s.artist), s);
+            }
+            main.post(() -> {
+                libraryByKey = m;
+                if (want != null && !ready.containsKey(want.key)) ensureFromLibrary(want);
+                if (wantNext != null && !ready.containsKey(wantNext.key)) ensureFromLibrary(wantNext);
+            });
+        });
+    }
+
+    private void ensureFromLibrary(TrackInfo t) {
+        Song s = libraryByKey.get(t.key);
+        if (s != null && !loading.contains(t.key)) markReady(t, s);
+    }
+
+    // ---- Shared helpers ----
+
+    /** Playback position at time now (System.nanoTime) in µs, from the exact playback clock. */
+    private long mediaPosUs(long now) {
+        MediaTimestamp ts = player.isPlaying() ? player.getTimestamp() : null;
+        if (ts == null || ts.getMediaClockRate() <= 0f) return player.getPosition() * 1000L;
+        return ts.getAnchorMediaTimeUs() + (long) ((now - ts.getAnchorSystemNanoTime()) / 1000 * ts.getMediaClockRate());
+    }
+
+    private TrackInfo info(Song s) {
+        if (s == null) return null;
+        File f = new File(s.path);
+        long size = f.length();
+        if (size <= 0) return null;
+        String name = f.getName();
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "bin";
+        return new TrackInfo(TrackInfo.keyFor(size, s.duration, s.title, s.artist), s.title, s.artist, s.album,
+                ext, s.duration, size, lrcOf(f) != null);
+    }
+
+    private Song external(TrackInfo t, File f) {
+        return Song.external(-1 - (t.key.hashCode() & 0x7fffffffL), f, t.title, t.artist, t.album, t.durationMs);
+    }
+
+    private File cacheFile(TrackInfo t, String ext) {
+        return new File(cache, t.key.replaceAll("[^A-Za-z0-9-]", "_") + "." + ext.replaceAll("[^A-Za-z0-9]", ""));
+    }
+
+    /** Keeps the song cache under about 1.5 GB, oldest files go first. */
+    private void trimCache() {
+        work.execute(() -> {
+            File[] all = cache.listFiles();
+            if (all == null) return;
+            Arrays.sort(all, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            long total = 0;
+            for (File f : all) total += f.length();
+            for (File f : all) {
+                if (total < 1_500_000_000L) break;
+                total -= f.length();
+                f.delete();
+            }
+        });
+    }
+
+    private String deviceId() {
+        String id = prefs.getString("id", null);
+        if (id == null) { id = UUID.randomUUID().toString(); prefs.edit().putString("id", id).apply(); }
+        return id;
+    }
+
+    void fire() { for (Listener l : new ArrayList<>(listeners)) l.onHuddleChanged(); }
+
+    /** For tests over adb: am start -n dev.player/.huddle.HuddleActivity --es huddle_join IP:PORT */
+    public void handleDebugIntent(Intent i) {
+        if (i == null) return;
+        String j = i.getStringExtra("huddle_join");
+        if (j != null) joinAddress(j);
+        if (i.getBooleanExtra("huddle_host", false)) host();
+        if (i.getBooleanExtra("huddle_leave", false)) leave();
+        if (i.getBooleanExtra("huddle_play_all", false) && !Library.get().songs().isEmpty())
+            player.play(Library.get().songs(), 0);
+    }
+
+    /** Logs sync numbers once a second while joined (adb logcat -s Huddle). */
+    void logSync() {
+        if (role == JOINED && guest != null)
+            Log.i(TAG, "err " + errMs + " ms, speed " + speed + ", jump lead " + seekLeadMs + " ms, clock " + clockText() + ", inSync " + inSync);
+    }
+}
