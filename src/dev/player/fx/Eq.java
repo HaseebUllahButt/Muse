@@ -609,6 +609,7 @@ public final class Eq implements AudioOutputs.Listener {
 
     private void changed() {
         if (isEditingActive() && !pushPending) { pushPending = true; h.postDelayed(push, PUSH_MS); }
+        if (isEditingActive()) { h.removeCallbacks(logState); h.postDelayed(logState, 800); }
         scheduleSave();
         fire();
     }
@@ -656,6 +657,8 @@ public final class Eq implements AudioOutputs.Listener {
     };
 
     private final Runnable save = this::saveNow;
+    /** One log line with what the effect really holds, a moment after the last change. */
+    private final Runnable logState = () -> Log.i(TAG, "now: " + debugState());
 
     private void saveNow() {
         savePending = false;
