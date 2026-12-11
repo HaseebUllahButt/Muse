@@ -232,7 +232,8 @@ final class LibRowView extends View {
     /** Shadow, placeholder (icon on dark) and the bitmap cross-faded in, inside artRect. */
     private void paintArt(Canvas c, LibArtPainter painter, float r, LibraryListView.Row data, int alpha, float iconFrac) {
         float size = artRect.width();
-        if ((Ui.debugFlags & 1) == 0) c.drawRoundRect(artRect, r, r, s.shadow);
+        if ((Ui.debugFlags & 1) != 0) c.drawRoundRect(artRect, r, r, s.shadow); // debug A/B: old live shadow
+        else c.drawBitmap(s.shadowFor(size, r), artRect.left - s.shadowPad, artRect.top - s.shadowPad, null);
         boolean has = painter.has();
         if (!has || alpha < 255) {
             c.drawRoundRect(artRect, r, r, s.noArt);

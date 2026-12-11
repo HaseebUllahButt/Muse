@@ -370,6 +370,12 @@ public class LibraryListView extends FrameLayout {
     /** Called with the row index as soon as a finger lands on a row (before it becomes a tap), e.g. to preload. */
     public void setOnRowPressed(java.util.function.IntConsumer l) { pressListener = l; }
 
+    /** True if row i is on screen, clear of the top bar and the bottom reserve. */
+    public boolean isRowFullyVisible(int i) {
+        View v = viewOfRow(i);
+        return v != null && v.getTop() >= list.getPaddingTop() && v.getBottom() <= list.getHeight() - list.getPaddingBottom();
+    }
+
     /** The inner ListView, for state save/restore and similar. */
     public ListView getListView() { return list; }
 

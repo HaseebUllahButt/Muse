@@ -867,6 +867,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         cover.setLayerType(type, null);
         library.setLayerType(type, null);
         wave.setLayerType(type, null);
+        // These fade and shrink too; without a layer each one would need a fresh offscreen pass every frame.
+        buttons.setLayerType(type, null);
+        meta.setLayerType(type, null);
     }
 
     /** A finger landed on a song row: start decoding its cover, background and mini art so the player opens with them. */

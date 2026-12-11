@@ -90,6 +90,27 @@ final class LibRowStyle {
         return d;
     }
 
+    private final android.util.SparseArray<android.graphics.Bitmap> shadows = new android.util.SparseArray<>();
+    /** Space around the art that its baked shadow needs, px. */
+    final int shadowPad = (int) Math.ceil(Ui.dp(2) * 2 + Ui.dp(1)) + 1;
+
+    /**
+     * The art's dark base with its soft shadow, baked once per size and corner radius. Drawing a shadow layer for
+     * every row on every frame is a blur on the GPU each time; a baked bitmap is one cheap textured quad.
+     */
+    android.graphics.Bitmap shadowFor(float size, float radius) {
+        int key = Math.round(size) * 4096 + Math.round(radius * 8);
+        android.graphics.Bitmap b = shadows.get(key);
+        if (b != null) return b;
+        int px = Math.round(size), side = px + 2 * shadowPad;
+        b = android.graphics.Bitmap.createBitmap(side, side, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b);
+        c.drawRoundRect(shadowPad, shadowPad, shadowPad + px, shadowPad + px, radius, radius, shadow);
+        b.prepareToDraw();
+        shadows.put(key, b);
+        return b;
+    }
+
     /** Now-playing background strength (0..1) for a row id. */
     float npAlpha(Object id) {
         if (id == null) return 0;

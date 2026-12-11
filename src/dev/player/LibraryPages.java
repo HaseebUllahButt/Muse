@@ -171,6 +171,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         SharedPreferences sp = prefs();
         int kind = sp.getInt("src_kind", -1);
         String key = sp.getString("src_key", null);
+        if (keepSourcePage(kind, key, cur)) return;
         if (kind == FOLDER && !cur.isExternal() && Library.get().folderOf(cur) != null) { showFolderOf(cur); return; }
         if (kind == ADHOC && adhocSource != null && indexOf(adhocSource, cur) >= 0) {
             showSourceFor(adhocSource, adhocTitle);
@@ -186,6 +187,31 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             }
         }
         showQueue();
+    }
+
+    /**
+     * The source list is already the top page: keep it (no rebuild, so opening the library costs no layout) and only
+     * bring the current song into view.
+     */
+    private boolean keepSourcePage(int kind, String key, Song cur) {
+        Page top = top();
+        if (top == null || animating || stack.size() < 2) return false;
+        boolean same;
+        if (kind == FOLDER) same = top.kind == FOLDER && !cur.isExternal() && cur.folder.equals(top.key);
+        else if (kind == ADHOC) same = top.kind == ADHOC && top.fixed != null && top.fixed == adhocSource;
+        else same = kind >= 0 && kind != QUEUE && top.kind == kind && java.util.Objects.equals(top.key, key);
+        if (!same) return false;
+        int i = indexOf(top.songs, cur);
+        if (i < 0) return false;
+        hideKeyboard();
+        for (Item x : top.items) {
+            if (x.songIndex == i) {
+                int row = top.items.indexOf(x);
+                if (!top.list.isRowFullyVisible(row)) top.list.scrollToRowCentered(row);
+                break;
+            }
+        }
+        return true;
     }
 
     /** Opens a plain list of songs (for example the list a song is playing from), scrolled to the current song. */
