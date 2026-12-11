@@ -71,7 +71,8 @@ public class FxTestActivity extends Activity {
             SleepTimer t = SleepTimer.get(FxTestActivity.this);
             Log.i(TAG, "eq: " + Eq.get(FxTestActivity.this).debugState() + " | playing=" + player.isPlaying()
                     + " song=" + (s == null ? "-" : s.title) + " pos=" + player.getPosition() + "/" + player.getDuration()
-                    + " speed=" + player.getSpeed() + (t.isActive() ? " sleep=" + t.remainingText() : ""));
+                    + " speed=" + player.getSpeed()
+                    + (s == null ? "" : " plays=" + dev.player.library.Stats.get(FxTestActivity.this).count(s.id)) + (t.isActive() ? " sleep=" + t.remainingText() : ""));
             h.postDelayed(this, 2000);
         }
     };
