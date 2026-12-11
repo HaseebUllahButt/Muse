@@ -226,6 +226,13 @@ public final class Eq implements AudioOutputs.Listener {
         return l;
     }
 
+    /** "Vocal", "Rock (edited)", "Custom" or "Off" for a device's profile. */
+    public String profileSummary(String key) {
+        Profile p = profiles.get(key);
+        if (p == null) return "Not set up yet";
+        return p.on ? presetLabelOf(p) : "Off";
+    }
+
     /** Edits another device's profile (it is heard when that device plays). */
     public void editProfile(String key) {
         if (key == null || key.equals(editKey)) return;

@@ -45,12 +45,14 @@ public final class Player implements Engine.Callback {
         default void onQueueChanged() { }
         /** Shuffle or repeat mode changed. */
         default void onShuffleRepeatChanged() { }
+        /** The user moved to a new position in the current song. */
+        default void onSeeked(int ms) { }
     }
 
     private static final String TAG = "Player";
     private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 5000, SEEK_TICK_MS = 200, PROGRESS_MS = 1000;
     /** A song counts as played after half its length or this long, whichever comes first. */
-    private static final int PLAYED_MS = 30000;
+    private static final int PLAYED_MS = 30000, TRANSITION_KEEP_MS = 10000;
     private static Player instance;
 
     private final Context app;
@@ -74,6 +76,9 @@ public final class Player implements Engine.Callback {
     private Song statsSong;           // the song whose play is being counted
     private boolean statsDone;
     private long statsPlayedMs, statsLastTick;
+    private Song transFrom, transTo;  // song change waiting to see if the new song is kept 10 s
+    private boolean transFromListened;
+    private long transPlayedMs;
     private Toast toast;
 
     private Player(Context c) {
@@ -118,7 +123,10 @@ public final class Player implements Engine.Callback {
     public void play(List<Song> list, int index) { play(list, index, CATEGORY_ALBUM); }
 
     /** Replaces the queue with list and plays item index; category is CATEGORY_ALBUM or CATEGORY_FOLDER. */
-    public void play(List<Song> list, int index, int category) { setList(list, index, category, 0); }
+    public void play(List<Song> list, int index, int category) {
+        if (remote != null && index >= 0 && index < list.size() && remote.onPlay(list.get(index))) return;
+        setList(list, index, category, 0);
+    }
 
     private void setList(List<Song> list, int index, int cat, int direction) {
         category = cat;
@@ -133,6 +141,7 @@ public final class Player implements Engine.Callback {
 
     /** Starts or continues playback of the current song. */
     public void resume() {
+        if (remote("play", 0)) return;
         if (q.current() == null) return;
         if (!engine.hasSong()) { open(true, pendingSeek, 0); return; }
         if (!requestFocus()) return;
@@ -142,6 +151,7 @@ public final class Player implements Engine.Callback {
 
     /** Pauses playback. */
     public void pause() {
+        if (remote("pause", 0)) return;
         resumeOnFocus = false;
         pauseInternal();
     }
@@ -152,10 +162,19 @@ public final class Player implements Engine.Callback {
         savePosition();
     }
 
-    private boolean fadeOnPause() { return settings.getBoolean(Prefs.FADE_ON_PAUSE, true) && !debugMute; }
+    private boolean fadeOnPause() {
+        return settings.getBoolean(Prefs.FADE_ON_PAUSE, true) && !debugMute && !syncActive();
+    }
+
+    /** True while listening together. Crossfade, fades and the user speed are off then, so all phones
+     *  hear the same thing. Never call this from the constructor (Huddle.get() calls Player.init()). */
+    @Override public boolean syncActive() {
+        return dev.player.huddle.Huddle.get(app).role() != dev.player.huddle.Huddle.IDLE;
+    }
 
     /** Skips to the next song (wraps at the end). */
     public void next() {
+        if (remote("next", 0)) return;
         int i = q.nextIndex(true);
         if (i < 0) return;
         q.index = i;
@@ -164,6 +183,7 @@ public final class Player implements Engine.Callback {
 
     /** Restarts the song if past 3 s, otherwise goes to the previous song. */
     public void prev() {
+        if (remote("prev", 0)) return;
         if (getPosition() > RESTART_MS) { seekTo(0); return; }
         previousSong();
     }
@@ -185,9 +205,11 @@ public final class Player implements Engine.Callback {
 
     /** Seeks within the current song. */
     public void seekTo(int ms) {
+        if (remote("seek", ms)) return;
         if (!engine.hasSong()) { pendingSeek = Math.max(0, ms); return; }
         engine.seekTo(Math.max(0, Math.min(ms, Math.max(0, engine.duration() - 500))));
         if (service != null) service.updateState();
+        for (Listener l : new ArrayList<>(listeners)) l.onSeeked(ms);
     }
 
     /** Current position in ms. */
@@ -365,7 +387,7 @@ public final class Player implements Engine.Callback {
 
     private void readSettings() {
         speed = Math.max(0.5f, Math.min(2f, settings.getFloat(Prefs.SPEED, 1f)));
-        engine.setSpeed(speed);
+        engine.setUserSpeed(speed);
         engine.setCrossfade(Math.max(0, Math.min(12000, settings.getInt(Prefs.CROSSFADE_MS, 0))));
         engine.setGapless(settings.getBoolean(Prefs.GAPLESS, true));
     }
@@ -384,6 +406,63 @@ public final class Player implements Engine.Callback {
             resume();
         }
     }
+
+    // ---- Listen-together (Huddle) hooks ----
+
+    /** Takes over the controls while this phone follows another phone. */
+    public interface Remote {
+        /** cmd is play, pause, next, prev or seek (arg = ms). Return true to stop the normal action. */
+        boolean onCommand(String cmd, int arg);
+        /** The user picked a song to play. Return true to stop the normal action. */
+        default boolean onPlay(Song s) { return false; }
+    }
+
+    private Remote remote;
+
+    /** Sets or clears (null) the control hook. */
+    public void setRemote(Remote r) { remote = r; }
+
+    private boolean remote(String cmd, int arg) { return remote != null && remote.onCommand(cmd, arg); }
+
+    /** Replaces the queue with list (no shuffle, no repeat) and opens item index at posMs. No hook. */
+    public void syncOpen(List<Song> list, int index, int posMs, boolean play) {
+        category = CATEGORY_ALBUM;
+        q.shuffle = false;
+        q.repeat = REPEAT_OFF;
+        q.set(list, index);
+        restored = true;
+        fireQueue();
+        fireModes();
+        open(play, posMs, 0);
+    }
+
+    /** Adds a song after the current one without the hook, so it plays gaplessly next. */
+    public void syncSetNext(Song s) {
+        while (q.order.size() > q.index + 1) q.remove(q.order.size() - 1);
+        if (s != null) q.insertNext(s);
+        afterQueueEdit();
+    }
+
+    /** Plays or pauses without the hook. */
+    public void syncPlay(boolean on) {
+        if (on == playing) return;
+        if (!on) { pauseInternal(); return; }
+        if (q.current() == null || !engine.hasSong() || !requestFocus()) return;
+        engine.start(false);              // no fade: the other phones must hear the same thing
+        setPlaying(true);
+    }
+
+    /** Seeks to the exact position without the hook. */
+    public void syncSeek(int ms) {
+        if (!engine.hasSong()) return;
+        engine.seekExact(Math.max(0, Math.min(ms, Math.max(0, engine.duration() - 50))));
+    }
+
+    /** Small speed change (for example 0.98 to 1.02) to stay in time with other phones. */
+    public void syncSpeed(float s) { engine.setSyncSpeed(s); }
+
+    /** Exact playback clock (media time anchored to System.nanoTime), or null. */
+    public android.media.MediaTimestamp getTimestamp() { return engine.timestamp(); }
 
     // ---- Debug ----
 
@@ -506,9 +585,24 @@ public final class Player implements Engine.Callback {
             if (!playing) return;
             Song s = q.current();
             long now = android.os.SystemClock.elapsedRealtime();
-            if (s != statsSong) { statsSong = s; statsDone = false; statsPlayedMs = 0; statsLastTick = 0; }
-            if (s != null && !statsDone) {
-                if (statsLastTick > 0) statsPlayedMs += Math.min(2 * PROGRESS_MS, now - statsLastTick);
+            if (s != statsSong) {
+                if (transTo != null && transTo == statsSong) recordTransition(transFrom, transTo, false); // skipped < 10 s
+                transTo = null;
+                if (statsSong != null && s != null) {
+                    transFrom = statsSong;
+                    transTo = s;
+                    transFromListened = statsDone;
+                    transPlayedMs = 0;
+                }
+                statsSong = s; statsDone = false; statsPlayedMs = 0; statsLastTick = 0;
+            }
+            long step = statsLastTick > 0 ? Math.min(2 * PROGRESS_MS, now - statsLastTick) : 0;
+            if (transTo != null && s == transTo) {
+                transPlayedMs += step;
+                if (transPlayedMs >= TRANSITION_KEEP_MS) { recordTransition(transFrom, transTo, transFromListened); transTo = null; }
+            }
+            if (s != null && !statsDone && !s.isExternal()) {
+                statsPlayedMs += step;
                 int dur = getDuration();
                 long need = dur > 0 ? Math.min(dur / 2, PLAYED_MS) : PLAYED_MS;
                 if (statsPlayedMs * speed >= need) {             // real listening time, not position
@@ -521,6 +615,15 @@ public final class Player implements Engine.Callback {
             main.postDelayed(this, PROGRESS_MS);
         }
     };
+
+    /**
+     * MERGE HOOK (smart playlists). from -> to is a song change; listened = "from" played past half
+     * or 30 s, and "to" was not skipped within 10 s. Switch on once Stats.onTransition exists.
+     */
+    private void recordTransition(Song from, Song to, boolean listened) {
+        if (from == null || to == null || from.isExternal() || to.isExternal()) return;
+        // Stats.get(app).onTransition(from.id, to.id, listened);
+    }
 
     private void ensureService() {
         if (service != null || serviceStarting) return;

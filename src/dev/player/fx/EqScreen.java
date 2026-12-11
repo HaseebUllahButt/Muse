@@ -1,6 +1,9 @@
 package dev.player.fx;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Insets;
 import android.view.Gravity;
@@ -22,9 +25,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Full-screen equalizer: header with close and on/off, a strip of presets, the 10 band graph,
- * a preamp slider, bass and treble knobs, the limiter, reset, and the automatic preset for the
- * current output (speaker, headphones or a Bluetooth device). All changes are heard at once and saved.
+ * Full-screen equalizer, kept quiet: a header (close, title, device, on/off), a strip of presets,
+ * the 10 band graph, one card with preamp, bass and treble, and a footer with the limiter and reset.
+ * Each output device has its own profile; tap the device line to edit or copy another device's.
+ * Every change is heard at once (for the device in use) and saved.
  */
 public class EqScreen extends FrameLayout implements Eq.Listener {
     private static final long PRESET_ANIM_MS = 380;
@@ -32,7 +36,8 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private final Eq eq;
     private final Runnable onClose;
     private final LinearLayout root;
-    private final TextView subtitle, onLabel, errorBanner, outputName, outputAuto;
+    private final ImageView deviceIcon;
+    private final TextView deviceName, deviceHint, errorText;
     private final FxSwitch power, limiter;
     private final LinearLayout presetRow;
     private final HorizontalScrollView presetScroll;
@@ -41,7 +46,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private final KnobView bass, treble;
     private final ArrayList<TextView> chips = new ArrayList<>();
     private final ArrayList<EqPreset> chipPresets = new ArrayList<>();
-    private String chipsKey = "", selectedName;
+    private String chipsKey = "", selectedName, iconKey;
     private ValueAnimator anim;
     private String animLabel;
     private boolean insetsSeen;
@@ -59,10 +64,10 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         root.setClipToPadding(false);
         addView(root, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // ---- header ----
+        // ---- header: close, title + device, on/off ----
         LinearLayout header = new LinearLayout(c);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dpi(8), 0, Ui.dpi(12), 0);
+        header.setPadding(Ui.dpi(6), 0, Ui.dpi(14), 0);
         ImageView close = new ImageView(c);
         close.setImageDrawable(Icons.make(c, Icons.BACK, Ui.TEXT_PRIMARY, 24));
         close.setScaleType(ImageView.ScaleType.CENTER);
@@ -73,30 +78,49 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
 
         LinearLayout titles = new LinearLayout(c);
         titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setPadding(Ui.dpi(6), 0, 0, 0);
+        titles.setPadding(Ui.dpi(4), 0, Ui.dpi(8), 0);
         TextView title = FxStyle.text(c, 22, Ui.TEXT_PRIMARY, true);
         title.setText("Equalizer");
         titles.addView(title);
-        subtitle = FxStyle.text(c, 13, FxStyle.ACCENT, false);
-        subtitle.setPadding(0, Ui.dpi(5), 0, 0);
-        subtitle.setSingleLine(true);
-        titles.addView(subtitle);
+        LinearLayout device = new LinearLayout(c);
+        device.setGravity(Gravity.CENTER_VERTICAL);
+        device.setPadding(Ui.dpi(6), Ui.dpi(4), Ui.dpi(10), Ui.dpi(4));
+        device.setBackground(FxStyle.pressable(null, 14));
+        device.setOnClickListener(v -> showDevices());
+        device.setContentDescription("Device profiles");
+        deviceIcon = new ImageView(c);
+        device.addView(deviceIcon, new LinearLayout.LayoutParams(Ui.dpi(16), Ui.dpi(16)));
+        deviceName = FxStyle.text(c, 13, Ui.TEXT_SECONDARY, false);
+        deviceName.setSingleLine(true);
+        deviceName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        deviceName.setPadding(Ui.dpi(6), 0, Ui.dpi(4), 0);
+        device.addView(deviceName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chevron = FxStyle.text(c, 11, Ui.TEXT_META, false);
+        chevron.setText("▾");
+        device.addView(chevron);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.leftMargin = -Ui.dpi(6);
+        dlp.topMargin = Ui.dpi(2);
+        titles.addView(device, dlp);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        onLabel = FxStyle.text(c, 13, Ui.TEXT_SECONDARY, true);
-        onLabel.setPadding(0, 0, Ui.dpi(6), 0);
-        header.addView(onLabel);
         power = new FxSwitch(c);
         power.setContentDescription("Equalizer on or off");
         power.setListener((s, on) -> eq.setEnabled(on));
         header.addView(power);
-        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(64)));
+        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(72)));
 
-        errorBanner = FxStyle.text(c, 14, 0xFFFFD2C8, false);
-        errorBanner.setBackground(FxStyle.round(0xFF3A1E1A, 16));
-        errorBanner.setPadding(Ui.dpi(16), Ui.dpi(12), Ui.dpi(16), Ui.dpi(12));
-        errorBanner.setVisibility(GONE);
-        root.addView(errorBanner, margins(16, 0, 16, 8, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // one quiet line for "editing another device" or "not available"
+        deviceHint = FxStyle.text(c, 13, FxStyle.ACCENT, false);
+        deviceHint.setPadding(Ui.dpi(20), 0, Ui.dpi(20), Ui.dpi(8));
+        deviceHint.setOnClickListener(v -> eq.editProfile(eq.activeProfile()));
+        deviceHint.setVisibility(GONE);
+        root.addView(deviceHint);
+        errorText = FxStyle.text(c, 13, FxStyle.DANGER, false);
+        errorText.setPadding(Ui.dpi(20), 0, Ui.dpi(20), Ui.dpi(8));
+        errorText.setVisibility(GONE);
+        root.addView(errorText);
 
         // ---- presets ----
         presetScroll = new HorizontalScrollView(c);
@@ -106,38 +130,34 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         presetScroll.setOverScrollMode(OVER_SCROLL_NEVER);
         presetRow = new LinearLayout(c);
         presetRow.setGravity(Gravity.CENTER_VERTICAL);
-        presetRow.setPadding(Ui.dpi(16), 0, Ui.dpi(16), 0);
+        presetRow.setPadding(Ui.dpi(16), 0, Ui.dpi(8), 0);
         presetScroll.addView(presetRow, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
-        root.addView(presetScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(48)));
+        root.addView(presetScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(46)));
 
         // ---- graph ----
-        FrameLayout graphCard = new FrameLayout(c);
-        graphCard.setBackground(FxStyle.round(FxStyle.CARD, 24));
         graph = new EqGraphView(c);
+        graph.setBackground(FxStyle.round(FxStyle.CARD, 24));
         graph.setListener(new EqGraphView.Listener() {
             @Override public void onBand(int band, float db) { cancelAnim(); enableOnEdit(); eq.setBand(band, db); }
             @Override public void onBandReset(int band) { animateBand(band); }
             @Override public void onDragState(boolean dragging) { }
         });
-        graphCard.addView(graph, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        LinearLayout.LayoutParams glp = margins(12, 8, 12, 0, 0);
+        LinearLayout.LayoutParams glp = margins(12, 10, 12, 0, 0);
         glp.weight = 1;
-        root.addView(graphCard, glp);
+        root.addView(graph, glp);
 
-        // ---- preamp ----
+        // ---- tone card: preamp, bass, treble ----
+        LinearLayout tone = new LinearLayout(c);
+        tone.setOrientation(LinearLayout.VERTICAL);
+        tone.setBackground(FxStyle.round(FxStyle.CARD, 24));
+        tone.setPadding(0, Ui.dpi(6), 0, Ui.dpi(6));
         preamp = new FxSlider(c, "Preamp");
-        preamp.setBackground(FxStyle.round(FxStyle.CARD, 24));
         preamp.setListener(new FxSlider.Listener() {
             @Override public void onSlider(float db) { cancelAnim(); enableOnEdit(); eq.setPreamp(db); }
             @Override public void onSliderReset() { animateTone(0); }
         });
-        root.addView(preamp, margins(12, 10, 12, 0, Ui.dpi(64)));
-
-        // ---- knobs, limiter and reset ----
-        LinearLayout tone = new LinearLayout(c);
-        tone.setGravity(Gravity.CENTER_VERTICAL);
-        tone.setBackground(FxStyle.round(FxStyle.CARD, 24));
-        tone.setPadding(Ui.dpi(4), Ui.dpi(10), Ui.dpi(12), Ui.dpi(8));
+        tone.addView(preamp, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(60)));
+        LinearLayout knobs = new LinearLayout(c);
         KnobView.Listener kl = new KnobView.Listener() {
             @Override public void onKnob(KnobView k, float db) {
                 cancelAnim();
@@ -152,63 +172,36 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         treble = new KnobView(c, "Treble");
         treble.setListener(kl);
         treble.setContentDescription("Treble");
-        tone.addView(bass, new LinearLayout.LayoutParams(0, Ui.dpi(132), 1f));
-        tone.addView(treble, new LinearLayout.LayoutParams(0, Ui.dpi(132), 1f));
+        knobs.addView(bass, new LinearLayout.LayoutParams(0, Ui.dpi(128), 1f));
+        knobs.addView(treble, new LinearLayout.LayoutParams(0, Ui.dpi(128), 1f));
+        tone.addView(knobs);
+        root.addView(tone, margins(12, 10, 12, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout side = new LinearLayout(c);
-        side.setOrientation(LinearLayout.VERTICAL);
-        side.setGravity(Gravity.CENTER_HORIZONTAL);
-        LinearLayout limRow = new LinearLayout(c);
-        limRow.setOrientation(LinearLayout.VERTICAL);
-        limRow.setGravity(Gravity.CENTER);
-        limRow.setBackground(FxStyle.round(FxStyle.CARD_HI, 18));
-        limRow.setPadding(Ui.dpi(8), Ui.dpi(10), Ui.dpi(8), Ui.dpi(8));
-        TextView limTitle = FxStyle.text(c, 13, Ui.TEXT_PRIMARY, true);
-        limTitle.setText("Limiter");
-        limRow.addView(limTitle);
+        // ---- footer: limiter and reset ----
+        LinearLayout footer = new LinearLayout(c);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+        LinearLayout lim = new LinearLayout(c);
+        lim.setGravity(Gravity.CENTER_VERTICAL);
+        lim.setPadding(Ui.dpi(8), 0, Ui.dpi(4), 0);
+        lim.setBackground(FxStyle.pressable(null, 20));
+        TextView limText = FxStyle.text(c, 14, Ui.TEXT_SECONDARY, false);
+        limText.setText("Limiter");
+        lim.addView(limText);
         limiter = new FxSwitch(c);
         limiter.setContentDescription("Limiter");
         limiter.setListener((s, on) -> eq.setLimiter(on));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = Ui.dpi(6);
-        limRow.addView(limiter, slp);
-        limRow.setOnClickListener(v -> limiter.performClick());
-        side.addView(limRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView reset = FxStyle.text(c, 14, Ui.TEXT_PRIMARY, true);
-        reset.setText("Reset");
-        reset.setGravity(Gravity.CENTER);
-        reset.setBackground(FxStyle.pressable(FxStyle.outline(0xFF444444, 18), 18));
+        llp.leftMargin = Ui.dpi(8);
+        lim.addView(limiter, llp);
+        lim.setOnClickListener(v -> limiter.performClick());
+        footer.addView(lim, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dpi(44)));
+        footer.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView reset = FxDialog.button(c, "Reset", Ui.TEXT_SECONDARY);
         reset.setOnClickListener(v -> resetAll());
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(40));
-        rlp.topMargin = Ui.dpi(10);
-        side.addView(reset, rlp);
-        tone.addView(side, new LinearLayout.LayoutParams(Ui.dpi(104), ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(tone, margins(12, 10, 12, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // ---- output ----
-        LinearLayout out = new LinearLayout(c);
-        out.setGravity(Gravity.CENTER_VERTICAL);
-        out.setPadding(Ui.dpi(18), 0, Ui.dpi(18), 0);
-        out.setBackground(FxStyle.pressable(FxStyle.round(FxStyle.CARD, 24), 24));
-        out.setOnClickListener(v -> showOutputChoices());
-        LinearLayout outText = new LinearLayout(c);
-        outText.setOrientation(LinearLayout.VERTICAL);
-        TextView outCap = FxStyle.text(c, 11, Ui.TEXT_META, false);
-        outCap.setText("PLAYING THROUGH");
-        outCap.setLetterSpacing(0.08f);
-        outText.addView(outCap);
-        outputName = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, true);
-        outputName.setSingleLine(true);
-        outputName.setPadding(0, Ui.dpi(5), 0, 0);
-        outText.addView(outputName);
-        out.addView(outText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        outputAuto = FxStyle.text(c, 13, Ui.TEXT_SECONDARY, true);
-        outputAuto.setSingleLine(true);
-        outputAuto.setPadding(Ui.dpi(12), Ui.dpi(7), Ui.dpi(12), Ui.dpi(7));
-        out.addView(outputAuto);
-        root.addView(out, margins(12, 10, 12, 0, Ui.dpi(60)));
+        footer.addView(reset);
+        root.addView(footer, margins(0, 6, 0, 0, Ui.dpi(48)));
 
         setOnApplyWindowInsetsListener((v, in) -> {
             insetsSeen = true;
@@ -231,15 +224,14 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         applyPadding(bars.top, bars.bottom);
     }
 
-    private void applyPadding(int top, int bottom) {
-        root.setPadding(0, top + Ui.dpi(4), 0, bottom + Ui.dpi(12));
-    }
+    private void applyPadding(int top, int bottom) { root.setPadding(0, top, 0, bottom + Ui.dpi(4)); }
 
-    /** Closes the screen (also what the back button should do). */
+    /** Closes the screen; call from the activity's back handling. Always returns true. */
     public boolean onBack() { close(); return true; }
 
     private void close() {
         cancelAnim();
+        if (!eq.isEditingActive()) eq.editProfile(eq.activeProfile());   // next time, open on the device in use
         if (onClose != null) onClose.run();
     }
 
@@ -265,34 +257,33 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private void sync() {
         boolean on = eq.isEnabled();
         power.setChecked(on, true);
-        onLabel.setText(on ? "On" : "Off");
-        onLabel.setTextColor(on ? Ui.TEXT_PRIMARY : Ui.TEXT_META);
         limiter.setChecked(eq.isLimiter(), true);
         graph.setOn(on);
         preamp.setOn(on);
         bass.setOn(on);
         treble.setOn(on);
-        if (!graph.isDragging()) graph.setValues(eq.bands(), eq.bass(), eq.treble());
-        else graph.setValues(eq.bands(), eq.bass(), eq.treble());
+        graph.setValues(eq.bands(), eq.bass(), eq.treble());
         preamp.setValue(eq.preamp());
         bass.setValue(eq.bass());
         treble.setValue(eq.treble());
 
+        String key = eq.editingProfile();
+        if (!key.equals(iconKey)) {
+            iconKey = key;
+            deviceIcon.setImageDrawable(new DeviceIcon(AudioOutputs.kind(key), Ui.TEXT_SECONDARY, 16));
+        }
         String label = animLabel != null ? animLabel : eq.presetLabel();
-        subtitle.setText(on ? label : label + "  ·  off");
-        subtitle.setTextColor(on ? FxStyle.ACCENT : Ui.TEXT_META);
-
+        deviceName.setText(AudioOutputs.label(key) + "  ·  " + (on ? label : "Off"));
+        if (eq.isEditingActive()) {
+            deviceHint.setVisibility(GONE);
+        } else {
+            deviceHint.setText("Editing " + AudioOutputs.label(key) + ". Not heard now. Tap to go back to "
+                    + AudioOutputs.label(eq.activeProfile()) + ".");
+            deviceHint.setVisibility(VISIBLE);
+        }
         String err = eq.error();
-        errorBanner.setVisibility(err == null ? GONE : VISIBLE);
-        if (err != null) errorBanner.setText(err + ". You can still set it up; it may work with another output.");
-
-        String key = eq.output();
-        outputName.setText(AudioOutputs.label(key));
-        String auto = eq.autoPreset(key);
-        outputAuto.setText(auto == null ? "Auto preset: off" : "Auto: " + auto);
-        outputAuto.setTextColor(auto == null ? Ui.TEXT_META : 0xFF1A1A1A);
-        outputAuto.setBackground(auto == null ? FxStyle.round(FxStyle.CHIP, 16) : FxStyle.round(FxStyle.ACCENT, 16));
-
+        errorText.setVisibility(err == null ? GONE : VISIBLE);
+        if (err != null) errorText.setText(err + ".");
         syncChips();
     }
 
@@ -306,8 +297,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         }
         String sel = animLabel != null ? animLabel : (eq.isModified() ? null : eq.presetName());
         for (int i = 0; i < chips.size(); i++) {
-            EqPreset p = chipPresets.get(i);
-            FxStyle.setChipSelected(chips.get(i), sel != null && p.name.equalsIgnoreCase(sel));
+            FxStyle.setChipSelected(chips.get(i), sel != null && chipPresets.get(i).name.equalsIgnoreCase(sel));
         }
         if (sel != null && !sel.equalsIgnoreCase(selectedName == null ? "" : selectedName)) {
             selectedName = sel;
@@ -322,21 +312,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         chips.clear();
         chipPresets.clear();
         Context c = getContext();
-        TextView save = FxStyle.chip(c, "+  Save");
-        save.setTextColor(FxStyle.ACCENT);
-        save.setBackground(FxStyle.pressable(FxStyle.outline((FxStyle.ACCENT & 0x00FFFFFF) | 0x90000000, 19), 19));
-        save.setOnClickListener(v -> savePreset());
-        presetRow.addView(save, chipLp());
-        boolean userStarted = false;
         for (EqPreset p : list) {
-            if (!p.builtIn && !userStarted) {
-                userStarted = true;
-                View sep = new View(c);
-                sep.setBackgroundColor(0xFF333333);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dpi(1), Ui.dpi(22));
-                lp.rightMargin = Ui.dpi(8);
-                presetRow.addView(sep, lp);
-            }
             TextView t = FxStyle.chip(c, p.name);
             t.setOnClickListener(v -> choosePreset(p));
             t.setOnLongClickListener(v -> { presetMenu(p); return true; });
@@ -344,6 +320,16 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
             chips.add(t);
             chipPresets.add(p);
         }
+        TextView save = FxStyle.chip(c, "+");
+        save.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 20);
+        save.setPadding(0, 0, 0, Ui.dpi(2));
+        save.setTextColor(Ui.TEXT_SECONDARY);
+        save.setBackground(FxStyle.pressable(FxStyle.outline(0xFF3A3A3A, 19), 19));
+        save.setContentDescription("Save as a new preset");
+        save.setOnClickListener(v -> savePreset());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dpi(38), Ui.dpi(38));
+        lp.rightMargin = Ui.dpi(8);
+        presetRow.addView(save, lp);
     }
 
     private LinearLayout.LayoutParams chipLp() {
@@ -363,7 +349,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         }
     }
 
-    // ---- actions ----
+    // ---- presets and values ----
 
     private void enableOnEdit() { if (!eq.isEnabled()) eq.setEnabled(true); }
 
@@ -389,6 +375,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
                 which == 2 ? 0 : eq.treble(), null, null);
     }
 
+    /** Glides all values to the target (and the sound with them), then runs end. */
     private void animateTo(float[] toBands, float toPre, float toBass, float toTreble, String label, Runnable end) {
         cancelAnim();
         float[] fromBands = eq.bands();
@@ -403,13 +390,13 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
             for (int i = 0; i < Eq.BANDS; i++) cur[i] = Ease.lerp(fromBands[i], toBands[i], t);
             eq.setAll(cur, Ease.lerp(fromPre, toPre, t), Ease.lerp(fromBass, toBass, t), Ease.lerp(fromTreble, toTreble, t));
         });
-        a.addListener(new android.animation.AnimatorListenerAdapter() {
+        a.addListener(new AnimatorListenerAdapter() {
             boolean cancelled;
-            @Override public void onAnimationCancel(android.animation.Animator x) { cancelled = true; }
-            @Override public void onAnimationEnd(android.animation.Animator x) {
+            @Override public void onAnimationCancel(Animator x) { cancelled = true; }
+            @Override public void onAnimationEnd(Animator x) {
                 if (anim == a) anim = null;
-                animLabel = null;
                 if (cancelled) return;
+                animLabel = null;
                 eq.setAll(toBands, toPre, toBass, toTreble);
                 if (end != null) end.run();
                 sync();
@@ -425,12 +412,11 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     }
 
     private void savePreset() {
-        String preset = eq.presetName();
-        EqPreset cur = eq.find(preset);
+        EqPreset cur = eq.find(eq.presetName());
         String initial = cur != null && !cur.builtIn ? cur.name : "";
         String[] confirmed = {null};
         FxDialog.input(getContext(), "Save preset", initial, "Save", name -> {
-            String err = eq.checkName(name, null);
+            String err = eq.checkName(name);
             if (err != null) return err;
             String n = name.trim();
             if (eq.userExists(n) && !n.equalsIgnoreCase(confirmed[0])) {
@@ -444,70 +430,146 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     }
 
     private void presetMenu(EqPreset p) {
-        String key = eq.output();
-        String outLabel = AudioOutputs.label(key);
-        boolean isAuto = p.name.equalsIgnoreCase(eq.autoPreset(key) == null ? "" : eq.autoPreset(key));
-        ArrayList<String> labels = new ArrayList<>();
-        ArrayList<Runnable> acts = new ArrayList<>();
-        labels.add(isAuto ? "Stop using it for " + outLabel : "Use it for " + outLabel + " automatically");
-        acts.add(() -> {
-            eq.setAutoPreset(key, isAuto ? null : p.name);
-            toast(isAuto ? "Auto preset off for " + outLabel : "“" + p.name + "” will be used for " + outLabel);
-        });
         if (p.builtIn) {
-            labels.add("Save a copy");
-            acts.add(() -> {
-                choosePreset(p);
-                postDelayed(this::savePreset, PRESET_ANIM_MS + 50);
-            });
-        } else {
-            labels.add("Rename");
-            acts.add(() -> FxDialog.input(getContext(), "Rename preset", p.name, "Rename", name -> {
-                String err = eq.checkName(name, p.name);
-                if (err != null) return err;
-                if (!name.trim().equalsIgnoreCase(p.name) && eq.userExists(name)) return "Another preset has that name";
-                eq.rename(p, name);
-                return null;
-            }));
-            labels.add("Delete");
-            acts.add(() -> FxDialog.confirm(getContext(), "Delete “" + p.name + "”?",
-                    "The sound stays as it is now. Only the saved preset goes away.", "Delete", true, () -> {
-                        eq.delete(p);
-                        toast("Deleted “" + p.name + "”");
-                    }));
+            FxDialog.choose(getContext(), p.name, "Built-in preset", new String[] {"Save a copy"}, new Runnable[] {
+                    () -> { choosePreset(p); postDelayed(this::savePreset, PRESET_ANIM_MS + 50); }});
+            return;
         }
-        FxDialog.choose(getContext(), p.name, p.builtIn ? "Built-in preset" : "Your preset",
-                labels.toArray(new String[0]), acts.toArray(new Runnable[0]));
+        FxDialog.choose(getContext(), p.name, "Your preset", new String[] {"Rename", "Delete"}, new Runnable[] {
+                () -> FxDialog.input(getContext(), "Rename preset", p.name, "Rename", name -> {
+                    String err = eq.checkName(name);
+                    if (err != null) return err;
+                    if (!name.trim().equalsIgnoreCase(p.name) && eq.userExists(name)) return "Another preset has that name";
+                    eq.rename(p, name);
+                    return null;
+                }),
+                () -> FxDialog.confirm(getContext(), "Delete “" + p.name + "”?",
+                        "The sound stays as it is now. Only the saved preset goes away.", "Delete", true, () -> {
+                            eq.delete(p);
+                            toast("Deleted “" + p.name + "”");
+                        })});
     }
 
-    private void showOutputChoices() {
-        String key = eq.output();
-        String outLabel = AudioOutputs.label(key);
-        String auto = eq.autoPreset(key);
-        String current = eq.isModified() ? null : eq.presetName();
+    // ---- device profiles ----
+
+    private void showDevices() {
+        Context c = getContext();
+        LinearLayout box = new LinearLayout(c);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(FxDialog.title(c, "Device profiles"));
+        TextView sub = FxStyle.text(c, 13, Ui.TEXT_META, false);
+        sub.setText(eq.isSingleProfile() ? "One setting is used for every device."
+                : "Each device keeps its own setting. It switches by itself when the sound moves.");
+        sub.setLineSpacing(Ui.dp(3), 1f);
+        sub.setPadding(0, Ui.dpi(8), 0, Ui.dpi(10));
+        box.addView(sub);
+
+        Dialog[] d = new Dialog[1];
+        List<String> keys = new ArrayList<>();
+        if (eq.isSingleProfile()) keys.add(AudioOutputs.ALL); else keys.addAll(eq.knownDevices());
+        for (String key : keys) {
+            View row = deviceRow(c, key, key.equals(eq.editingProfile()), key.equals(eq.activeProfile()));
+            row.setOnClickListener(v -> { d[0].dismiss(); eq.editProfile(key); });
+            if (!key.equals(eq.activeProfile()) && !AudioOutputs.SPEAKER.equals(key) && !AudioOutputs.ALL.equals(key)) {
+                row.setOnLongClickListener(v -> {
+                    d[0].dismiss();
+                    FxDialog.confirm(c, "Forget " + AudioOutputs.label(key) + "?",
+                            "Its EQ setting is removed. If it connects again, it starts from the current sound.",
+                            "Forget", true, () -> eq.forgetProfile(key));
+                    return true;
+                });
+            }
+            box.addView(row);
+        }
+
+        if (!eq.isSingleProfile() && keys.size() > 1) {
+            TextView copy = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, false);
+            copy.setText("Copy " + AudioOutputs.label(eq.editingProfile()) + " to…");
+            copy.setGravity(Gravity.CENTER_VERTICAL);
+            copy.setMinHeight(Ui.dpi(48));
+            copy.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+            copy.setBackground(FxStyle.pressable(null, 14));
+            copy.setOnClickListener(v -> { d[0].dismiss(); showCopy(); });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = clp.rightMargin = -Ui.dpi(12);
+            clp.topMargin = Ui.dpi(4);
+            box.addView(copy, clp);
+        }
+
+        LinearLayout single = new LinearLayout(c);
+        single.setGravity(Gravity.CENTER_VERTICAL);
+        single.setPadding(Ui.dpi(12), 0, Ui.dpi(4), 0);
+        single.setMinimumHeight(Ui.dpi(52));
+        single.setBackground(FxStyle.pressable(null, 14));
+        TextView st = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, false);
+        st.setText("One profile for all devices");
+        single.addView(st, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FxSwitch sw = new FxSwitch(c);
+        sw.setChecked(eq.isSingleProfile(), false);
+        sw.setListener((s, on) -> { eq.setSingleProfile(on); d[0].dismiss(); });
+        single.addView(sw);
+        single.setOnClickListener(v -> sw.performClick());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.leftMargin = slp.rightMargin = -Ui.dpi(12);
+        box.addView(single, slp);
+
+        TextView done = FxDialog.button(c, "Done", FxStyle.ACCENT);
+        box.addView(FxDialog.buttons(c, done));
+        d[0] = FxDialog.card(c, box);
+        done.setOnClickListener(v -> d[0].dismiss());
+        d[0].show();
+    }
+
+    private View deviceRow(Context c, String key, boolean editing, boolean active) {
+        LinearLayout row = new LinearLayout(c);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dpi(12), Ui.dpi(10), Ui.dpi(12), Ui.dpi(10));
+        row.setBackground(FxStyle.pressable(editing ? FxStyle.round(FxStyle.CARD_HI, 14) : null, 14));
+        ImageView icon = new ImageView(c);
+        icon.setImageDrawable(new DeviceIcon(AudioOutputs.kind(key), editing ? FxStyle.ACCENT : Ui.TEXT_SECONDARY, 22));
+        row.addView(icon, new LinearLayout.LayoutParams(Ui.dpi(22), Ui.dpi(22)));
+        LinearLayout text = new LinearLayout(c);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(Ui.dpi(14), 0, Ui.dpi(8), 0);
+        TextView name = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, editing);
+        name.setText(AudioOutputs.label(key));
+        name.setSingleLine(true);
+        text.addView(name);
+        TextView what = FxStyle.text(c, 12, Ui.TEXT_META, false);
+        what.setText(eq.profileSummary(key));
+        what.setPadding(0, Ui.dpi(4), 0, 0);
+        text.addView(what);
+        row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (active) {
+            TextView now = FxStyle.text(c, 11, FxStyle.ACCENT, true);
+            now.setText("IN USE");
+            now.setLetterSpacing(0.08f);
+            row.addView(now);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = lp.rightMargin = -Ui.dpi(12);
+        lp.bottomMargin = Ui.dpi(2);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private void showCopy() {
+        String from = eq.editingProfile();
         ArrayList<String> labels = new ArrayList<>();
         ArrayList<Runnable> acts = new ArrayList<>();
-        if (current != null && !current.equalsIgnoreCase(auto == null ? "" : auto)) {
-            labels.add("Always use “" + current + "” here");
+        for (String k : eq.knownDevices()) {
+            if (k.equals(from)) continue;
+            labels.add(AudioOutputs.label(k));
             acts.add(() -> {
-                eq.setAutoPreset(key, current);
-                toast("“" + current + "” will be used for " + outLabel);
+                eq.copyProfile(from, k);
+                toast("Copied to " + AudioOutputs.label(k));
             });
         }
-        if (auto != null) {
-            labels.add("Turn off auto preset");
-            acts.add(() -> eq.setAutoPreset(key, null));
-        }
-        String msg;
-        if (auto != null) {
-            msg = "“" + auto + "” is picked every time sound switches to " + outLabel + ".";
-        } else if (current == null) {
-            msg = "Pick or save a preset first. Then you can have it picked by itself every time sound switches to "
-                    + outLabel + ".";
-        } else {
-            msg = "Have a preset picked by itself every time sound switches to " + outLabel + ".";
-        }
-        FxDialog.choose(getContext(), outLabel, msg, labels.toArray(new String[0]), acts.toArray(new Runnable[0]));
+        FxDialog.choose(getContext(), "Copy to", "Replaces that device's setting with "
+                + AudioOutputs.label(from) + "'s.", labels.toArray(new String[0]), acts.toArray(new Runnable[0]));
     }
 
     private void toast(String s) { Toast.makeText(getContext(), s, Toast.LENGTH_SHORT).show(); }

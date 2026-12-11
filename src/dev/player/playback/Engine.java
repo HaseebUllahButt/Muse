@@ -3,6 +3,7 @@ package dev.player.playback;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.MediaTimestamp;
 import android.media.PlaybackParams;
 import android.os.Handler;
 import android.os.Looper;
@@ -25,6 +26,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         void onCompleted(Song switchedTo);
         /** The current player failed. */
         void onError();
+        /** True while listening together: no crossfade, no user speed (gapless stays). */
+        boolean syncActive();
     }
 
     private static final String TAG = "Engine";
@@ -72,7 +75,9 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     private final Handler h = new Handler(Looper.getMainLooper());
     private Track cur, next, fading;
     private boolean nextReady, nextChained, looping, wantPlay;
-    private float base = 1f, master = 1f, speed = 1f;
+    private float base = 1f, master = 1f;
+    /** Final speed = (user speed, or 1 while listening together) x small sync factor. Set in one place. */
+    private float userSpeed = 1f, syncSpeed = 1f, speed = 1f;
     private int crossfadeMs;
     private boolean gapless = true;
 
@@ -130,7 +135,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     /** Gapless chain only when crossfade is off and gapless is on. */
     private void chainIfReady() {
         if (cur == null || next == null || !nextReady) return;
-        boolean want = crossfadeMs == 0 && gapless;
+        boolean want = cb.syncActive() || (crossfadeMs == 0 && gapless);
         if (want == nextChained) return;
         try {
             cur.mp.setNextMediaPlayer(want ? next.mp : null);
@@ -243,20 +248,37 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     void setGapless(boolean on) { gapless = on; chainIfReady(); }
 
-    void setSpeed(float s) {
-        speed = Math.max(0.5f, Math.min(2f, s));
+    /** The user's speed setting (Prefs.SPEED). */
+    void setUserSpeed(float s) { userSpeed = Math.max(0.5f, Math.min(2f, s)); updateSpeed(); }
+
+    /** Small change (about 0.97 - 1.03) to stay in time with other phones. */
+    void setSyncSpeed(float s) { syncSpeed = s; updateSpeed(); }
+
+    private void updateSpeed() {
+        speed = (cb.syncActive() ? 1f : userSpeed) * syncSpeed;
         if (cur != null && wantPlay) applySpeed(cur);
         if (fading != null) applySpeed(fading);
     }
 
     private void applySpeed(Track t) {
-        if (t.speed == speed) return;
+        if (Math.abs(t.speed - speed) < 0.0005f) return;
         try {
             if (!t.mp.isPlaying()) return;           // setting params on a paused player would start it
-            PlaybackParams p = t.mp.getPlaybackParams();
-            t.mp.setPlaybackParams(p.setSpeed(speed));
+            t.mp.setPlaybackParams(new PlaybackParams().setSpeed(speed).setPitch(1f));
             t.speed = speed;
-        } catch (Exception e) { Log.w(TAG, "speed failed", e); }
+        } catch (Exception e) { Log.w(TAG, "speed " + speed + " failed", e); }
+    }
+
+    /** Exact media time of the player heard now, anchored to System.nanoTime, or null. */
+    MediaTimestamp timestamp() {
+        try { return cur == null ? null : cur.mp.getTimestamp(); } catch (Exception e) { return null; }
+    }
+
+    /** Seeks to the exact position, not the nearest key frame. */
+    void seekExact(int ms) {
+        if (cur == null) return;
+        dropFading();
+        try { cur.mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST); } catch (IllegalStateException ignored) { }
     }
 
     private void applyAll() {
@@ -304,12 +326,12 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     private void watch() {
         h.removeCallbacks(watcher);
-        if (crossfadeMs > 0 && cur != null && wantPlay && !looping) h.postDelayed(watcher, WATCH_MS);
+        if (crossfadeMs > 0 && cur != null && wantPlay && !looping && !cb.syncActive()) h.postDelayed(watcher, WATCH_MS);
     }
 
     private final Runnable watcher = new Runnable() {
         @Override public void run() {
-            if (crossfadeMs <= 0 || cur == null || !wantPlay || looping) return;
+            if (crossfadeMs <= 0 || cur == null || !wantPlay || looping || cb.syncActive()) return;
             if (next != null && nextReady && fading == null) {
                 int dur = duration(), pos = position();
                 int fadeMs = Math.min(crossfadeMs, Math.max(1000, dur / 3));
@@ -358,7 +380,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             applySpeed(cur);
             cb.onCompleted(cur.song);
             watch();
-        } else if (crossfadeMs > 0 && next != null && nextReady) {
+        } else if (crossfadeMs > 0 && next != null && nextReady && !cb.syncActive()) {
             beginCrossfade(300);                       // too short to fade in time; quick blend
         } else {
             wantPlay = false;
