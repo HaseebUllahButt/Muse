@@ -393,9 +393,10 @@ public class CoverPagerView extends View {
         imgRect.set(sqL + inset, sqT + inset, sqL + size - inset, sqT + size - inset);
         float bs = btnSize * btnScale, br = sqL + size - textMargin, bb = sqT + size - textMargin;
         btnRects[BTN_MENU].set(br - bs, bb - bs, br, bb);
-        btnRects[BTN_LYRICS].set(br - 2f * bs - btnGap, bb - bs, br - bs - btnGap, bb);
+        btnRects[BTN_LYRICS].setEmpty(); // minimal: lyrics open by swipe-up or from the menu
         for (int i = 0; i < 2; i++) {
             RectF r = btnRects[i];
+            if (r.isEmpty()) continue;
             int half = Math.round(btnIcon * btnScale / 2f);
             int ix = Math.round(r.centerX()), iy = Math.round(r.centerY());
             btnIcons[i].setBounds(ix - half, iy - half, ix + half, iy + half);
@@ -763,6 +764,7 @@ public class CoverPagerView extends View {
     private void drawButtons(Canvas c, float oa) {
         for (int i = 0; i < 2; i++) {
             RectF r = btnRects[i];
+            if (r.isEmpty()) continue;
             float rr = r.height() / 2f;
             boolean down = btnDown == i;
             float ia = i == BTN_LYRICS && !lyricsDot ? 0.4f : 1f; // no lyrics found: quieter button
@@ -788,6 +790,7 @@ public class CoverPagerView extends View {
         float slack = Ui.dp(4f);
         for (int i = 0; i < 2; i++) {
             RectF r = btnRects[i];
+            if (r.isEmpty()) continue;
             if (x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack) return i;
         }
         return BTN_NONE;

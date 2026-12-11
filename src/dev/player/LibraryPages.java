@@ -539,8 +539,15 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // Playing
     // =====================================================================================
 
+    private Runnable onPlayStarted;
+
+    /** Runs after the user starts a song from a list (the main screen opens the player). */
+    public void setOnPlayStarted(Runnable r) { onPlayStarted = r; }
+
+    private void played() { if (onPlayStarted != null) onPlayStarted.run(); }
+
     private void playFrom(Page p, int songIndex) {
-        if (p.kind == QUEUE) { Player.get().playAt(songIndex); return; }
+        if (p.kind == QUEUE) { Player.get().playAt(songIndex); played(); return; }
         if (p.songs.isEmpty()) return;
         Player.get().play(new ArrayList<>(p.songs), Math.max(0, Math.min(songIndex, p.songs.size() - 1)), p.category);
         if (p.kind == SEARCH || p.kind == ADHOC) {
@@ -550,6 +557,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         } else {
             recordSource(p.kind, p.key);
         }
+        played();
     }
 
     private void playList(List<Song> songs, int index, String title) {
@@ -558,6 +566,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         adhocSource = new ArrayList<>(songs);
         adhocTitle = title == null ? "Now playing" : title;
         recordSource(ADHOC, null);
+        played();
     }
 
     private void playFolder(FolderNode f) {
@@ -565,6 +574,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         if (all.isEmpty()) return;
         Player.get().play(new ArrayList<>(all), 0, Player.CATEGORY_FOLDER);
         recordSource(FOLDER, f.path);
+        played();
     }
 
     private void recordSource(int kind, String key) {

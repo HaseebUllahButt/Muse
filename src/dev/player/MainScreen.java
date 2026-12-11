@@ -148,6 +148,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         clp.gravity = Gravity.CENTER_HORIZONTAL;
         clp.topMargin = Ui.dpi(4);
         playerLayer.addView(counter, clp);
+        counter.setVisibility(GONE); // minimal: no "3 / 120" counter
 
         wave = new WaveBlockView(c);
         wave.setListener(new WaveListener());
@@ -169,6 +170,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
         // ---- library scene ----
         library = new LibraryPages(c);
+        library.setOnPlayStarted(() -> animateScene(0)); // tapping a song opens the player
         library.setVisibility(GONE);
         library.showHome();
         addView(library, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -793,9 +795,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private void updateSleepChip() {
         dev.player.fx.SleepTimer t = dev.player.fx.SleepTimer.get(getContext());
         if (t.isActive()) {
+            sleepBtn.setVisibility(VISIBLE);
             sleepBtn.setOn(true);
             sleepBtn.setLabel(t.remainingText());
         } else {
+            sleepBtn.setVisibility(GONE); // shown only while a timer runs; start it from the menu
             sleepBtn.setOn(false);
             sleepBtn.setLabel(null);
         }
