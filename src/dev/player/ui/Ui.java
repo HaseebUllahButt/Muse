@@ -14,6 +14,8 @@ public final class Ui {
     private Ui() {}
 
     public static float density = 3f;
+    /** Debug only (A/B timing tests): 1 no row shadows, 2 no window/root background, 4 hide blur, 8 no nav elevation. */
+    public static int debugFlags;
 
     /** Call once from the Activity before creating views. */
     public static void init(Context c) { density = c.getResources().getDisplayMetrics().density; }

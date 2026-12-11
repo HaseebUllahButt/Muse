@@ -293,6 +293,112 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     }
 
     // =====================================================================================
+    // Swipe left-to-right to go back (anywhere on the page; vertical scrolls keep working)
+    // =====================================================================================
+
+    /** The home page's back swipe drives the scene change to the player. */
+    public interface BackToPlayer {
+        /** Finger progress 0..1. */
+        void onBackProgress(float p);
+        /** Released: commit = go to the player, else stay in the library. */
+        void onBackRelease(boolean commit);
+    }
+
+    private BackToPlayer backToPlayer;
+    private final int swipeSlop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+    private android.view.VelocityTracker backVt;
+    private float backDownX, backDownY, backStartX;
+    private int backMode; // 0 deciding, 1 page drag, 2 home -> player drag, -1 not ours
+    private PageTransitions.BackDrag backDrag;
+    private Page backFrom;
+
+    /** Sets who handles the back swipe on the home page (returns to the player). */
+    public void setBackToPlayer(BackToPlayer b) { backToPlayer = b; }
+
+    @Override public boolean onInterceptTouchEvent(android.view.MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case android.view.MotionEvent.ACTION_DOWN:
+                backDownX = e.getX();
+                backDownY = e.getY();
+                backMode = animating || stack.isEmpty() ? -1 : 0;
+                Page top = top();
+                // queue rows swipe sideways to be removed: there the back swipe starts from the left edge only
+                if (top != null && top.kind == QUEUE && backDownX > Ui.dp(40)) backMode = -1;
+                if (backVt == null) backVt = android.view.VelocityTracker.obtain(); else backVt.clear();
+                backVt.addMovement(e);
+                return false;
+            case android.view.MotionEvent.ACTION_MOVE: {
+                if (backVt != null) backVt.addMovement(e);
+                if (backMode != 0) return backMode > 0;
+                float dx = e.getX() - backDownX, dy = e.getY() - backDownY;
+                if (Math.abs(dy) > swipeSlop && Math.abs(dy) >= Math.abs(dx)) { backMode = -1; return false; }
+                if (dx > swipeSlop && dx > 2f * Math.abs(dy)) {
+                    if (stack.size() > 1) startBackDrag();
+                    else if (backToPlayer != null) backMode = 2;
+                    else { backMode = -1; return false; }
+                    backStartX = e.getX();
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    return true;
+                }
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+
+    @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+        if (backMode != 1 && backMode != 2) return super.onTouchEvent(e);
+        if (backVt != null) backVt.addMovement(e);
+        float w = Math.max(1, getWidth());
+        float p = Ease.clamp((e.getX() - backStartX) / w, 0f, 1f);
+        switch (e.getActionMasked()) {
+            case android.view.MotionEvent.ACTION_MOVE:
+                if (backMode == 1 && backDrag != null) backDrag.setProgress(p);
+                else if (backMode == 2) backToPlayer.onBackProgress(p);
+                return true;
+            case android.view.MotionEvent.ACTION_UP:
+            case android.view.MotionEvent.ACTION_CANCEL: {
+                float vx = 0f;
+                if (backVt != null && e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                    backVt.computeCurrentVelocity(1000);
+                    vx = backVt.getXVelocity();
+                }
+                if (e.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) vx = -1e6f; // cancel
+                if (backMode == 1 && backDrag != null) {
+                    PageTransitions.BackDrag d = backDrag;
+                    Page from = backFrom;
+                    backDrag = null;
+                    backFrom = null;
+                    d.release(vx, committed -> {
+                        animating = false;
+                        if (!committed) {
+                            stack.add(from);
+                            configureBar(from);
+                        }
+                    });
+                } else if (backMode == 2) {
+                    backToPlayer.onBackRelease(PageTransitions.shouldCommit(p, vx));
+                }
+                backMode = -1;
+                return true;
+            }
+            default:
+                return true;
+        }
+    }
+
+    private void startBackDrag() {
+        hideKeyboard();
+        backFrom = stack.remove(stack.size() - 1);
+        Page to = stack.get(stack.size() - 1);
+        configureBar(to);
+        animating = true;
+        backDrag = PageTransitions.beginBack(host, backFrom.view, to.view);
+        backMode = 1;
+    }
+
+    // =====================================================================================
     // Listeners
     // =====================================================================================
 
@@ -352,6 +458,11 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         });
         v.setInsets(topInset, bottomInset);
         v.setBottomReserve(bottomReserve);
+        v.setOnRowPressed(pos -> {
+            Page p = pageOf(v);
+            if (songPressed != null && p != null && pos < p.items.size() && p.items.get(pos).song != null)
+                songPressed.accept(p.items.get(pos).song);
+        });
         v.setListener(new LibraryListView.Listener() {
             @Override public void onRowClick(int pos, Row row) { onClick(pageOf(v), pos); }
             @Override public void onRowLongClick(int pos, Row row) { onLongClick(pageOf(v), pos); }
@@ -437,6 +548,8 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private void onClick(Page p, int pos) {
         if (p == null || pos < 0 || pos >= p.items.size()) return;
         Item it = p.items.get(pos);
+        launchPage = p;
+        launchPos = it.song != null ? pos : -1;
         if (p.kind == SEARCH && it.recent == null) saveRecent(p);
         if (it.click != null) { it.click.run(); return; }
         if (it.queueIndex >= 0) { Player.get().playAt(it.queueIndex); return; }
@@ -540,6 +653,24 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     private Runnable onPlayStarted;
+    private java.util.function.Consumer<Song> songPressed;
+    private Page launchPage;
+    private int launchPos = -1;
+
+    /** Called when a finger lands on a song row (the main screen preloads its art). */
+    public void setOnSongPressed(java.util.function.Consumer<Song> c) { songPressed = c; }
+
+    /**
+     * After a song was started from a list: where its row art is, in relativeTo's coordinates, so the player's
+     * cover can grow out of it. Returns false if the row is gone or was not a song row. Works once per tap.
+     */
+    public boolean takeLaunchRect(View relativeTo, android.graphics.RectF out) {
+        Page p = launchPage;
+        int pos = launchPos;
+        launchPage = null;
+        launchPos = -1;
+        return p != null && pos >= 0 && stack.contains(p) && p.list.getRowArtRect(pos, relativeTo, out);
+    }
 
     /** Runs after the user starts a song from a list (the main screen opens the player). */
     public void setOnPlayStarted(Runnable r) { onPlayStarted = r; }

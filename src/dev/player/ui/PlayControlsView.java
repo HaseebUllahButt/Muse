@@ -31,6 +31,8 @@ public class PlayControlsView extends View {
     private static final long PLAY_MS = 320, SEEK_MS = 250, RIPPLE_IN_MS = 300, RIPPLE_OUT_MS = 250;
     private static final int BLACK = 0xFF000000, WHITE = 0xFFFFFFFF, RIPPLE = 0x55999999;
     private static final int NONE = 0, PLAY_PAUSE = 1, ELAPSED = 2;
+    /** Start time "on the next drawn frame": a busy main thread right after a tap must not eat into the morph. */
+    private static final long PENDING = Long.MIN_VALUE + 1;
 
     private final float maxCircle, smallCircle, gap1, pillW, pillH, startSquare, overlap, timeH, timePad,
             timeR, pauseBox, minTouch;
@@ -115,7 +117,7 @@ public class PlayControlsView extends View {
         if (t == playTo && (animate || playValue(now) == t)) return;
         playFrom = animate ? playValue(now) : t;
         playTo = t;
-        playStart = animate ? now : Long.MIN_VALUE;
+        playStart = animate && isShown() ? PENDING : Long.MIN_VALUE;
         invalidate();
     }
 
@@ -157,6 +159,7 @@ public class PlayControlsView extends View {
 
     private float playValue(long now) {
         if (playStart == Long.MIN_VALUE) return playTo;
+        if (playStart == PENDING) return playFrom;
         float t = (now - playStart) / (float) PLAY_MS;
         if (t >= 1) return playTo;
         return Ease.lerp(playFrom, playTo, Ease.DECEL2.getInterpolation(Math.max(0, t)));
@@ -170,7 +173,7 @@ public class PlayControlsView extends View {
     }
 
     private boolean animating(long now) {
-        return playStart != Long.MIN_VALUE && now - playStart < PLAY_MS
+        return playStart == PENDING || playStart != Long.MIN_VALUE && now - playStart < PLAY_MS
                 || seekStart != Long.MIN_VALUE && now - seekStart < SEEK_MS
                 || rippleStart != Long.MIN_VALUE
                 && (rippleRelease == Long.MIN_VALUE ? now - rippleStart < RIPPLE_IN_MS : now - rippleRelease < RIPPLE_OUT_MS);
@@ -209,6 +212,7 @@ public class PlayControlsView extends View {
 
     @Override protected void onDraw(Canvas c) {
         long now = now();
+        if (playStart == PENDING) playStart = now;
         layoutShapes(now);
         float a = buttonsAlpha;
 

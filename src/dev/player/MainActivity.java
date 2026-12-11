@@ -123,6 +123,12 @@ public class MainActivity extends Activity {
         // Debug only: --ei debug_shrink_dp 180 pretends the screen is that much shorter (small-phone check).
         if (i != null && i.hasExtra("debug_shrink_dp") && screen != null)
             screen.setDebugShrink(Math.round(i.getIntExtra("debug_shrink_dp", 0) * getResources().getDisplayMetrics().density));
+        if (i != null && i.hasExtra("debug_flags") && screen != null) {
+            dev.player.ui.Ui.debugFlags = i.getIntExtra("debug_flags", 0);
+            int f = dev.player.ui.Ui.debugFlags;
+            getWindow().setBackgroundDrawable((f & 2) != 0 ? null : new android.graphics.drawable.ColorDrawable(0xFF000000));
+            screen.applyDebugFlags(f);
+        }
         // Debug only: --es debug_folder /storage/XXXX/Music sets the music folder without the system picker.
         if (i != null && i.hasExtra("debug_folder") && screen != null) {
             String f = i.getStringExtra("debug_folder");

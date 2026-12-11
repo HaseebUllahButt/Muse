@@ -74,6 +74,12 @@ final class LibRowView extends View {
         invalidate();
     }
 
+    /** Where the art sits in this view (empty for text-only and header rows). */
+    void getArtRect(RectF out) {
+        if (textDirty && row != null && getWidth() > 0) layoutText();
+        if (type == LibRowStyle.TYPE_NORMAL || type == LibRowStyle.TYPE_SMALL) out.set(artRect); else out.setEmpty();
+    }
+
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         textDirty = true;
         if (row != null) layoutText();
@@ -226,7 +232,7 @@ final class LibRowView extends View {
     /** Shadow, placeholder (icon on dark) and the bitmap cross-faded in, inside artRect. */
     private void paintArt(Canvas c, LibArtPainter painter, float r, LibraryListView.Row data, int alpha, float iconFrac) {
         float size = artRect.width();
-        c.drawRoundRect(artRect, r, r, s.shadow);
+        if ((Ui.debugFlags & 1) == 0) c.drawRoundRect(artRect, r, r, s.shadow);
         boolean has = painter.has();
         if (!has || alpha < 255) {
             c.drawRoundRect(artRect, r, r, s.noArt);

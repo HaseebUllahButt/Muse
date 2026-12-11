@@ -15,6 +15,8 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -59,6 +61,7 @@ import dev.player.ui.WaveBlockView;
  */
 public class MainScreen extends FrameLayout implements Player.Listener {
     private static final int BG_ART_PX = 256, MINI_ART_PX = 144;
+    private static final long NEIGHBOUR_DELAY_MS = 700;
     private static final long SCENE_IN_MS = 500, SCENE_OUT_MS = 250, PANEL_IN_MS = 350, PANEL_OUT_MS = 200;
     private static final String[] REPEAT_HINTS = {"Repeat off", "Repeat all", "Repeat one"};
 
@@ -97,7 +100,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private long trackChangedAt;
     private int statusTop, navBottom, coverH, debugShrink;
     private boolean artTopLight, fileMissing, layersOn;
-    private final RectF r0 = new RectF(), r1 = new RectF();
+    private final RectF r0 = new RectF(), r1 = new RectF(), launchRect = new RectF();
+    private boolean launchFromRow;
+    private float pageOffset; // the cover pager's offset from the current song while it moves // the running scene change grows the cover out of a list row
 
     public MainScreen(Context c) {
         super(c);
@@ -170,8 +175,24 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
         // ---- library scene ----
         library = new LibraryPages(c);
-        library.setOnPlayStarted(() -> animateScene(0)); // tapping a song opens the player
-        library.setVisibility(GONE);
+        // Tapping a song opens the player: the cover grows out of the tapped row's art.
+        library.setOnPlayStarted(() -> {
+            boolean fromRow = scene > 0.5f && library.takeLaunchRect(this, launchRect);
+            animateScene(0);
+            launchFromRow = fromRow;
+            if (fromRow) applyScene(scene);
+        });
+        library.setOnSongPressed(this::preloadArt);
+        library.setBackToPlayer(new LibraryPages.BackToPlayer() {
+            @Override public void onBackProgress(float p) {
+                if (sceneAnim != null) sceneAnim.cancel();
+                launchFromRow = false;
+                setLayers(true);
+                applyScene(1 - p);
+            }
+            @Override public void onBackRelease(boolean commit) { animateScene(commit ? 0 : 1); }
+        });
+        library.setVisibility(INVISIBLE);
         library.showHome();
         addView(library, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
@@ -207,7 +228,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
 
         // ---- panels (EQ, lyrics, settings...) ----
-        panelHost = new FrameLayout(c);
+        panelHost = new PanelHost(c);
         panelHost.setTranslationZ(Ui.dp(10));
         panelScrim = new View(c);
         panelScrim.setBackgroundColor(0x99000000);
@@ -260,6 +281,15 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             return true;
         }
         return false;
+    }
+
+    /** Debug only: A/B switches for timing tests (see Ui.debugFlags). */
+    public void applyDebugFlags(int f) {
+        setBackgroundColor((f & 2) != 0 ? 0 : 0xFF000000);
+        blur.setVisibility((f & 4) != 0 ? INVISIBLE : VISIBLE);
+        nav.setElevation((f & 8) != 0 ? 0 : Ui.dp(1.25f));
+        invalidate();
+        library.invalidate();
     }
 
     /** Debug only: pretend the screen is shorter by px, to check small phones. */
@@ -346,9 +376,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         panelHost.addView(v, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         v.setAlpha(0f);
         v.setTranslationY(Ui.dp(56));
+        // The animator starts on the next frame and skips the time the first (layout) frame took, so the slide
+        // itself never jumps. The page draws through a hardware layer while it fades.
         v.animate().alpha(1f).translationY(0).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2)
-                .withLayer().withEndAction(this::updateWindowState).start();
+                .withLayer().withEndAction(() -> { updateWindowState(); invalidate(); }).start();
         if (panels.size() == 1) panelScrim.animate().alpha(1f).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2).start();
+        invalidate();
         requestApplyInsets();
         updateWindowState();
     }
@@ -358,13 +391,201 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         if (panels.isEmpty()) return;
         View v = panels.remove(panels.size() - 1);
         v.animate().cancel();
-        v.animate().alpha(0f).translationY(Ui.dp(32)).setDuration(PANEL_OUT_MS).setInterpolator(Ease.DECEL1)
-                .withLayer().withEndAction(() -> {
-                    panelHost.removeView(v);
-                    if (panels.isEmpty()) panelHost.setVisibility(GONE);
-                }).start();
+        v.animate().alpha(0f).translationY(v.getTranslationY() + Ui.dp(32)).setDuration(PANEL_OUT_MS)
+                .setInterpolator(Ease.DECEL1).withLayer().withEndAction(() -> removePanelView(v)).start();
         if (panels.isEmpty()) panelScrim.animate().alpha(0f).setDuration(PANEL_OUT_MS).start();
+        invalidate();
         updateWindowState();
+    }
+
+    private void removePanelView(View v) {
+        panelHost.removeView(v);
+        if (panels.isEmpty()) panelHost.setVisibility(GONE);
+        invalidate();
+    }
+
+    /**
+     * While a full-screen panel sits still on top, the player and library under it are not drawn at all
+     * (they would be fully covered), so a playing wave or a fading row underneath costs nothing.
+     */
+    @Override protected boolean drawChild(android.graphics.Canvas c, View child, long time) {
+        if (child != panelHost && panelCovers() && child.getZ() < panelHost.getZ()) return false;
+        return super.drawChild(c, child, time);
+    }
+
+    private boolean panelCovers() {
+        if (panels.isEmpty() || panelHost.getVisibility() != VISIBLE || ((PanelHost) panelHost).dragging) return false;
+        View top = panels.get(panels.size() - 1);
+        return top.getAlpha() >= 1f && top.getTranslationX() == 0f && top.getTranslationY() == 0f
+                && top.getParent() == panelHost && top.getLayerType() == LAYER_TYPE_NONE;
+    }
+
+    /**
+     * Holds the panels. A panel can be dragged away: down from its top bar (or anywhere on lyrics while they are
+     * scrolled to the top), or sideways left-to-right from anywhere. It follows the finger 1:1 and the player
+     * shows through. Release past 25% of the height or faster than 1000 dp/s down closes it; sideways it closes
+     * past 30% of the width or at 500 dp/s; otherwise it springs back (300 ms, out-cubic).
+     */
+    private final class PanelHost extends FrameLayout {
+        private static final int NONE = 0, DOWN = 1, SIDE = 2, IGNORE = -1;
+        private final int slop;
+        private final float topZone = Ui.dp(72);
+        private VelocityTracker vt;
+        private float downX, downY, startX, startY;
+        private int mode;
+        boolean dragging;
+        private View target;
+
+        PanelHost(Context c) {
+            super(c);
+            slop = android.view.ViewConfiguration.get(c).getScaledTouchSlop();
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent e) { return track(e); }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { track(e); return true; } // nothing falls through
+            if (mode == DOWN || mode == SIDE) { drag(e); return true; }
+            track(e);
+            return true;
+        }
+
+        /** Watches a gesture until it is clearly a panel drag; returns true once it is. */
+        private boolean track(MotionEvent e) {
+            if (panels.isEmpty()) return false;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    target = panels.get(panels.size() - 1);
+                    downX = e.getX();
+                    downY = e.getY();
+                    mode = NONE;
+                    if (vt == null) vt = VelocityTracker.obtain(); else vt.clear();
+                    vt.addMovement(e);
+                    return false;
+                case MotionEvent.ACTION_MOVE: {
+                    if (vt != null) vt.addMovement(e);
+                    if (mode != NONE) return mode == DOWN || mode == SIDE;
+                    float dx = e.getX() - downX, dy = e.getY() - downY;
+                    if (Math.abs(dx) <= slop && Math.abs(dy) <= slop) return false;
+                    if (dy > slop && dy > Math.abs(dx) * 1.2f
+                            && (downY < statusTop + topZone || lyricsAtTop(target, downX, downY))) {
+                        begin(DOWN, e);
+                        return true;
+                    }
+                    if (dx > slop && dx > Math.abs(dy) * 2f && !canScrollLeft(target, downX, downY)) {
+                        begin(SIDE, e);
+                        return true;
+                    }
+                    mode = IGNORE;
+                    return false;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        private void begin(int m, MotionEvent e) {
+            mode = m;
+            dragging = true;
+            startX = e.getX();
+            startY = e.getY();
+            target.animate().cancel();
+            target.setAlpha(1f);
+            panelScrim.animate().cancel();
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+            MainScreen.this.invalidate(); // draw the player again: it shows through as the panel moves
+        }
+
+        private void drag(MotionEvent e) {
+            if (vt != null) vt.addMovement(e);
+            float w = Math.max(1, getWidth()), h = Math.max(1, getHeight());
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    float p;
+                    if (mode == DOWN) {
+                        float ty = Math.max(0f, e.getY() - startY);
+                        target.setTranslationY(ty);
+                        p = ty / h;
+                    } else {
+                        float tx = Math.max(0f, e.getX() - startX);
+                        target.setTranslationX(tx);
+                        p = tx / w;
+                    }
+                    if (panels.size() == 1) panelScrim.setAlpha(1f - p);
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    boolean up = e.getActionMasked() == MotionEvent.ACTION_UP;
+                    float v = 0f;
+                    if (vt != null && up) {
+                        vt.computeCurrentVelocity(1000);
+                        v = mode == DOWN ? vt.getYVelocity() : vt.getXVelocity();
+                    }
+                    boolean commit;
+                    if (mode == DOWN) {
+                        float vdp = v / Ui.density;
+                        commit = up && (vdp > 1000f || (target.getTranslationY() > 0.25f * h && vdp > -1000f));
+                    } else {
+                        commit = up && dev.player.ui.PageTransitions.shouldCommit(target.getTranslationX() / w, v);
+                    }
+                    finish(commit, mode, w, h);
+                    mode = NONE;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        private void finish(boolean commit, int m, float w, float h) {
+            View v = target;
+            dragging = false;
+            if (commit && panels.contains(v)) {
+                panels.remove(v);
+                if (m == DOWN) v.animate().translationY(h).setDuration(250).setInterpolator(Ease.DECEL1);
+                else v.animate().translationX(w).setDuration(250).setInterpolator(Ease.DECEL1);
+                v.animate().withEndAction(() -> removePanelView(v)).start();
+                if (panels.isEmpty()) panelScrim.animate().alpha(0f).setDuration(250).setInterpolator(Ease.DECEL1).start();
+                updateWindowState();
+            } else {
+                v.animate().translationX(0f).translationY(0f).setDuration(300).setInterpolator(Ease.OUT_CUBIC)
+                        .withEndAction(MainScreen.this::invalidate).start();
+                if (panels.size() == 1) panelScrim.animate().alpha(1f).setDuration(300).setInterpolator(Ease.OUT_CUBIC).start();
+            }
+            MainScreen.this.invalidate();
+        }
+    }
+
+    /** True if the touch is on lyrics that are scrolled to the very top (dragging down then closes the panel). */
+    private static boolean lyricsAtTop(View panel, float x, float y) {
+        if (!(panel instanceof dev.player.lyrics.LyricsScreen)) return false;
+        View v = scrollableAt(panel, x, y, true);
+        return v == null || !v.canScrollVertically(-1);
+    }
+
+    /** True if something under the touch can still scroll towards the left edge (it keeps the sideways drag). */
+    private static boolean canScrollLeft(View root, float x, float y) {
+        View v = scrollableAt(root, x, y, false);
+        return v != null;
+    }
+
+    /** The deepest view under (x, y) (root coordinates) that can scroll up (vertical) or left (sideways). */
+    private static View scrollableAt(View v, float x, float y, boolean vertical) {
+        if (v.getVisibility() != VISIBLE) return null;
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View ch = g.getChildAt(i);
+                float cx = x + g.getScrollX() - ch.getLeft() - ch.getTranslationX();
+                float cy = y + g.getScrollY() - ch.getTop() - ch.getTranslationY();
+                if (cx < 0 || cy < 0 || cx >= ch.getWidth() || cy >= ch.getHeight()) continue;
+                View hit = scrollableAt(ch, cx, cy, vertical);
+                if (hit != null) return hit;
+            }
+        }
+        boolean can = vertical ? (v.canScrollVertically(-1) || v.canScrollVertically(1)) : v.canScrollHorizontally(-1);
+        return can ? v : null;
     }
 
     /** True while any panel is open. */
@@ -547,7 +768,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         applyFades();
         playerLayer.setTranslationY(Ui.dp(24) * t);
         playerLayer.setVisibility(t >= 1f ? INVISIBLE : VISIBLE);
-        library.setVisibility(t <= 0f ? GONE : VISIBLE);
+        library.setVisibility(t <= 0f ? INVISIBLE : VISIBLE); // INVISIBLE keeps its layout: no layout pass on the first frame
         library.setAlpha(Ease.clamp(t * 1.4f - 0.2f, 0, 1));
         library.setTranslationY(Ui.dp(60) * inv);
         libraryShade.setAlpha(t);
@@ -572,8 +793,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             return;
         }
         cover.getCoverRect(r0);
-        nav.getMiniArtRect(r1);
-        r1.offset(nav.getLeft(), nav.getTop());
+        if (launchFromRow) {
+            r1.set(launchRect);
+        } else {
+            nav.getMiniArtRect(r1);
+            r1.offset(nav.getLeft(), nav.getTop());
+        }
         float s = Ease.lerp(1f, r1.width() / Math.max(1f, r0.width()), t);
         float left = cover.getLeft(), top = cover.getTop();
         float x = Ease.lerp(left + r0.left, r1.left, t), y = Ease.lerp(top + r0.top, r1.top, t);
@@ -586,7 +811,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         cover.setAlpha(1 - hand);
         cover.setOverlayFade(1 - Ease.clamp(t * 3f, 0, 1));
         cover.setVisibility(t >= 1f ? INVISIBLE : VISIBLE);
-        nav.setMiniArtAlpha(t >= 1f ? 1f : hand);
+        nav.setMiniArtAlpha(t >= 1f || launchFromRow ? 1f : hand);
     }
 
     /**
@@ -617,13 +842,18 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     /** Animates to the player (0, 500 ms) or the library (1, 250 ms), decelerate(2). */
     private void animateScene(float target) {
         if (sceneAnim != null) sceneAnim.cancel();
+        launchFromRow = false;
         if (scene == target) { applyScene(target); setLayers(false); return; }
         sceneAnim = ValueAnimator.ofFloat(scene, target);
         sceneAnim.setDuration(target == 0 ? SCENE_IN_MS : SCENE_OUT_MS);
         sceneAnim.setInterpolator(Ease.DECEL2);
         sceneAnim.addUpdateListener(a -> applyScene((float) a.getAnimatedValue()));
         sceneAnim.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator a) { if (a == sceneAnim) setLayers(false); }
+            @Override public void onAnimationEnd(Animator a) {
+                if (a != sceneAnim) return;
+                launchFromRow = false;
+                setLayers(false);
+            }
         });
         setLayers(true);
         sceneAnim.start();
@@ -639,6 +869,15 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         wave.setLayerType(type, null);
     }
 
+    /** A finger landed on a song row: start decoding its cover, background and mini art so the player opens with them. */
+    private void preloadArt(Song s) {
+        if (s == null) return;
+        int coverPx = Math.round(Math.min(cover.getWidth(), cover.getHeight()) - 2 * Ui.dp(8f));
+        if (coverPx > 0) art.load(s, coverPx, b -> { });
+        art.load(s, BG_ART_PX, b -> { });
+        art.load(s, MINI_ART_PX, b -> { });
+    }
+
     private void openQueue() { openLibrary(library::showQueue); }
 
     private void openLibrary(Runnable prepare) {
@@ -651,6 +890,13 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     @Override public void onTrackChanged(Song song, int direction) {
+        long t0 = android.os.SystemClock.uptimeMillis();
+        try { onTrackChanged0(song, direction); } finally {
+            android.util.Log.d("SmoothT", "MainScreen.onTrackChanged " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+        }
+    }
+
+    private void onTrackChanged0(Song song, int direction) {
         nav.setMiniVisible(song == null ? 0f : scene);
         trackChangedAt = System.currentTimeMillis();
         if (swipeChange) cover.notifyChanged();
@@ -721,6 +967,30 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             if (song == player.getCurrent()) wave.setWave(h);
         });
         wave.setPosition(player.getPosition(), player.getDuration(), player.isPlaying());
+        handler.removeCallbacks(preloadNeighbours);
+        handler.postDelayed(preloadNeighbours, NEIGHBOUR_DELAY_MS);
+    }
+
+    /**
+     * Once the current song is settled, get the songs either side ready: their background and mini art decoded,
+     * their blurred background built and their wave read, so a swipe to them only swaps in finished work.
+     */
+    private final Runnable preloadNeighbours = this::preloadNeighbours;
+
+    private void preloadNeighbours() {
+        Song cur = player.getCurrent();
+        if (cur == null) return;
+        int i = player.getIndex();
+        for (int d : new int[] {1, -1}) {
+            Song s = at(i + d);
+            if (s == null) continue;
+            art.load(s, MINI_ART_PX, b -> { });
+            art.load(s, BG_ART_PX, b -> {
+                // fraction 0 only builds the blurred copy into the view's cache; nothing is drawn
+                if (b != null && player.getCurrent() == cur && pageOffset == 0f) { blur.setPeek(s.id, b, 0f); blur.clearPeek(); }
+            });
+            if (!s.isExternal()) waves.request(s.uri(), 100, (src, h) -> { });
+        }
     }
 
     @Override public void onPlayStateChanged(boolean playing) { setPlayState(playing, true); }
@@ -925,7 +1195,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 if (b != null) blur.setArt(s.id, b, false);
             }
             swipeChange = true;
+            long t0 = android.os.SystemClock.uptimeMillis();
             player.playAt(index);
+            android.util.Log.d("SmoothT", "playAt total " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
         }
         @Override public void onCategory(int direction) {
             if (direction > 0) player.nextCategory(); else player.prevCategory();
@@ -944,6 +1216,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         }
         @Override public void onSwipeUp() { openLyrics(); }
         @Override public void onPageOffset(float offset) {
+            pageOffset = offset;
             if (offset == 0) { blur.clearPeek(); return; }
             int dir = offset > 0 ? 1 : -1;
             Song s = at(player.getIndex() + dir);
