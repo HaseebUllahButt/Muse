@@ -34,14 +34,5 @@
             android:label="Huddle"/>
         <service android:name=".huddle.HuddleService" android:exported="false"
             android:foregroundServiceType="connectedDevice"/>
-        <!-- Home screen widgets: one row (4x1) and square (2x2). -->
-        <receiver android:name=".widget.WidgetProvider" android:exported="true" android:label="Player">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_4x1"/>
-        </receiver>
-        <receiver android:name=".widget.WidgetProvider2x2" android:exported="true" android:label="Player (square)">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_2x2"/>
-        </receiver>
     </application>
 </manifest>

@@ -24,7 +24,6 @@ public class MainActivity extends Activity {
         w.setStatusBarColor(0);
         w.setNavigationBarColor(0);
         player = Player.init(this);
-        dev.player.widget.WidgetUpdater.attach(this);
         handleDebugIntent(getIntent());
         screen = new MainScreen(this);
         setContentView(screen);

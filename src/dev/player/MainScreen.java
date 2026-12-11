@@ -37,7 +37,6 @@ import dev.player.library.Folder;
 import dev.player.library.Library;
 import dev.player.library.Song;
 import dev.player.playback.Player;
-import dev.player.settings.Panels;
 import dev.player.settings.SettingsScreen;
 import dev.player.ui.BlurBackgroundView;
 import dev.player.ui.CoverPagerView;
@@ -61,7 +60,6 @@ import dev.player.ui.WaveBlockView;
 public class MainScreen extends FrameLayout implements Player.Listener {
     private static final int BG_ART_PX = 256, MINI_ART_PX = 144;
     private static final long SCENE_IN_MS = 500, SCENE_OUT_MS = 250, PANEL_IN_MS = 350, PANEL_OUT_MS = 200;
-    private static final int SEEK_STEP_MS = 10000;
     private static final String[] REPEAT_HINTS = {"Repeat off", "Repeat all", "Repeat one"};
 
     private final Player player = Player.get();
@@ -169,10 +167,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         mlp.gravity = Gravity.CENTER_HORIZONTAL;
         mlp.bottomMargin = Ui.dpi(4);
         playerLayer.addView(meta, mlp);
-        meta.setOnClickListener(v -> {
-            Song s = player.getCurrent();
-            if (s != null) showPanel(Panels.songInfo(getContext(), s, this::closePanel));
-        });
 
         // ---- library scene ----
         library = new LibraryPages(c);
@@ -232,7 +226,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         Library.get().addListener(this::onLibraryLoaded);
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
         dev.player.fx.SleepTimer.get(c).addListener(sleepListener);
-        wave.getControlsView().setExtraButtons(prefs.getBoolean(Prefs.EXTRA_BUTTONS, false), false);
         applyScene(0);
         onTrackChanged(player.getCurrent(), 0);
         onShuffleRepeatChanged();
@@ -314,6 +307,16 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void toggleLike(Song s) {
         if (s == null) return;
         if (!likedPlaceholder.remove(s.id)) likedPlaceholder.add(s.id);
+    }
+
+    /** LEAD: add the song to a playlist (library helper's playlist picker). */
+    public void addToPlaylist(Song s) {
+        hint("Playlists arrive with the library update", Icons.PLAYLIST);
+    }
+
+    /** LEAD: delete the song's file (library helper's delete, with its own confirm). */
+    public void deleteSong(Song s) {
+        hint("Delete arrives with the library update", Icons.DELETE);
     }
 
     /** Opens search. Merge: openLibrary(library::showSearch). */
@@ -533,9 +536,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     }
 
     private void onPrefChanged(SharedPreferences p, String key) {
-        if (Prefs.EXTRA_BUTTONS.equals(key)) {
-            wave.getControlsView().setExtraButtons(p.getBoolean(key, false), isShown());
-        } else if (Prefs.MUSIC_FOLDERS.equals(key)) {
+        if (Prefs.MUSIC_FOLDERS.equals(key)) {
             updateEmptyState();
         } else if (Prefs.KEEP_SCREEN_ON.equals(key)) {
             updateWindowState();
@@ -987,25 +988,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             meta.animate().alpha(seeking ? 0.45f : 1f).scaleX(seeking ? 0.85f : ps).scaleY(seeking ? 0.85f : ps)
                     .setDuration(250).setInterpolator(Ease.DECEL1).start();
         }
-        @Override public void onCategoryButton(int dir) {
-            if (player.getCurrent() == null) return;
-            String name = categoryName(dir);
-            if (name == null) { hint(dir > 0 ? "No next category" : "No previous category", -1); return; }
-            if (dir > 0) player.nextCategory(); else player.prevCategory();
-            hint(name, player.getCategory() == Player.CATEGORY_FOLDER ? Icons.FOLDER : Icons.ALBUM);
-        }
-        @Override public void onSeekStep(int dir) {
-            if (player.getCurrent() == null) return;
-            int d = player.getDuration();
-            int to = player.getPosition() + dir * SEEK_STEP_MS;
-            player.seekTo(Math.max(0, d > 0 ? Math.min(d - 500, to) : to));
-            wave.setPosition(player.getPosition(), player.getDuration(), player.isPlaying());
-        }
-        @Override public void onSeekHold(int dir) {
-            if (dir > 0) player.startSeekFastForward();
-            else if (dir < 0) player.startSeekRewind();
-            else player.stopSeek();
-        }
     }
 
     // =====================================================================================
@@ -1058,17 +1040,17 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         if (fromLongPress) a.set(right - 1, Math.round(t + cr.centerY()), right, Math.round(t + cr.centerY()) + 1);
         else a.set(right - Ui.dpi(40), Math.round(t + cr.bottom - Ui.dp(52)), right, Math.round(t + cr.bottom - Ui.dp(10)));
         Context c = getContext();
-        Library lib = Library.get();
+        boolean liked = isLiked(s);
         DarkMenu m = new DarkMenu(c).header(s.title, s.artist)
-                .item(Icons.LYRICS, "Lyrics", this::openLyrics);
-        // Songs shared from another phone are not in the library: no album or folder to go to.
-        if (!s.isExternal() && lib.albumOf(s) != null)
-            m.item(Icons.ALBUM, "Go to album", () -> openLibrary(() -> library.showAlbumOf(s)));
-        if (!s.isExternal() && lib.folderOf(s) != null)
-            m.item(Icons.FOLDER, "Go to folder", () -> openLibrary(() -> library.showFolderOf(s)));
+                .item(liked ? Icons.HEART_FILLED : Icons.HEART, liked ? "Unlike" : "Like", this::onLikeTapped);
+        // Songs shared from another phone are not in the library: they cannot go in a playlist or be deleted.
+        if (!s.isExternal()) {
+            m.item(Icons.PLAYLIST, "Add to playlist", () -> addToPlaylist(s));
+            m.item(Icons.DELETE, "Delete", () -> deleteSong(s));
+        }
+        m.item(Icons.LYRICS, "Lyrics", this::openLyrics);
         if (dev.player.huddle.Huddle.get(c).role() == dev.player.huddle.Huddle.JOINED)
             m.item(Icons.PEOPLE, "Play for everyone", () -> dev.player.huddle.Huddle.get(c).shareCurrent());
-        m.item(Icons.INFO, "Song info", () -> showPanel(Panels.songInfo(c, s, this::closePanel)));
         showMenu(m, a);
     }
 
@@ -1079,11 +1061,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         long left = sleepTimerRemainingMs();
         DarkMenu m = new DarkMenu(getContext())
                 .item(Icons.SLEEP, "Sleep timer", left > 0 ? Math.max(1, left / 60000) + " min" : "Off", this::openSleepTimer)
+                .item(Icons.SETTINGS, "Settings", this::openSettings)
                 .item(Icons.PEOPLE, "Huddle – listen together", () -> getContext().startActivity(
                         new android.content.Intent(getContext(), dev.player.huddle.HuddleActivity.class)))
-                .item(Icons.SETTINGS, "Settings", this::openSettings)
-                .item(Icons.REFRESH, "Rescan library", this::rescan)
-                .item(Icons.INFO, "About", () -> showPanel(Panels.about(getContext(), this::closePanel)));
+                .item(Icons.REFRESH, "Rescan", this::rescan);
         showMenu(m, a);
     }
 
