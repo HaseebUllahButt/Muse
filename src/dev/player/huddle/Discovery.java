@@ -1,0 +1,308 @@
+package dev.player.huddle;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.p2p.WifiP2pConfig;
+import android.net.wifi.p2p.WifiP2pManager;
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo;
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Finds sessions nearby and lets others find ours, two ways at once:
+ * 1. Same Wi-Fi network (or the same phone hotspot): network service discovery.
+ * 2. Wi-Fi Direct: a phone-to-phone Wi-Fi link. Normal Wi-Fi and mobile data stay on.
+ */
+public final class Discovery {
+    static final String TYPE = "_huddle._tcp";
+    private static final String TAG = "HuddleFind";
+    private static final String GO_IP = "192.168.49.1";   // the Wi-Fi Direct host is always here
+
+    /** A session found nearby. host is null if only Wi-Fi Direct can reach it. */
+    public static final class Room {
+        public final String rid;
+        public String name, host, ssid, pass;
+        public int port;
+        long seen;
+        Room(String rid) { this.rid = rid; }
+        /** Short text about how this room is reached. */
+        public String how() { return host != null ? "Same Wi-Fi" : "Direct link"; }
+    }
+
+    interface Joined { void done(String ip, boolean ok); }
+
+    private final Context app;
+    private final Runnable changed;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final NsdManager nsd;
+    private final WifiP2pManager p2p;
+    private WifiP2pManager.Channel ch;
+    private final LinkedHashMap<String, Room> rooms = new LinkedHashMap<>();
+    private final ArrayDeque<NsdServiceInfo> toResolve = new ArrayDeque<>();
+    private boolean resolving, scanning, directJoined;
+    private NsdManager.DiscoveryListener nsdFind;
+    private NsdManager.RegistrationListener nsdReg;
+    private WifiP2pDnsSdServiceInfo p2pService;
+    private String ownRid;
+
+    Discovery(Context c, Runnable changed) {
+        app = c.getApplicationContext();
+        this.changed = changed;
+        nsd = app.getSystemService(NsdManager.class);
+        p2p = app.getSystemService(WifiP2pManager.class);
+    }
+
+    /** True if the phone allows Wi-Fi Direct (needs a permission on this Android version). */
+    public boolean directAllowed() {
+        if (p2p == null) return false;
+        String perm = Build.VERSION.SDK_INT >= 33 ? "android.permission.NEARBY_WIFI_DEVICES"
+                : Manifest.permission.ACCESS_FINE_LOCATION;
+        return app.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** The permission needed for Wi-Fi Direct. */
+    public static String directPermission() {
+        return Build.VERSION.SDK_INT >= 33 ? "android.permission.NEARBY_WIFI_DEVICES" : Manifest.permission.ACCESS_FINE_LOCATION;
+    }
+
+    private WifiP2pManager.Channel channel() {
+        if (ch == null && p2p != null) ch = p2p.initialize(app, Looper.getMainLooper(), () -> ch = null);
+        return ch;
+    }
+
+    /** Rooms found, newest last. Rooms not seen for 30 s drop out. */
+    public List<Room> rooms() {
+        long now = System.currentTimeMillis();
+        ArrayList<Room> out = new ArrayList<>();
+        for (Room r : rooms.values()) if (now - r.seen < 30_000 && !r.rid.equals(ownRid)) out.add(r);
+        return out;
+    }
+
+    public boolean isScanning() { return scanning; }
+
+    // ---- Looking for rooms ----
+
+    public void startScan() {
+        if (scanning) return;
+        scanning = true;
+        nsdFind = new NsdManager.DiscoveryListener() {
+            @Override public void onDiscoveryStarted(String t) { }
+            @Override public void onDiscoveryStopped(String t) { }
+            @Override public void onStartDiscoveryFailed(String t, int e) { Log.w(TAG, "nsd find failed " + e); }
+            @Override public void onStopDiscoveryFailed(String t, int e) { }
+            @Override public void onServiceFound(NsdServiceInfo s) { main.post(() -> resolve(s)); }
+            @Override public void onServiceLost(NsdServiceInfo s) { }
+        };
+        try { nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, nsdFind); }
+        catch (Exception e) { Log.w(TAG, "nsd", e); nsdFind = null; }
+        startDirectScan();
+        main.post(rescan);
+    }
+
+    public void stopScan() {
+        if (!scanning) return;
+        scanning = false;
+        main.removeCallbacks(rescan);
+        if (nsdFind != null) { try { nsd.stopServiceDiscovery(nsdFind); } catch (Exception ignored) { } nsdFind = null; }
+        if (channel() != null && directAllowed()) {
+            try { p2p.clearServiceRequests(ch, null); p2p.stopPeerDiscovery(ch, null); } catch (Exception ignored) { }
+        }
+    }
+
+    /** Asks again every 8 s; Wi-Fi Direct search stops by itself after a while. */
+    private final Runnable rescan = new Runnable() {
+        @Override public void run() {
+            if (!scanning) return;
+            discoverDirect();
+            changed.run();
+            main.postDelayed(this, 8000);
+        }
+    };
+
+    private void resolve(NsdServiceInfo s) {
+        toResolve.add(s);
+        if (!resolving) resolveNext();
+    }
+
+    private void resolveNext() {
+        NsdServiceInfo s = toResolve.poll();
+        if (s == null) { resolving = false; return; }
+        resolving = true;
+        try {
+            nsd.resolveService(s, new NsdManager.ResolveListener() {
+                @Override public void onResolveFailed(NsdServiceInfo si, int e) { main.post(Discovery.this::resolveNext); }
+                @Override public void onServiceResolved(NsdServiceInfo si) {
+                    main.post(() -> {
+                        Map<String, byte[]> a = si.getAttributes();
+                        String rid = text(a.get("rid"));
+                        if (!rid.isEmpty() && si.getHost() != null) {
+                            Room r = room(rid);
+                            r.name = text(a.get("n")).isEmpty() ? si.getServiceName() : text(a.get("n"));
+                            r.host = si.getHost().getHostAddress();
+                            r.port = si.getPort();
+                            changed.run();
+                        }
+                        resolveNext();
+                    });
+                }
+            });
+        } catch (Exception e) { main.post(this::resolveNext); }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void startDirectScan() {
+        if (channel() == null || !directAllowed()) return;
+        p2p.setDnsSdResponseListeners(ch, (name, type, dev) -> { },
+                (domain, txt, dev) -> {
+                    String rid = txt.get("rid");
+                    if (rid == null || !domain.contains("_huddle")) return;
+                    Room r = room(rid);
+                    if (r.name == null) r.name = txt.get("n");
+                    r.ssid = txt.get("s");
+                    r.pass = txt.get("k");
+                    try { r.port = r.host == null ? Integer.parseInt(txt.get("p")) : r.port; } catch (Exception ignored) { }
+                    changed.run();
+                });
+        p2p.addServiceRequest(ch, WifiP2pDnsSdServiceRequest.newInstance(TYPE), null);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void discoverDirect() {
+        if (channel() == null || !directAllowed()) return;
+        try { p2p.discoverServices(ch, null); } catch (Exception e) { Log.w(TAG, "p2p find", e); }
+    }
+
+    private Room room(String rid) {
+        Room r = rooms.get(rid);
+        if (r == null) { r = new Room(rid); rooms.put(rid, r); }
+        r.seen = System.currentTimeMillis();
+        return r;
+    }
+
+    // ---- Being found (host) ----
+
+    @SuppressLint("MissingPermission")
+    void advertise(String name, String rid, int port) {
+        ownRid = rid;
+        NsdServiceInfo si = new NsdServiceInfo();
+        si.setServiceName(name);
+        si.setServiceType(TYPE);
+        si.setPort(port);
+        si.setAttribute("rid", rid);
+        si.setAttribute("n", name);
+        nsdReg = new NsdManager.RegistrationListener() {
+            @Override public void onRegistrationFailed(NsdServiceInfo s, int e) { Log.w(TAG, "nsd reg failed " + e); }
+            @Override public void onUnregistrationFailed(NsdServiceInfo s, int e) { }
+            @Override public void onServiceRegistered(NsdServiceInfo s) { Log.i(TAG, "on Wi-Fi as " + s.getServiceName()); }
+            @Override public void onServiceUnregistered(NsdServiceInfo s) { }
+        };
+        try { nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, nsdReg); } catch (Exception e) { Log.w(TAG, "nsd reg", e); }
+
+        if (channel() == null || !directAllowed()) return;
+        String ssid = "DIRECT-hd-" + randomText(4);
+        String pass = randomText(12);
+        WifiP2pConfig cfg = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
+                .enablePersistentMode(false).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build();
+        p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {     // drop a stale group first
+            @Override public void onSuccess() { createGroup(cfg, name, rid, port, ssid, pass); }
+            @Override public void onFailure(int r) { createGroup(cfg, name, rid, port, ssid, pass); }
+        });
+    }
+
+    @SuppressLint("MissingPermission")
+    private void createGroup(WifiP2pConfig cfg, String name, String rid, int port, String ssid, String pass) {
+        p2p.createGroup(ch, cfg, new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() {
+                Log.i(TAG, "direct group " + ssid);
+                HashMap<String, String> txt = new HashMap<>();
+                txt.put("rid", rid);
+                txt.put("n", name);
+                txt.put("s", ssid);
+                txt.put("k", pass);
+                txt.put("p", String.valueOf(port));
+                p2pService = WifiP2pDnsSdServiceInfo.newInstance(rid, TYPE, txt);
+                p2p.addLocalService(ch, p2pService, null);
+                main.post(stayVisible);
+            }
+            @Override public void onFailure(int r) { Log.w(TAG, "direct group failed " + r); }
+        });
+    }
+
+    /** The host must search now and then, or other phones cannot see its Wi-Fi Direct room. */
+    private final Runnable stayVisible = new Runnable() {
+        @SuppressLint("MissingPermission")
+        @Override public void run() {
+            if (p2pService == null || ch == null) return;
+            try { p2p.discoverPeers(ch, null); } catch (Exception ignored) { }
+            main.postDelayed(this, 30_000);
+        }
+    };
+
+    void stopAdvertise() {
+        ownRid = null;
+        main.removeCallbacks(stayVisible);
+        if (nsdReg != null) { try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { } nsdReg = null; }
+        if (ch != null && p2pService != null) {
+            p2p.removeLocalService(ch, p2pService, null);
+            p2p.removeGroup(ch, null);
+            p2pService = null;
+        }
+    }
+
+    // ---- Joining over Wi-Fi Direct (guest) ----
+
+    @SuppressLint("MissingPermission")
+    void connectDirect(Room r, Joined cb) {
+        if (channel() == null || !directAllowed() || r.ssid == null) { cb.done(null, false); return; }
+        WifiP2pConfig cfg = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass).build();
+        p2p.connect(ch, cfg, new WifiP2pManager.ActionListener() {
+            @Override public void onSuccess() { directJoined = true; waitForLink(cb, 0); }
+            @Override public void onFailure(int reason) { Log.w(TAG, "direct connect failed " + reason); cb.done(null, false); }
+        });
+    }
+
+    private void waitForLink(Joined cb, int tries) {
+        p2p.requestConnectionInfo(ch, info -> {
+            if (info != null && info.groupFormed && info.groupOwnerAddress != null) {
+                cb.done(info.groupOwnerAddress.getHostAddress(), true);
+            } else if (tries < 40) {
+                main.postDelayed(() -> waitForLink(cb, tries + 1), 500);
+            } else {
+                disconnectDirect();
+                cb.done(GO_IP, false);
+            }
+        });
+    }
+
+    void disconnectDirect() {
+        if (!directJoined || ch == null) return;
+        directJoined = false;
+        p2p.removeGroup(ch, null);
+    }
+
+    private static String text(byte[] b) { return b == null ? "" : new String(b, StandardCharsets.UTF_8); }
+
+    private static String randomText(int n) {
+        String abc = "abcdefghjkmnpqrstuvwxyz23456789";
+        SecureRandom r = new SecureRandom();
+        StringBuilder b = new StringBuilder(n);
+        for (int i = 0; i < n; i++) b.append(abc.charAt(r.nextInt(abc.length())));
+        return b.toString();
+    }
+}

@@ -60,10 +60,24 @@ public final class Song {
                 ? path.substring(dot + 1).toUpperCase(java.util.Locale.ROOT) : "";
     }
 
+    /** Set only for songs that are not in MediaStore (for example a song shared by another phone). */
+    private Uri fileUri;
+
     /** Content URI used to open this song. */
     public Uri uri() {
+        if (fileUri != null) return fileUri;
         return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
     }
+
+    /** A song from a plain file outside the library. id must be negative and unique. */
+    public static Song external(long id, java.io.File f, String title, String artist, String album, int durationMs) {
+        Song s = new Song(id, title, artist, album, null, null, durationMs, 0, 0, 0, f.getAbsolutePath(), 0, 0);
+        s.fileUri = Uri.fromFile(f);
+        return s;
+    }
+
+    /** True for songs made by external(). */
+    public boolean isExternal() { return fileUri != null; }
 
     /** File name without folder. */
     public String fileName() {
