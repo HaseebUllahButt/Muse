@@ -373,6 +373,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         eq.addListener(this);
+        mono.setChecked(systemMono(), false);
         if (!insetsSeen) applyInsets(getRootWindowInsets());
         requestApplyInsets();
         sync();
@@ -404,7 +405,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         balance.setValue(Math.round(eq.balance() * 100f));
         width.setValue(eq.width());
         width.setOn(eq.widthAvailable());
-        mono.setChecked(systemMono(), true);
         preamp.setValue(eq.preamp());
         bass.setValue(eq.bass());
         treble.setValue(eq.treble());
