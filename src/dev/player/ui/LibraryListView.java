@@ -146,6 +146,7 @@ public class LibraryListView extends FrameLayout {
     private DragListener dragListener;
     private SwipeListener swipeListener;
     private Runnable onScrollStart;
+    private java.util.function.IntConsumer pressListener;
     private boolean barVisible = true;
     private int topInset = -1, bottomInset, bottomReserve = Ui.dpi(100), extraTop;
     private int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
@@ -350,6 +351,31 @@ public class LibraryListView extends FrameLayout {
         list.setSelectionFromTop(i + list.getHeaderViewsCount(), list.getPaddingTop() + h / 4);
     }
 
+    /**
+     * Writes where row i's art is drawn, in relativeTo's coordinates (for the cover growing out of the row).
+     * Returns false when the row is off screen or has no art.
+     */
+    public boolean getRowArtRect(int i, View relativeTo, RectF out) {
+        View v = viewOfRow(i);
+        if (!(v instanceof LibRowView) || v.getWidth() == 0) return false;
+        ((LibRowView) v).getArtRect(out);
+        if (out.isEmpty()) return false;
+        int[] a = new int[2], b = new int[2];
+        v.getLocationInWindow(a);
+        relativeTo.getLocationInWindow(b);
+        out.offset(a[0] - b[0], a[1] - b[1]);
+        return true;
+    }
+
+    /** Called with the row index as soon as a finger lands on a row (before it becomes a tap), e.g. to preload. */
+    public void setOnRowPressed(java.util.function.IntConsumer l) { pressListener = l; }
+
+    /** True if row i is on screen, clear of the top bar and the bottom reserve. */
+    public boolean isRowFullyVisible(int i) {
+        View v = viewOfRow(i);
+        return v != null && v.getTop() >= list.getPaddingTop() && v.getBottom() <= list.getHeight() - list.getPaddingBottom();
+    }
+
     /** The inner ListView, for state save/restore and similar. */
     public ListView getListView() { return list; }
 
@@ -471,6 +497,10 @@ public class LibraryListView extends FrameLayout {
     }
 
     @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+        if (pressListener != null && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            int p = rowAt(e.getY());
+            if (p >= 0 && !rows.get(p).isHeader) pressListener.accept(p);
+        }
         if (dragListener == null && swipeListener == null) return false;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
@@ -671,6 +701,7 @@ public class LibraryListView extends FrameLayout {
         if (Looper.myLooper() != Looper.getMainLooper()) { post(() -> deliver(bucket, key, bmp)); return; }
         pending[bucket].remove(key);
         if (bmp == null) { missing[bucket].add(key); return; }
+        missing[bucket].remove(key); // a downloaded cover arrived later: never blank it again
         cache(bucket).put(key, bmp);
         for (int i = 0, n = list.getChildCount(); i < n; i++) {
             View v = list.getChildAt(i);

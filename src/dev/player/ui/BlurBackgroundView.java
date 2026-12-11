@@ -122,6 +122,15 @@ public class BlurBackgroundView extends View {
         if (changed) invalidate();
     }
 
+    /** Computes and caches the blurred background for key in the background, without showing it. */
+    public void prefetch(Object key, Bitmap art) {
+        if (key == null || art == null) return;
+        int fp = fingerprint(art);
+        Entry e = cache.get(key);
+        if (e != null && e.fp == fp) return;
+        submit(key, fp, art);
+    }
+
     /** Removes the peek blend. */
     public void clearPeek() {
         boolean was = peekReady && peekFrac > 0f;

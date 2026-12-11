@@ -17,6 +17,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.AttributeSet;
@@ -29,6 +30,8 @@ import android.view.ViewParent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.animation.AnimationUtils;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -74,6 +77,8 @@ public class CoverPagerView extends View {
         void onPageOffset(float offset);
         /** Vertical drag progress -1..1 (down positive); runs to +-1 on commit, back to 0 on cancel. */
         void onVerticalProgress(float progress);
+        /** The page settle (or jump) animation finished and the covers are still: heavy work can run now without a hitch. */
+        default void onSettled() { }
         /** Tap on the lyrics button (bottom-right of the cover). */
         default void onLyricsButton() { }
         /** Tap on the three-dot button (bottom-right of the cover); same menu as a long press. */
@@ -91,6 +96,23 @@ public class CoverPagerView extends View {
     private static final long V_COMMIT_MS = 250, V_CANCEL_MS = 500;
     private static final float SHADOW_ALPHA = 0.30f, SHADOW_SCALE = 0.25f;
     private static final String NOTE = "♪";
+
+    /**
+     * Smoothness: while a cover is tilted, Skia cannot draw rounded rects or text with its fast paths
+     * (perspective), so it rasterises masks on the CPU every frame. Instead each slot gets ready-made
+     * bitmaps on this thread (rounded art at display size, the title/artist pills), copied to GPU memory
+     * here, so a swipe frame is only a few textured quads and nothing is uploaded mid-swipe.
+     */
+    private static final ExecutorService PREP = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(() -> {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + Process.THREAD_PRIORITY_LESS_FAVORABLE);
+            r.run();
+        }, "cover-prep");
+        t.setDaemon(true);
+        return t;
+    });
+    /** Transparent border around ready-made bitmaps, so their edges stay smooth when tilted. */
+    private static final int PREP_PAD = 2;
 
     // Sizes (spec 1.2, 1.3, 2.2).
     private final float inset = Ui.dp(8f);
@@ -135,6 +157,13 @@ public class CoverPagerView extends View {
     private final Paint.FontMetrics noteFm = new Paint.FontMetrics();
     private Bitmap shadowBmp;
     private float shadowPad;
+    private final Paint prepPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private int prepSize, layoutStamp;
+    private Bitmap placeholderPrep;
+    private static boolean warmed;
+    // Copies used only on the PREP thread.
+    private final TextPaint wTitle, wSub;
+    private final Paint wPill;
 
     private final Slot[] slots = new Slot[SLOTS];
     private final Slot outgoing = new Slot();
@@ -221,6 +250,9 @@ public class CoverPagerView extends View {
         titlePaint.getFontMetrics(titleFm);
         subPaint.getFontMetrics(subFm);
         catPaint.getFontMetrics(catFm);
+        wTitle = new TextPaint(titlePaint);
+        wSub = new TextPaint(subPaint);
+        wPill = new Paint(pillPaint);
 
         posAnim.addUpdateListener(an -> applyPos(an.getAnimatedFraction()));
         posAnim.addListener(new AnimatorListenerAdapter() {
@@ -390,12 +422,17 @@ public class CoverPagerView extends View {
         sqL = getPaddingLeft() + (aw - size) * 0.5f;
         sqT = getPaddingTop() + (ah - size) * 0.5f;
         page = CoverMath.PAGE * size;
-        imgRect.set(sqL + inset, sqT + inset, sqL + size - inset, sqT + size - inset);
+        // Whole pixels, so the ready-made art lands 1:1 on screen pixels (crisp) when the cover is still.
+        float il = Math.round(sqL + inset), it = Math.round(sqT + inset), is = Math.max(0, Math.round(size - 2f * inset));
+        imgRect.set(il, it, il + is, it + is);
+        prepSize = (int) is;
+        layoutStamp++;
         float bs = btnSize * btnScale, br = sqL + size - textMargin, bb = sqT + size - textMargin;
         btnRects[BTN_MENU].set(br - bs, bb - bs, br, bb);
-        btnRects[BTN_LYRICS].set(br - 2f * bs - btnGap, bb - bs, br - bs - btnGap, bb);
+        btnRects[BTN_LYRICS].setEmpty(); // minimal: lyrics open by swipe-up or from the menu
         for (int i = 0; i < 2; i++) {
             RectF r = btnRects[i];
+            if (r.isEmpty()) continue;
             int half = Math.round(btnIcon * btnScale / 2f);
             int ix = Math.round(r.centerX()), iy = Math.round(r.centerY());
             btnIcons[i].setBounds(ix - half, iy - half, ix + half, iy + half);
@@ -403,12 +440,18 @@ public class CoverPagerView extends View {
         buildShadow();
         notePaint.setTextSize(Math.max(1f, imgRect.width() * 0.3f));
         notePaint.getFontMetrics(noteFm);
+        requestPlaceholder();
         for (Slot s : slots) {
             if (!s.bound) continue;
             ellipsize(s);
             s.updateShaders(imgRect);
+            s.prep = s.oldPrep = null;
+            requestPrep(s, s.gen, s.bmp);
         }
-        if (outgoingValid) outgoing.updateShaders(imgRect);
+        if (outgoingValid) {
+            outgoing.updateShaders(imgRect);
+            outgoing.prep = outgoing.oldPrep = outgoing.ovl = null;
+        }
         catTextSide = 0;
         ensureSlots();
         updateCategoryText();
@@ -441,6 +484,10 @@ public class CoverPagerView extends View {
         String title = "", subtitle = "", titleText = "", subText = "", titleFull = "";
         float titleW, subW, titleFullW;
         Bitmap bmp, oldBmp;
+        Bitmap prep, oldPrep; // ready-made rounded copies of bmp / oldBmp at display size (null until made)
+        Bitmap ovl;           // ready-made title/artist pills (null until made)
+        float ovlL, ovlT;
+        int ovlReq;
         boolean known; // art result received (bmp may be null = placeholder)
         long fadeStart, fadeMs;
         boolean fadeWhole;
@@ -459,6 +506,7 @@ public class CoverPagerView extends View {
 
         void clearArt() {
             bmp = oldBmp = null;
+            prep = oldPrep = null;
             paint.setShader(null);
             oldPaint.setShader(null);
             known = false;
@@ -484,6 +532,7 @@ public class CoverPagerView extends View {
             title = o.title; subtitle = o.subtitle; titleText = o.titleText; subText = o.subText;
             titleW = o.titleW; subW = o.subW; titleFull = o.titleFull; titleFullW = o.titleFullW;
             bmp = o.bmp; oldBmp = o.oldBmp; known = o.known;
+            prep = o.prep; oldPrep = o.oldPrep; ovl = o.ovl; ovlL = o.ovlL; ovlT = o.ovlT; ovlReq++;
             fadeStart = o.fadeStart; fadeMs = o.fadeMs; fadeWhole = o.fadeWhole;
             paint.setShader(o.paint.getShader());
             oldPaint.setShader(o.oldPaint.getShader());
@@ -566,10 +615,12 @@ public class CoverPagerView extends View {
         if (sync) {
             s.fadeMs = 0;
             s.oldBmp = null;
+            s.oldPrep = null;
             s.oldPaint.setShader(null);
         } else if (s.known) {
             // Hi-res (or later) art replaces what is shown: cross-fade 300 ms.
             s.oldBmp = s.bmp;
+            s.oldPrep = s.prep;
             s.oldPaint.setShader(s.paint.getShader());
             s.fadeWhole = false;
             s.fadeMs = HIRES_FADE_MS;
@@ -581,8 +632,136 @@ public class CoverPagerView extends View {
             s.fadeStart = AnimationUtils.currentAnimationTimeMillis();
         }
         s.setArt(b, imgRect);
+        s.prep = null;
         s.known = true;
+        requestPrep(s, gen, b);
         invalidate();
+    }
+
+    // ---------------------------------------------------------------- ready-made bitmaps (PREP thread)
+
+    /** Makes the rounded display-size copy of art b for slot s in the background. */
+    private void requestPrep(Slot s, int gen, Bitmap b) {
+        if (b == null || prepSize <= 0) return;
+        final int px = prepSize, stamp = layoutStamp;
+        final float r = radius;
+        PREP.execute(() -> {
+            Bitmap out = roundedArt(b, px, r);
+            if (out == null) return;
+            main.post(() -> {
+                if (s.gen != gen || stamp != layoutStamp) return;
+                if (s.bmp == b) s.prep = out;
+                else if (s.oldBmp == b) s.oldPrep = out;
+                else return;
+                invalidate();  // same look; also lets warmUp run
+            });
+        });
+    }
+
+    private static Bitmap roundedArt(Bitmap b, int px, float r) {
+        try {
+            if (b.isRecycled()) return null;
+            Bitmap src = b.getConfig() == Bitmap.Config.HARDWARE ? b.copy(Bitmap.Config.ARGB_8888, false) : b;
+            if (src == null) return null;
+            Bitmap out = Bitmap.createBitmap(px + 2 * PREP_PAD, px + 2 * PREP_PAD, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(out);
+            RectF dst = new RectF(PREP_PAD, PREP_PAD, PREP_PAD + px, PREP_PAD + px);
+            BitmapShader sh = new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            Matrix m = new Matrix();
+            Slot.centreCrop(m, src, dst);
+            sh.setLocalMatrix(m);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            p.setShader(sh);
+            cv.drawRoundRect(dst, r, r, p);
+            return toGpu(out);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    /** Copies to GPU memory on this thread (no upload later on the render thread); falls back to a prepared plain bitmap. */
+    private static Bitmap toGpu(Bitmap b) {
+        Bitmap hw = null;
+        try { hw = b.copy(Bitmap.Config.HARDWARE, false); } catch (RuntimeException ignored) { }
+        if (hw != null) { b.recycle(); return hw; }
+        b.prepareToDraw();
+        return b;
+    }
+
+    private void requestPlaceholder() {
+        placeholderPrep = null;
+        if (prepSize <= 0) return;
+        final int px = prepSize, stamp = layoutStamp;
+        final float r = radius;
+        final Paint bg = new Paint(placeholderPaint);
+        final TextPaint note = new TextPaint(notePaint);
+        bg.setAlpha(255);
+        note.setAlpha(255);
+        note.setTextSize(Math.max(1f, px * 0.3f));
+        PREP.execute(() -> {
+            Bitmap out;
+            try {
+                out = Bitmap.createBitmap(px + 2 * PREP_PAD, px + 2 * PREP_PAD, Bitmap.Config.ARGB_8888);
+                Canvas cv = new Canvas(out);
+                cv.drawRoundRect(PREP_PAD, PREP_PAD, PREP_PAD + px, PREP_PAD + px, r, r, bg);
+                Paint.FontMetrics fm = note.getFontMetrics();
+                cv.drawText(NOTE, PREP_PAD + px * 0.5f, PREP_PAD + px * 0.5f - (fm.ascent + fm.descent) * 0.5f, note);
+                out = toGpu(out);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                return;
+            }
+            final Bitmap o = out;
+            main.post(() -> { if (stamp == layoutStamp) placeholderPrep = o; });
+        });
+    }
+
+    /** Makes the ready-made title/artist pills for slot s (as drawOverlay draws them at full alpha, not scrolling). */
+    private void requestOverlay(Slot s) {
+        s.ovl = null;
+        final int req = ++s.ovlReq;
+        if (size <= 0f || (s.titleText.isEmpty() && s.subText.isEmpty())) return;
+        final String title = s.titleText, sub = s.subText;
+        final float titleW = s.titleW, subW = s.subW;
+        final float left = sqL + textMargin, bottom = sqT + size - textMargin;
+        final float hT = title.isEmpty() ? 0f : titleFm.bottom - titleFm.top + 2f * pillPadV;
+        final float hS = sub.isEmpty() ? 0f : subFm.bottom - subFm.top + 2f * pillPadV;
+        final float h = hT + hS + (hT > 0f && hS > 0f ? lineGap : 0f);
+        final float w = Math.max(title.isEmpty() ? 0f : titleW, sub.isEmpty() ? 0f : subW) + 2f * pillPadH;
+        final float top = bottom - h;
+        final float oL = (float) Math.floor(left) - PREP_PAD, oT = (float) Math.floor(top) - PREP_PAD;
+        final int bw = (int) Math.ceil(left + w - oL) + PREP_PAD, bh = (int) Math.ceil(bottom - oT) + PREP_PAD;
+        final float tTop = titleFm.top, sTop = subFm.top;
+        PREP.execute(() -> {
+            Bitmap out;
+            try {
+                out = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                Canvas cv = new Canvas(out);
+                cv.translate(-oL, -oT);
+                float b = bottom;
+                if (!sub.isEmpty()) {
+                    float t = b - hS;
+                    cv.drawRoundRect(left, t, left + subW + 2f * pillPadH, b, pillRadius, pillRadius, wPill);
+                    cv.drawText(sub, left + pillPadH, t + pillPadV - sTop, wSub);
+                    b = t - lineGap;
+                }
+                if (!title.isEmpty()) {
+                    float t = b - hT;
+                    cv.drawRoundRect(left, t, left + titleW + 2f * pillPadH, b, pillRadius, pillRadius, wPill);
+                    cv.drawText(title, left + pillPadH, t + pillPadV - tTop, wTitle);
+                }
+                out = toGpu(out);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                return;
+            }
+            final Bitmap o = out;
+            main.post(() -> {
+                if (s.ovlReq != req) return;
+                s.ovl = o;
+                s.ovlL = oL;
+                s.ovlT = oT;
+                if (!warmed) invalidate();
+            });
+        });
     }
 
     /** After notifyChanged: keep slots whose track still sits at the same index, park the rest for reuse. */
@@ -602,6 +781,7 @@ public class CoverPagerView extends View {
         s.subText = TextUtils.ellipsize(s.subtitle, subPaint, max, TextUtils.TruncateAt.END).toString();
         s.titleW = titlePaint.measureText(s.titleText);
         s.subW = subPaint.measureText(s.subText);
+        requestOverlay(s);
     }
 
     private static String nn(String s) { return s == null ? "" : s; }
@@ -642,7 +822,34 @@ public class CoverPagerView extends View {
             if (pos > hi) drawCategoryPill(c, 1, pos - hi, 1f);
             else if (pos < 0f) drawCategoryPill(c, -1, -pos, 1f);
         }
+        if (!warmed) warmUp(c);
         if (more) postInvalidateOnAnimation();
+    }
+
+    /**
+     * Once per process, as soon as ready-made bitmaps exist: draws a tilted cover at alpha 1/255 (not
+     * visible), so the GPU programs for tilted, faded bitmaps are built now and not on the first swipe.
+     */
+    private void warmUp(Canvas c) {
+        Slot s = findSlot(curIndex);
+        if (s == null || s.prep == null || s.ovl == null || shadowBmp == null) return;
+        warmed = true;
+        float cx = sqL + size * 0.5f, cy = sqT + size * 0.5f;
+        camera.save();
+        camera.rotateX(CoverMath.rotationX(0.5f));
+        camera.rotateY(CoverMath.rotationY(0.5f));
+        camera.getMatrix(matrix);
+        camera.restore();
+        matrix.preTranslate(-cx, -cy);
+        matrix.postTranslate(cx, cy);
+        int sv = c.save();
+        c.concat(matrix);
+        shadowPaint.setAlpha(1);
+        c.drawBitmap(shadowBmp, null, imgRect, shadowPaint);
+        prepPaint.setAlpha(1);
+        c.drawBitmap(s.prep, imgRect.left - PREP_PAD, imgRect.top - PREP_PAD, prepPaint);
+        c.drawBitmap(s.ovl, s.ovlL, s.ovlT, prepPaint);
+        c.restoreToCount(sv);
     }
 
     /** Draws one cover at page offset p; returns true while its art is still fading. */
@@ -678,6 +885,7 @@ public class CoverPagerView extends View {
                     f = 1f;
                     s.fadeMs = 0;
                     s.oldBmp = null;
+                    s.oldPrep = null;
                     s.oldPaint.setShader(null);
                 } else {
                     if (f < 0f) f = 0f;
@@ -691,8 +899,8 @@ public class CoverPagerView extends View {
                         imgRect.right + shadowPad, imgRect.bottom + shadowPad + shadowDy);
                 c.drawBitmap(shadowBmp, null, tmp, shadowPaint);
             }
-            if (s.fadeMs > 0 && !s.fadeWhole) drawArt(c, s.oldBmp, s.oldPaint, (int) (255f * alpha));
-            drawArt(c, s.bmp, s.paint, (int) (255f * alpha * f));
+            if (s.fadeMs > 0 && !s.fadeWhole) drawArt(c, s.oldBmp, s.oldPrep, s.oldPaint, (int) (255f * alpha));
+            drawArt(c, s.bmp, s.prep, s.paint, (int) (255f * alpha * f));
         }
 
         float oa = alpha * CoverMath.overlayAlpha(p) * overlayFade;
@@ -701,11 +909,23 @@ public class CoverPagerView extends View {
         return fading;
     }
 
-    private void drawArt(Canvas c, Bitmap bmp, Paint p, int alpha) {
+    private void drawArt(Canvas c, Bitmap bmp, Bitmap prep, Paint p, int alpha) {
         if (alpha <= 0) return;
-        if (bmp != null && !bmp.isRecycled() && p.getShader() != null) {
-            p.setAlpha(alpha);
-            c.drawRoundRect(imgRect, radius, radius, p);
+        if (bmp != null && !bmp.isRecycled()) {
+            if (prep != null) {
+                prepPaint.setAlpha(alpha);
+                c.drawBitmap(prep, imgRect.left - PREP_PAD, imgRect.top - PREP_PAD, prepPaint);
+                return;
+            }
+            if (p.getShader() != null) {
+                p.setAlpha(alpha);
+                c.drawRoundRect(imgRect, radius, radius, p);
+                return;
+            }
+        }
+        if (placeholderPrep != null) {
+            prepPaint.setAlpha(alpha);
+            c.drawBitmap(placeholderPrep, imgRect.left - PREP_PAD, imgRect.top - PREP_PAD, prepPaint);
             return;
         }
         placeholderPaint.setAlpha(alpha);
@@ -716,6 +936,11 @@ public class CoverPagerView extends View {
 
     /** Title and subtitle pills, bottom-left of the cover square (spec 1.3); returns true while the title scrolls. */
     private boolean drawOverlay(Canvas c, Slot s, float oa, boolean centred) {
+        if (!centred && s.ovl != null) { // tilted: the ready-made pills (vector text would be slow here)
+            prepPaint.setAlpha((int) (255f * oa));
+            c.drawBitmap(s.ovl, s.ovlL, s.ovlT, prepPaint);
+            return false;
+        }
         boolean more = false;
         float left = sqL + textMargin;
         float bottom = sqT + size - textMargin;
@@ -763,6 +988,7 @@ public class CoverPagerView extends View {
     private void drawButtons(Canvas c, float oa) {
         for (int i = 0; i < 2; i++) {
             RectF r = btnRects[i];
+            if (r.isEmpty()) continue;
             float rr = r.height() / 2f;
             boolean down = btnDown == i;
             float ia = i == BTN_LYRICS && !lyricsDot ? 0.4f : 1f; // no lyrics found: quieter button
@@ -788,6 +1014,7 @@ public class CoverPagerView extends View {
         float slack = Ui.dp(4f);
         for (int i = 0; i < 2; i++) {
             RectF r = btnRects[i];
+            if (r.isEmpty()) continue;
             if (x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack) return i;
         }
         return BTN_NONE;
@@ -913,7 +1140,9 @@ public class CoverPagerView extends View {
 
     private void onPosAnimEnd() {
         applyPos(1f);
-        if (posMode == MODE_CAT_OUT) {
+        if (posMode == MODE_PAGE) {
+            if (listener != null) listener.onSettled();
+        } else if (posMode == MODE_CAT_OUT) {
             if (catReady) {
                 startCatIn(catDir);
             } else {
@@ -1186,7 +1415,7 @@ public class CoverPagerView extends View {
         super.onDetachedFromWindow();
         removeCallbacks(longPress);
         if (catState != CAT_NONE) finishCategoryNow();
-        cancelPos();
+        if (posAnim.isStarted()) posAnim.end(); // lands on its page and reports onSettled
         if (vertAnim.isStarted()) vertAnim.end();
         if (playAnim.isStarted()) playAnim.end();
         endTouch();

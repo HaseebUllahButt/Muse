@@ -7,7 +7,7 @@ import android.view.animation.AnimationUtils;
 
 /**
  * The wave seekbar block of the player screen (spec 1.2 item 5): a {@link WaveSeekView} with
- * {@link PlayControlsView} on its vertical centre. Touches on the controls go to the controls,
+ * {@link PlayControlsView} (one round play/pause button) on its vertical centre. Touches on the controls go to the controls,
  * all other touches drag the wave. The parent should give it a 24 dp bottom margin.
  */
 public class WaveBlockView extends FrameLayout {
@@ -18,8 +18,6 @@ public class WaveBlockView extends FrameLayout {
         void onToggle();
         /** Long-press on play / pause. */
         void onStop();
-        /** Long-press on the elapsed time: go back to 0:00. */
-        void onRestart();
         /** The user let go of the wave: seek once to this time. */
         void onSeek(long ms);
         /** The wave started or stopped being held (dim the meta line etc.). */
@@ -69,7 +67,6 @@ public class WaveBlockView extends FrameLayout {
         controls.setListener(new PlayControlsView.Listener() {
             @Override public void onToggle() { if (listener != null) listener.onToggle(); }
             @Override public void onStop() { if (listener != null) listener.onStop(); }
-            @Override public void onRestart() { if (listener != null) listener.onRestart(); }
         });
     }
 

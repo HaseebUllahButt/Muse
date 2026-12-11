@@ -9,6 +9,8 @@ KS=$HOME/.android/debug.keystore
 rm -rf build && mkdir -p build/gen build/classes build/dex
 "$BT/aapt2" compile --dir res -o build/res.zip
 RENAME=(); [ -n "${APP_ID:-}" ] && RENAME=(--rename-manifest-package "$APP_ID")
+# DEBUGGABLE=1 ./build.sh -> debuggable build for method tracing (slower; do not use for timing numbers)
+[ -n "${DEBUGGABLE:-}" ] && RENAME+=(--debug-mode)
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 35 "${RENAME[@]}" \
   --java build/gen -o build/unsigned.apk build/res.zip
 javac -nowarn --release 17 -cp "$JAR" -d build/classes $(find src build/gen -name '*.java')
@@ -22,5 +24,6 @@ echo "built build/player.apk"
 if [ "${1:-}" = install ]; then
   PKG=${APP_ID:-dev.player}; ADB=(adb); [ -n "${ADB_SERIAL:-}" ] && ADB=(adb -s "$ADB_SERIAL")
   timeout 90 "${ADB[@]}" install -r build/player.apk
+  timeout 120 "${ADB[@]}" shell cmd package compile -m speed -f "$PKG" >/dev/null  # no first-run hitches
   timeout 15 "${ADB[@]}" shell am start -n "$PKG/dev.player.MainActivity" --ez debug_mute true
 fi
