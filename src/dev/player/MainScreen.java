@@ -453,8 +453,14 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private void showAppMenu(View anchor) {
         PopupMenu m = new PopupMenu(getContext(), anchor, Gravity.END);
         m.getMenu().add(0, 1, 0, "Rescan music");
+        m.getMenu().add(0, 2, 0, player.isDebugMute() ? "Turn sound on (test mode is on)" : "Silent test mode");
         m.setOnMenuItemClickListener(item -> {
-            Library.get().reload(getContext(), () -> toast(Library.get().songs().size() + " songs"));
+            if (item.getItemId() == 2) {
+                player.setDebugMute(!player.isDebugMute());
+                toast(player.isDebugMute() ? "Sound off" : "Sound on");
+            } else {
+                Library.get().reload(getContext(), () -> toast(Library.get().songs().size() + " songs"));
+            }
             return true;
         });
         m.show();

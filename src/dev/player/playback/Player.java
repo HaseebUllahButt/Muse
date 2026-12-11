@@ -310,6 +310,9 @@ public final class Player implements Engine.Callback {
     // ---- Debug ----
 
     /** Debug only: plays silently and never takes audio focus. Saved across restarts. */
+    /** True while the silent test mode is on. */
+    public boolean isDebugMute() { return debugMute; }
+
     public void setDebugMute(boolean on) {
         debugMute = on;
         prefs.edit().putBoolean("debug_mute", on).apply();
