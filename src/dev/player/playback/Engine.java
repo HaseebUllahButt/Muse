@@ -28,6 +28,9 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         void onError();
         /** True while listening together: no crossfade, no user speed (gapless stays). */
         boolean syncActive();
+        /** ReplayGain volume factor (0..1) for a song. Never blocks: if the tags are not read yet it
+         *  returns a safe guess, reads them in the background and calls refreshGains() after. */
+        float songGain(Song s);
     }
 
     private static final String TAG = "Engine";
@@ -40,6 +43,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         final MediaPlayer mp;
         Song song;
         float gain = 1f, from, to = 1f, speed = 1f;
+        float rg = 1f;        // ReplayGain factor of rgSong
+        Song rgSong;
         long t0;
         int dur;
         boolean equalPower;   // crossfade curve (sin/cos) instead of linear
@@ -237,6 +242,19 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     /** Base volume: 0 in silent test mode, lower when ducked. */
     void setVolume(float v) { base = v; applyAll(); }
 
+    /** Reads the ReplayGain factor of every open song again (after a setting change or a late tag read). */
+    void refreshGains() {
+        for (Track t : new Track[] {cur, next, fading}) if (t != null) t.rgSong = null;
+        applyAll();
+    }
+
+    /** The track's ReplayGain factor, asked once per song (and again after refreshGains). */
+    private float rg(Track t) {
+        if (t.song == null) return 1f;
+        if (t.rgSong != t.song) { t.rgSong = t.song; t.rg = cb.songGain(t.song); }
+        return t.rg;
+    }
+
     /** Extra volume factor, used by the sleep timer fade. */
     void setMaster(float v) { master = Math.max(0f, Math.min(1f, v)); applyAll(); }
 
@@ -288,7 +306,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     }
 
     private void applyVolume(Track t) {
-        float v = base * master * t.gain;
+        float v = base * master * t.gain * rg(t);
         try { t.mp.setVolume(v, v); } catch (IllegalStateException ignored) { }
     }
 

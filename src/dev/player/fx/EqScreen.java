@@ -26,7 +26,8 @@ import java.util.List;
 
 /**
  * Full-screen equalizer, kept quiet: a header (close, title, device, on/off), a strip of presets,
- * the 10 band graph, one card with preamp, bass and treble, and a footer with the limiter and reset.
+ * a "Headphones" line (AutoEq correction under the bands), the 10 band graph, one card with preamp,
+ * bass and treble, a small Balance card (balance, width, mono) and a footer with the limiter and reset.
  * Each output device has its own profile; tap the device line to edit or copy another device's.
  * Every change is heard at once (for the device in use) and saved.
  */
@@ -38,7 +39,11 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private final LinearLayout root;
     private final ImageView deviceIcon;
     private final TextView deviceName, deviceHint, errorText;
-    private final FxSwitch power, limiter;
+    private final FxSwitch power, limiter, mono;
+    private final TextView hpValue, widthHint;
+    private final FxSlider balance, width;
+    private HeadphonePicker picker;
+    private int padTop, padBottom;
     private final LinearLayout presetRow;
     private final HorizontalScrollView presetScroll;
     private final EqGraphView graph;
@@ -135,6 +140,30 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         presetScroll.addView(presetRow, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
         root.addView(presetScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(46)));
 
+        // ---- headphones: one quiet line that opens the AutoEq search ----
+        LinearLayout hp = new LinearLayout(c);
+        hp.setGravity(Gravity.CENTER_VERTICAL);
+        hp.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+        hp.setBackground(FxStyle.pressable(null, 16));
+        hp.setContentDescription("Headphones");
+        hp.setOnClickListener(v -> openPicker());
+        ImageView hpIcon = new ImageView(c);
+        hpIcon.setImageDrawable(new DeviceIcon(AudioOutputs.KIND_WIRED, Ui.TEXT_SECONDARY, 16));
+        hp.addView(hpIcon, new LinearLayout.LayoutParams(Ui.dpi(16), Ui.dpi(16)));
+        TextView hpLabel = FxStyle.text(c, 14, Ui.TEXT_SECONDARY, false);
+        hpLabel.setText("Headphones");
+        hpLabel.setPadding(Ui.dpi(10), 0, Ui.dpi(12), 0);
+        hp.addView(hpLabel);
+        hpValue = FxStyle.text(c, 14, Ui.TEXT_META, false);
+        hpValue.setSingleLine(true);
+        hpValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        hpValue.setGravity(Gravity.END);
+        hp.addView(hpValue, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView hpChevron = FxStyle.text(c, 16, Ui.TEXT_META, false);
+        hpChevron.setText("  ›");
+        hp.addView(hpChevron);
+        root.addView(hp, margins(8, 6, 8, 0, Ui.dpi(36)));
+
         // ---- graph ----
         graph = new EqGraphView(c);
         graph.setBackground(FxStyle.round(FxStyle.CARD, 24));
@@ -177,6 +206,57 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         knobs.addView(treble, new LinearLayout.LayoutParams(0, Ui.dpi(128), 1f));
         tone.addView(knobs);
         root.addView(tone, margins(12, 10, 12, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- balance card: title + mono, then balance and width side by side ----
+        LinearLayout bal = new LinearLayout(c);
+        bal.setOrientation(LinearLayout.VERTICAL);
+        bal.setBackground(FxStyle.round(FxStyle.CARD, 24));
+        bal.setPadding(0, Ui.dpi(4), 0, Ui.dpi(2));
+        LinearLayout balHead = new LinearLayout(c);
+        balHead.setGravity(Gravity.CENTER_VERTICAL);
+        balHead.setPadding(Ui.dpi(18), 0, Ui.dpi(8), 0);
+        TextView balTitle = FxStyle.text(c, 14, Ui.TEXT_PRIMARY, true);
+        balTitle.setText("Balance");
+        balHead.addView(balTitle);
+        widthHint = FxStyle.text(c, 12, Ui.TEXT_META, false);
+        widthHint.setText("Width is heard on headphones");
+        widthHint.setSingleLine(true);
+        widthHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        widthHint.setPadding(Ui.dpi(10), 0, Ui.dpi(8), 0);
+        widthHint.setVisibility(INVISIBLE);
+        balHead.addView(widthHint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView monoText = FxStyle.text(c, 14, Ui.TEXT_SECONDARY, false);
+        monoText.setText("Mono");
+        balHead.addView(monoText);
+        mono = new FxSwitch(c);
+        mono.setContentDescription("Mono (phone setting)");
+        mono.setListener((sw, on) -> openMonoSetting());
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.leftMargin = Ui.dpi(6);
+        balHead.addView(mono, mlp);
+        monoText.setOnClickListener(v -> mono.performClick());
+        bal.addView(balHead, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(40)));
+        LinearLayout balRow = new LinearLayout(c);
+        balance = new FxSlider(c, "L·R", -100f, 100f, 0f, 4f, 1f, v -> {
+            int p = Math.round(Math.abs(v));
+            return p == 0 ? "Centre" : (v < 0 ? "L " : "R ") + p;
+        });
+        balance.setContentDescription("Balance");
+        balance.setListener(new FxSlider.Listener() {
+            @Override public void onSlider(float v) { eq.setBalance(v / 100f); }
+            @Override public void onSliderReset() { eq.setBalance(0); }
+        });
+        width = new FxSlider(c, "Width", 100f, 200f, 100f, 4f, 5f, v -> Math.round(v) + "%");
+        width.setContentDescription("Stereo width");
+        width.setListener(new FxSlider.Listener() {
+            @Override public void onSlider(float v) { eq.setWidth(Math.round(v)); }
+            @Override public void onSliderReset() { eq.setWidth(100); }
+        });
+        balRow.addView(balance, new LinearLayout.LayoutParams(0, Ui.dpi(56), 1f));
+        balRow.addView(width, new LinearLayout.LayoutParams(0, Ui.dpi(56), 1f));
+        bal.addView(balRow);
+        root.addView(bal, margins(12, 10, 12, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // ---- footer: limiter and reset ----
         LinearLayout footer = new LinearLayout(c);
@@ -225,10 +305,68 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         applyPadding(bars.top, bars.bottom);
     }
 
-    private void applyPadding(int top, int bottom) { root.setPadding(0, top, 0, bottom + Ui.dpi(4)); }
+    private void applyPadding(int top, int bottom) {
+        padTop = top;
+        padBottom = bottom;
+        root.setPadding(0, top, 0, bottom + Ui.dpi(4));
+        if (picker != null) picker.setInsets(top, bottom);
+    }
 
     /** Closes the screen; call from the activity's back handling. Always returns true. */
-    public boolean onBack() { close(); return true; }
+    public boolean onBack() {
+        if (picker != null) return picker.onBack();
+        close();
+        return true;
+    }
+
+    // ---- headphones ----
+
+    private void openPicker() {
+        if (picker != null) return;
+        cancelAnim();
+        picker = new HeadphonePicker(getContext(), this::closePicker);
+        picker.setInsets(padTop, padBottom);
+        picker.setAlpha(0f);
+        picker.setTranslationY(Ui.dp(24));
+        addView(picker, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        picker.animate().alpha(1f).translationY(0).setDuration(200).setInterpolator(Ease.OUT_CUBIC).start();
+    }
+
+    private void closePicker() {
+        HeadphonePicker p = picker;
+        if (p == null) return;
+        picker = null;
+        p.animate().alpha(0f).translationY(Ui.dp(24)).setDuration(160).withEndAction(() -> removeView(p)).start();
+    }
+
+    // ---- mono (the phone's own setting) ----
+
+    /**
+     * Android's effects work on each channel alone, so the app cannot mix left and right into mono.
+     * The phone has a real Mono audio switch in its accessibility settings; this opens it.
+     */
+    private void openMonoSetting() {
+        mono.setChecked(systemMono(), true);
+        toast("Mono is a phone setting. Turn on “Mono audio” here.");
+        try {
+            getContext().startActivity(new android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (RuntimeException e) {
+            toast("Can't open the phone's settings");
+        }
+    }
+
+    private boolean systemMono() {
+        try {
+            return android.provider.Settings.System.getInt(getContext().getContentResolver(), "master_mono", 0) == 1;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) mono.setChecked(systemMono(), true);
+    }
 
     private void close() {
         cancelAnim();
@@ -239,10 +377,12 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         eq.addListener(this);
+        mono.setChecked(systemMono(), false);
         if (!insetsSeen) applyInsets(getRootWindowInsets());
         requestApplyInsets();
-        sync();
-        post(this::scrollToSelected);
+        sync(false);                                // snap: nothing animates while the panel slides in
+        snapping = true;
+        post(() -> snapping = false);
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -255,15 +395,29 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
 
     // ---- state to views ----
 
-    private void sync() {
+    private void sync() { sync(isAttachedToWindow() && !snapping); }
+
+    private boolean snapping, chipsSmooth;
+
+    /** State to views; animate = let the switches slide (off while the screen opens). */
+    private void sync(boolean animate) {
+        chipsSmooth = animate;
         boolean on = eq.isEnabled();
-        power.setChecked(on, true);
-        limiter.setChecked(eq.isLimiter(), true);
+        power.setChecked(on, animate);
+        limiter.setChecked(eq.isLimiter(), animate);
         graph.setOn(on);
         preamp.setOn(on);
         bass.setOn(on);
         treble.setOn(on);
         graph.setValues(eq.bands(), eq.bass(), eq.treble());
+        String hpName = eq.headphone();
+        hpValue.setText(hpName.isEmpty() ? "None" : hpName);
+        hpValue.setTextColor(hpName.isEmpty() ? Ui.TEXT_META : on ? FxStyle.ACCENT : FxStyle.ACCENT_DIM);
+        balance.setValue(Math.round(eq.balance() * 100f));
+        width.setValue(eq.width());
+        width.setOn(eq.widthAvailable());
+        boolean speakerNow = !AudioOutputs.isHeadset(eq.isEditingActive() ? AudioOutputs.get(getContext()).key() : eq.editingProfile());
+        widthHint.setVisibility(eq.width() > 100 && speakerNow ? VISIBLE : INVISIBLE);
         preamp.setValue(eq.preamp());
         bass.setValue(eq.bass());
         treble.setValue(eq.treble());
@@ -302,7 +456,8 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         }
         if (sel != null && !sel.equalsIgnoreCase(selectedName == null ? "" : selectedName)) {
             selectedName = sel;
-            post(this::scrollToSelected);
+            boolean smooth = chipsSmooth;
+            post(() -> scrollToSelected(smooth));
         } else if (sel == null) {
             selectedName = null;
         }
@@ -339,13 +494,16 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         return lp;
     }
 
-    private void scrollToSelected() {
+    private void scrollToSelected() { scrollToSelected(true); }
+
+    private void scrollToSelected(boolean smooth) {
         if (selectedName == null) return;
         for (int i = 0; i < chips.size(); i++) {
             if (!chipPresets.get(i).name.equalsIgnoreCase(selectedName)) continue;
             TextView t = chips.get(i);
             int target = t.getLeft() - (presetScroll.getWidth() - t.getWidth()) / 2;
-            presetScroll.smoothScrollTo(Math.max(0, target), 0);
+            if (smooth) presetScroll.smoothScrollTo(Math.max(0, target), 0);
+            else presetScroll.scrollTo(Math.max(0, target), 0);
             return;
         }
     }
@@ -381,15 +539,26 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         cancelAnim();
         float[] fromBands = eq.bands();
         float fromPre = eq.preamp(), fromBass = eq.bass(), fromTreble = eq.treble();
+        if (java.util.Arrays.equals(fromBands, toBands) && fromPre == toPre && fromBass == toBass && fromTreble == toTreble) {
+            if (end != null) end.run();              // nothing moves: no animation, no redraws
+            sync();
+            return;
+        }
         float[] cur = new float[Eq.BANDS];
+        float[] last = {Float.NaN, Float.NaN, Float.NaN, Float.NaN};
         animLabel = label;
         ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
         a.setDuration(PRESET_ANIM_MS);
         a.setInterpolator(Ease.OUT_CUBIC);
         a.addUpdateListener(v -> {
             float t = (float) v.getAnimatedValue();
-            for (int i = 0; i < Eq.BANDS; i++) cur[i] = Ease.lerp(fromBands[i], toBands[i], t);
-            eq.setAll(cur, Ease.lerp(fromPre, toPre, t), Ease.lerp(fromBass, toBass, t), Ease.lerp(fromTreble, toTreble, t));
+            float sum = 0;
+            for (int i = 0; i < Eq.BANDS; i++) { cur[i] = Ease.lerp(fromBands[i], toBands[i], t); sum += cur[i] * (i + 1); }
+            float pre = Ease.lerp(fromPre, toPre, t), bs = Ease.lerp(fromBass, toBass, t), tr = Ease.lerp(fromTreble, toTreble, t);
+            // At most once per frame (this listener), and only when a value really moved.
+            if (sum == last[0] && pre == last[1] && bs == last[2] && tr == last[3]) return;
+            last[0] = sum; last[1] = pre; last[2] = bs; last[3] = tr;
+            eq.setAll(cur, pre, bs, tr);
         });
         a.addListener(new AnimatorListenerAdapter() {
             boolean cancelled;
