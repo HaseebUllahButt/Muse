@@ -32,8 +32,5 @@
             android:label="Huddle"/>
         <service android:name=".huddle.HuddleService" android:exported="false"
             android:foregroundServiceType="connectedDevice"/>
-        <!-- TEMPORARY lyrics test hook (lyrics branch only): drop at merge. -->
-        <activity android:name="dev.player.lyrics.LyricsTestActivity" android:exported="true"
-            android:theme="@android:style/Theme.Material.NoActionBar"/>
     </application>
 </manifest>

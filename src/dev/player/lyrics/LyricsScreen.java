@@ -276,15 +276,6 @@ public class LyricsScreen extends FrameLayout {
         }
     }
 
-    /** Test hook: shows a ready doc as if it was found. */
-    void showDoc(LyricsDoc d, String footerText) {
-        gen++;
-        removeCallbacks(showLoading);
-        fadeOut(shimmer);
-        message.setVisibility(GONE);
-        lyrics.setDoc(d, footerText);
-        fadeIn(lyrics);
-    }
 
     private static String footer(int src) {
         switch (src) {
