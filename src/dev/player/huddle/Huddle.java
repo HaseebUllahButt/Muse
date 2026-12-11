@@ -994,7 +994,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return id;
     }
 
-    void fire() { for (Listener l : new ArrayList<>(listeners)) l.onHuddleChanged(); }
+    private int loggedRole = -1;
+    private String loggedMsg = "";
+
+    void fire() {
+        if (role != loggedRole || !lastMessage.equals(loggedMsg)) {      // one log line per state change (tests)
+            loggedRole = role;
+            loggedMsg = lastMessage;
+            Log.i(TAG, "state " + new String[] { "IDLE", "HOSTING", "JOINING", "JOINED" }[role]
+                    + (lastMessage.isEmpty() ? "" : " | " + lastMessage));
+        }
+        for (Listener l : new ArrayList<>(listeners)) l.onHuddleChanged();
+    }
 
     /** For tests over adb: am start -n dev.player/.huddle.HuddleActivity --es huddle_join IP:PORT */
     public void handleDebugIntent(Intent i) {
@@ -1003,6 +1014,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (j != null) joinAddress(j);
         if (i.getBooleanExtra("huddle_host", false)) host();
         if (i.getBooleanExtra("huddle_leave", false)) leave();
+        if (i.hasExtra("huddle_ask_first")) setAskFirst(i.getBooleanExtra("huddle_ask_first", false));
+        if (i.getBooleanExtra("huddle_kick_all", false)) for (Person p : people()) if (!p.me) remove(p);
+        if (i.getBooleanExtra("huddle_deny_all", false)) for (HostCore.Member m : requests()) deny(m);
+        if (i.getBooleanExtra("huddle_allow_all", false)) for (HostCore.Member m : requests()) allow(m);
         if (i.hasExtra("huddle_only_bt")) onlyBluetooth = i.getBooleanExtra("huddle_only_bt", false);
         if (i.getBooleanExtra("huddle_join_any", false)) joinFirstFound(30);
         if (i.getBooleanExtra("huddle_save", false)) saveCurrent();
