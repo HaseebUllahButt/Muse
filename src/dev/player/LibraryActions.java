@@ -185,11 +185,11 @@ final class LibraryActions {
         }
         if (pendingCommit != null) { main.removeCallbacks(pendingCommit); pendingCommit.run(); }
 
-        File trashDir = trashDir();
         ArrayList<String[]> moved = new ArrayList<>(); // {id, original, trash or ""}
         HashSet<Long> ids = new HashSet<>();
         for (Song s : list) {
             File f = new File(s.path);
+            File trashDir = trashDirFor(s.path);
             File t = trashDir == null ? null : new File(trashDir, s.id + "_" + f.getName());
             boolean ok = t != null && f.renameTo(t);
             moved.add(new String[] {String.valueOf(s.id), s.path, ok ? t.getAbsolutePath() : ""});
@@ -253,11 +253,17 @@ final class LibraryActions {
         if (currentGone && p.getIndex() >= 0) p.removeQueueItem(p.getIndex());
     }
 
-    private File trashDir() {
-        File base = c.getExternalFilesDir(null);
-        if (base == null) return null;
-        File t = new File(base, ".trash");
-        return t.isDirectory() || t.mkdirs() ? t : null;
+    /** The app's trash folder on the same storage as the file (phone or SD card), so the move is a cheap rename. */
+    private File trashDirFor(String path) {
+        for (File base : c.getExternalFilesDirs(null)) {
+            if (base == null) continue;
+            String b = base.getAbsolutePath();
+            int cut = b.indexOf("/Android/data/");
+            if (cut <= 0 || !path.startsWith(b.substring(0, cut) + "/")) continue;
+            File t = new File(base, ".trash");
+            return t.isDirectory() || t.mkdirs() ? t : null;
+        }
+        return null;
     }
 
     /** Remembers files waiting in the trash, so a crash before the 4 s are up still finishes the delete. */
