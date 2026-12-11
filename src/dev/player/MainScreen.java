@@ -288,15 +288,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         return false;
     }
 
-    /** Debug only: A/B switches for timing tests (see Ui.debugFlags). */
-    public void applyDebugFlags(int f) {
-        setBackgroundColor((f & 2) != 0 ? 0 : 0xFF000000);
-        blur.setVisibility((f & 4) != 0 ? INVISIBLE : VISIBLE);
-        nav.setElevation((f & 8) != 0 ? 0 : Ui.dp(1.25f));
-        invalidate();
-        library.invalidate();
-    }
-
     /** Debug only: pretend the screen is shorter by px, to check small phones. */
     public void setDebugShrink(int px) {
         debugShrink = Math.max(0, px);
@@ -383,9 +374,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         v.setAlpha(0f);
         v.setTranslationY(Ui.dp(56));
         // The animator starts on the next frame and skips the time the first (layout) frame took, so the slide
-        // itself never jumps. The page draws through a hardware layer while it fades.
+        // itself never jumps. No hardware layer: pages like the EQ redraw while they open, and re-rendering a
+        // full-screen layer every frame measured 4-10x jankier than drawing the fade directly.
         v.animate().alpha(1f).translationY(0).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2)
-                .withLayer().withEndAction(() -> { updateWindowState(); invalidate(); }).start();
+                .withEndAction(() -> { updateWindowState(); invalidate(); }).start();
         if (panels.size() == 1) panelScrim.animate().alpha(1f).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2).start();
         invalidate();
         requestApplyInsets();
@@ -399,7 +391,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         viz.setCovered(!panels.isEmpty());
         v.animate().cancel();
         v.animate().alpha(0f).translationY(v.getTranslationY() + Ui.dp(32)).setDuration(PANEL_OUT_MS)
-                .setInterpolator(Ease.DECEL1).withLayer().withEndAction(() -> removePanelView(v)).start();
+                .setInterpolator(Ease.DECEL1).withEndAction(() -> removePanelView(v)).start();
         if (panels.isEmpty()) panelScrim.animate().alpha(0f).setDuration(PANEL_OUT_MS).start();
         invalidate();
         updateWindowState();
@@ -902,13 +894,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     @Override public void onTrackChanged(Song song, int direction) {
-        long t0 = android.os.SystemClock.uptimeMillis();
-        try { onTrackChanged0(song, direction); } finally {
-            android.util.Log.w("SmoothT", "MainScreen.onTrackChanged " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
-        }
-    }
-
-    private void onTrackChanged0(Song song, int direction) {
         nav.setMiniVisible(song == null ? 0f : scene);
         trackChangedAt = System.currentTimeMillis();
         if (swipeChange) cover.notifyChanged();
@@ -984,14 +969,14 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     }
 
     /**
-     * Once the current song is settled, get the songs either side ready: their background and mini art decoded,
-     * their blurred background built and their wave read, so a swipe to them only swaps in finished work.
+     * Once the current song is settled, get the songs either side ready: their background and mini art decoded
+     * and their blurred background built (and, later, the next song's wave), so a swipe only swaps in finished work.
      */
     private final Runnable preloadNeighbours = this::preloadNeighbours;
 
     private void preloadNeighbours() {
         Song cur = player.getCurrent();
-        if (cur == null || (Ui.debugFlags & 16) != 0) return;
+        if (cur == null) return;
         int i = player.getIndex();
         for (int d : new int[] {1, -1}) {
             Song s = at(i + d);
@@ -1012,7 +997,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void preloadNextWave() {
         Song s = at(player.getIndex() + 1);
-        if (s != null && !s.isExternal() && (Ui.debugFlags & 16) == 0) waves.request(s.uri(), 100, (src, h) -> { });
+        if (s != null && !s.isExternal()) waves.request(s.uri(), 100, (src, h) -> { });
     }
 
     @Override public void onPlayStateChanged(boolean playing) { setPlayState(playing, true); }
@@ -1217,9 +1202,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 if (b != null) blur.setArt(s.id, b, false);
             }
             swipeChange = true;
-            long t0 = android.os.SystemClock.uptimeMillis();
             player.playAt(index);
-            android.util.Log.w("SmoothT", "playAt total " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
         }
         @Override public void onCategory(int direction) {
             if (direction > 0) player.nextCategory(); else player.prevCategory();
