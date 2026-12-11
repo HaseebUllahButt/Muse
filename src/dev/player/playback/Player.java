@@ -9,6 +9,13 @@ import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.widget.Toast;
+
+import dev.player.Prefs;
+import dev.player.fx.AudioOutputs;
+import dev.player.fx.Eq;
+import dev.player.fx.SleepTimer;
+import dev.player.library.Stats;
 
 import dev.player.library.Album;
 import dev.player.library.Folder;
@@ -41,14 +48,17 @@ public final class Player implements Engine.Callback {
     }
 
     private static final String TAG = "Player";
-    private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 10000, SEEK_TICK_MS = 200;
+    private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 5000, SEEK_TICK_MS = 200, PROGRESS_MS = 1000;
+    /** A song counts as played after half its length or this long, whichever comes first. */
+    private static final int PLAYED_MS = 30000;
     private static Player instance;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final SharedPreferences prefs;
+    private final SharedPreferences prefs, settings;
     private final AudioManager audio;
     private final Engine engine;
+    private final int sessionId;
     private final Queue q = new Queue();
     private final ArrayList<Listener> listeners = new ArrayList<>();
 
@@ -60,13 +70,26 @@ public final class Player implements Engine.Callback {
     private AudioFocusRequest focus;
     PlaybackService service;          // set by the service while it runs
     private boolean serviceStarting;
+    private float speed = 1f;
+    private Song statsSong;           // the song whose play is being counted
+    private boolean statsDone;
+    private long statsPlayedMs, statsLastTick;
+    private Toast toast;
 
     private Player(Context c) {
         app = c.getApplicationContext();
         prefs = app.getSharedPreferences("player", Context.MODE_PRIVATE);
         audio = app.getSystemService(AudioManager.class);
-        engine = new Engine(app, this);
+        int sid = audio.generateAudioSessionId();
+        sessionId = sid > 0 ? sid : 0;
+        engine = new Engine(app, this, sessionId);
         debugMute = prefs.getBoolean("debug_mute", false);
+        settings = Prefs.get(app);
+        readSettings();
+        settings.registerOnSharedPreferenceChangeListener(settingsListener);
+        Eq.get(app).attach(sessionId);
+        SleepTimer.get(app).addListener(this::updateNext);
+        AudioOutputs.get(app).addListener(this::onOutputChanged);
         Library.get().addListener(this::restore);
         if (Library.hasPermission(app)) Library.get().load(app, null);
     }
@@ -113,7 +136,7 @@ public final class Player implements Engine.Callback {
         if (q.current() == null) return;
         if (!engine.hasSong()) { open(true, pendingSeek, 0); return; }
         if (!requestFocus()) return;
-        engine.start();
+        engine.start(fadeOnPause());
         setPlaying(true);
     }
 
@@ -124,10 +147,12 @@ public final class Player implements Engine.Callback {
     }
 
     private void pauseInternal() {
-        engine.pause();
+        engine.pause(fadeOnPause() && playing);
         setPlaying(false);
         savePosition();
     }
+
+    private boolean fadeOnPause() { return settings.getBoolean(Prefs.FADE_ON_PAUSE, true) && !debugMute; }
 
     /** Skips to the next song (wraps at the end). */
     public void next() {
@@ -140,6 +165,11 @@ public final class Player implements Engine.Callback {
     /** Restarts the song if past 3 s, otherwise goes to the previous song. */
     public void prev() {
         if (getPosition() > RESTART_MS) { seekTo(0); return; }
+        previousSong();
+    }
+
+    /** Goes to the previous song (wraps at the start), never just restarts. */
+    public void previousSong() {
         int i = q.prevIndex();
         if (i < 0) return;
         q.index = i;
@@ -307,6 +337,54 @@ public final class Player implements Engine.Callback {
         }
     };
 
+    // ---- Sound settings ----
+
+    /** Playback speed 0.5 - 2.0 (saved in Prefs.SPEED). */
+    public void setSpeed(float s) {
+        s = Math.max(0.5f, Math.min(2f, Math.round(s * 100f) / 100f));
+        settings.edit().putFloat(Prefs.SPEED, s).apply();   // the listener applies it
+    }
+
+    /** Current playback speed. */
+    public float getSpeed() { return speed; }
+
+    /** The audio session shared by both internal players (for effects and visualizers). */
+    public int getAudioSessionId() { return sessionId; }
+
+    /** Volume factor for the sleep timer fade, 0..1. */
+    public void setTimerVolume(float v) { engine.setMaster(v); }
+
+    /** Sleep timer ran out: stop now (no extra fade) and put the volume back. */
+    public void sleepNow() {
+        resumeOnFocus = false;
+        engine.pause(false);
+        setPlaying(false);
+        engine.setMaster(1f);
+        savePosition();
+    }
+
+    private void readSettings() {
+        speed = Math.max(0.5f, Math.min(2f, settings.getFloat(Prefs.SPEED, 1f)));
+        engine.setSpeed(speed);
+        engine.setCrossfade(Math.max(0, Math.min(12000, settings.getInt(Prefs.CROSSFADE_MS, 0))));
+        engine.setGapless(settings.getBoolean(Prefs.GAPLESS, true));
+    }
+
+    private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener = (sp, key) -> {
+        if (Prefs.SPEED.equals(key) || Prefs.CROSSFADE_MS.equals(key) || Prefs.GAPLESS.equals(key)) {
+            readSettings();
+            if (service != null) service.updateState();
+        }
+    };
+
+    private void onOutputChanged(String oldKey, String newKey) {
+        if (AudioOutputs.isHeadset(newKey) && !AudioOutputs.isHeadset(oldKey) && !playing
+                && q.current() != null && settings.getBoolean(Prefs.RESUME_ON_HEADSET, false)) {
+            Log.i(TAG, "headphones connected, resuming");
+            resume();
+        }
+    }
+
     // ---- Debug ----
 
     /** Debug only: plays silently and never takes audio focus. Saved across restarts. */
@@ -333,14 +411,14 @@ public final class Player implements Engine.Callback {
             save();
             return;
         }
-        if (!engine.load(s)) { skipBroken(play, direction); return; }
+        if (!engine.load(s)) { skipBroken(play, direction, s); return; }
         errorsInRow = 0;
         engine.setLooping(q.repeat == REPEAT_ONE);
         applyVolume();
         if (posMs > 0) engine.seekTo(posMs);
         fireTrack(s, direction);
         if (play && requestFocus()) {
-            engine.start();
+            engine.start(false);
             setPlaying(true);
         } else {
             setPlaying(false);
@@ -349,20 +427,23 @@ public final class Player implements Engine.Callback {
         save();
     }
 
-    private void skipBroken(boolean play, int direction) {
+    private void skipBroken(boolean play, int direction, Song bad) {
         if (++errorsInRow >= q.order.size()) {
             errorsInRow = 0;
             setPlaying(false);
             fireTrack(q.current(), direction);
+            message("Can't play any song in this list");
             return;
         }
+        if (bad != null) message("Can't play \u201c" + bad.title + "\u201d, skipped");
         q.index = direction < 0 ? q.prevIndex() : q.nextIndex(true);
         open(play, 0, direction);
     }
 
     private void updateNext() {
         if (!engine.hasSong()) return;
-        int n = q.repeat == REPEAT_ONE ? -1 : q.nextIndex(false);
+        boolean stopAfter = SleepTimer.get(app).isAfterSong();
+        int n = q.repeat == REPEAT_ONE || stopAfter ? -1 : q.nextIndex(false);
         engine.setNext(n >= 0 ? q.order.get(n) : null);
     }
 
@@ -373,6 +454,10 @@ public final class Player implements Engine.Callback {
             fireTrack(switchedTo, +1);
             updateNext();
             save();
+        } else if (SleepTimer.get(app).isAfterSong()) {   // sleep timer: stop, ready at the next song
+            if (n >= 0) { q.index = n; open(false, 0, +1); } else { engine.seekTo(0); setPlaying(false); }
+            savePosition();
+            SleepTimer.get(app).onSongEnded();
         } else if (n >= 0) {
             q.index = n;
             open(true, 0, +1);
@@ -385,13 +470,22 @@ public final class Player implements Engine.Callback {
 
     @Override public void onError() {
         boolean wasPlaying = playing;
-        skipBroken(wasPlaying, +1);
+        skipBroken(wasPlaying, +1, q.current());
+    }
+
+    private void message(String text) {
+        if (toast != null) toast.cancel();
+        toast = Toast.makeText(app, text, Toast.LENGTH_SHORT);
+        toast.show();
     }
 
     private void setPlaying(boolean on) {
         main.removeCallbacks(saveTick);
+        main.removeCallbacks(progressTick);
+        statsLastTick = 0;
         if (on) {
             main.postDelayed(saveTick, SAVE_EVERY_MS);
+            main.postDelayed(progressTick, PROGRESS_MS);
             ensureService();
         }
         if (on == playing) { if (service != null) service.updateState(); return; }
@@ -403,6 +497,28 @@ public final class Player implements Engine.Callback {
         @Override public void run() {
             savePosition();
             if (playing) main.postDelayed(this, SAVE_EVERY_MS);
+        }
+    };
+
+    /** Counts a play once per song, after half its length or 30 s of actual listening. */
+    private final Runnable progressTick = new Runnable() {
+        @Override public void run() {
+            if (!playing) return;
+            Song s = q.current();
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (s != statsSong) { statsSong = s; statsDone = false; statsPlayedMs = 0; statsLastTick = 0; }
+            if (s != null && !statsDone) {
+                if (statsLastTick > 0) statsPlayedMs += Math.min(2 * PROGRESS_MS, now - statsLastTick);
+                int dur = getDuration();
+                long need = dur > 0 ? Math.min(dur / 2, PLAYED_MS) : PLAYED_MS;
+                if (statsPlayedMs * speed >= need) {             // real listening time, not position
+                    statsDone = true;
+                    Stats.get(app).onPlayed(s.id);
+                    Log.i(TAG, "counted play of " + s.title);
+                }
+            }
+            statsLastTick = now;
+            main.postDelayed(this, PROGRESS_MS);
         }
     };
 
