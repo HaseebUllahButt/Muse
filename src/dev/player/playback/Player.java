@@ -476,6 +476,7 @@ public final class Player implements Engine.Callback {
         debugMute = on;
         prefs.edit().putBoolean("debug_mute", on).apply();
         applyVolume();
+        if (service != null) service.setSessionActive(!on);
         Log.i(TAG, "debug mute " + on);
     }
 

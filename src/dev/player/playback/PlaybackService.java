@@ -46,6 +46,9 @@ public class PlaybackService extends Service implements Player.Listener {
 
     private Player player;
     private MediaSession session;
+
+    /** Turns the media session on or off (off in silent test mode). */
+    void setSessionActive(boolean on) { if (session != null) session.setActive(on); }
     private NotificationManager nm;
     private Bitmap art;
     private Song artSong;
@@ -92,7 +95,8 @@ public class PlaybackService extends Service implements Player.Listener {
             }
         });
         session.setSessionActivity(openAppIntent());
-        session.setActive(true);
+        // Silent test copies must never take the lock screen or headset buttons from the owner's player.
+        session.setActive(!player.isDebugMute());
 
         registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
         player.addListener(this);
