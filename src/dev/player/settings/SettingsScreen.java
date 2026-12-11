@@ -69,6 +69,7 @@ public class SettingsScreen extends PanelFrame {
         switchRow(card, "Sleep timer fade", "Fade out over the last 30 seconds", Prefs.SLEEP_FADE, true);
         sep(card);
         switchRow(card, "Lyrics from the internet", "Look up missing lyrics online", Prefs.LYRICS_ONLINE, true);
+        switchRow(card, "Covers from the internet", "Find missing covers online", Prefs.ART_ONLINE, true);
         sep(card);
         switchRow(card, "Keep screen on", "While the player is open", Prefs.KEEP_SCREEN_ON, false);
 
