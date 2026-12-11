@@ -141,6 +141,7 @@ public final class SleepTimer {
                 return;
             }
             boolean inFade = fade && left <= FADE_MS && (!afterSong || p.isPlaying());
+            if (inFade && volume == 1f) Log.i(TAG, "fading out, " + left + " ms left");
             setVolume(inFade ? Math.max(0f, left / (float) FADE_MS) : 1f);
             long now = SystemClock.elapsedRealtime();
             if (now - lastFire >= 900) fire();

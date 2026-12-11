@@ -94,7 +94,8 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         deviceName.setSingleLine(true);
         deviceName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         deviceName.setPadding(Ui.dpi(6), 0, Ui.dpi(4), 0);
-        device.addView(deviceName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        deviceName.setMaxWidth(c.getResources().getDisplayMetrics().widthPixels - Ui.dpi(150));
+        device.addView(deviceName);
         TextView chevron = FxStyle.text(c, 11, Ui.TEXT_META, false);
         chevron.setText("▾");
         device.addView(chevron);

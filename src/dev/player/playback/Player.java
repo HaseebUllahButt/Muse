@@ -163,12 +163,13 @@ public final class Player implements Engine.Callback {
     }
 
     private boolean fadeOnPause() {
-        return settings.getBoolean(Prefs.FADE_ON_PAUSE, true) && !debugMute && !syncActive();
+        return settings.getBoolean(Prefs.FADE_ON_PAUSE, true) && !syncActive();   // silent mode: volume is 0 anyway
     }
 
     /** True while listening together. Crossfade, fades and the user speed are off then, so all phones
      *  hear the same thing. Never call this from the constructor (Huddle.get() calls Player.init()). */
     @Override public boolean syncActive() {
+        if (instance != this) return false;         // still being built: Huddle.get() would loop back here
         return dev.player.huddle.Huddle.get(app).role() != dev.player.huddle.Huddle.IDLE;
     }
 
@@ -190,6 +191,7 @@ public final class Player implements Engine.Callback {
 
     /** Goes to the previous song (wraps at the start), never just restarts. */
     public void previousSong() {
+        if (remote("prev", 0)) return;
         int i = q.prevIndex();
         if (i < 0) return;
         q.index = i;

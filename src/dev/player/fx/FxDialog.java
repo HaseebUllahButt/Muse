@@ -32,6 +32,9 @@ final class FxDialog {
         card.setBackground(FxStyle.round(0xFF1C1C1C, 28));
         card.setPadding(Ui.dpi(24), Ui.dpi(22), Ui.dpi(24), Ui.dpi(14));
         card.setElevation(Ui.dp(10));
+        card.setClipChildren(false);          // rows reach into the padding so their press shade lines up
+        card.setClipToPadding(false);
+        if (content instanceof ViewGroup) ((ViewGroup) content).setClipChildren(false);
         card.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         d.setContentView(card);

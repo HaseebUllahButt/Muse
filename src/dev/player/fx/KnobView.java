@@ -106,14 +106,17 @@ final class KnobView extends View {
         c.drawCircle(cx, cy, br, body);
         ring.setColor(active ? (acc & 0x00FFFFFF) | 0x90000000 : 0xFF3A3A3A);
         c.drawCircle(cx, cy, br, ring);
-        // pointer dot
+        // pointer: a short line at the rim of the knob
         double a = Math.toRadians(-90 + val / MAX * SWEEP);
-        float pr = br - Ui.dp(9);
+        float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
         dot.setColor(acc);
-        c.drawCircle(cx + (float) Math.cos(a) * pr, cy + (float) Math.sin(a) * pr, Ui.dp(3.5f), dot);
+        dot.setStrokeWidth(Ui.dp(3));
+        dot.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(cx + cos * (br - Ui.dp(9)), cy + sin * (br - Ui.dp(9)), cx + cos * (br - Ui.dp(3)),
+                cy + sin * (br - Ui.dp(3)), dot);
         // value and name
         text.setColor(val == 0 ? Ui.TEXT_SECONDARY : Ui.TEXT_PRIMARY);
-        text.setTextSize(Ui.dp(16));
+        text.setTextSize(Ui.dp(15));
         c.drawText(FxStyle.db(val), cx, cy + Ui.dp(4), text);
         text.setTextSize(Ui.dp(10));
         text.setColor(Ui.TEXT_META);

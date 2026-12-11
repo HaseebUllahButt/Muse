@@ -72,7 +72,7 @@ public final class SleepTimerDialog {
         box.addView(label, lp(20, 10));
         GridLayout grid = new GridLayout(c);
         grid.setColumnCount(4);
-        for (int m : MINUTES) grid.addView(choice(c, m < 60 ? m + " min" : (m == 60 ? "1 hour" : "1.5 hours"),
+        for (int m : MINUTES) grid.addView(choice(c, m < 60 ? m + " min" : (m == 60 ? "1 hour" : m + " min"),
                 v -> { timer.start(m * 60_000L); started(c, m); d[0].dismiss(); }), cell());
         TextView customBtn = choice(c, "Custom", null);
         grid.addView(customBtn, cell());
