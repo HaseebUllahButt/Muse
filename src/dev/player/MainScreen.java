@@ -94,6 +94,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private float scene;
     private ValueAnimator sceneAnim, playStateAnim;
     private boolean swipeChange; // the next onTrackChanged came from a swipe, the pager already moved
+    /**
+     * Track index the user swiped to, waiting for the cover to settle (-1 = none). Opening a song blocks the
+     * main thread for tens of ms, so it starts once the covers are still instead of stalling the settle.
+     */
+    private int pendingSwipe = -1;
     private long trackChangedAt;
     private int statusTop, navBottom, coverH, debugShrink;
     private boolean artTopLight, fileMissing, layersOn;
@@ -651,6 +656,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     @Override public void onTrackChanged(Song song, int direction) {
+        if (!swipeChange) pendingSwipe = -1; // a change from elsewhere wins over a swipe still settling
         nav.setMiniVisible(song == null ? 0f : scene);
         trackChangedAt = System.currentTimeMillis();
         if (swipeChange) cover.notifyChanged();
@@ -716,11 +722,22 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             else wave.setAccent(0);
         });
 
+        prefetchNeighbourBackgrounds();
+
         wave.setWave(null);
         if (!fileMissing) waves.request(song.uri(), 100, (src, h) -> {
             if (song == player.getCurrent()) wave.setWave(h);
         });
         wave.setPosition(player.getPosition(), player.getDuration(), player.isPlaying());
+    }
+
+    /** Loads and blurs the backgrounds of the songs either side, so a swipe can blend into them at once. */
+    private void prefetchNeighbourBackgrounds() {
+        int i = player.getIndex();
+        for (int d = -1; d <= 1; d += 2) {
+            Song s = at(i + d);
+            if (s != null) art.load(s, BG_ART_PX, b -> blur.prefetch(s.id, b));
+        }
     }
 
     @Override public void onPlayStateChanged(boolean playing) { setPlayState(playing, true); }
@@ -884,7 +901,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     /** Data for the cover pager and the mini player: the current queue. */
     private class CoverSource implements CoverPagerView.Source, NavCardView.Source {
         @Override public int count() { return player.getQueue().size(); }
-        @Override public int current() { return Math.max(0, player.getIndex()); }
+        @Override public int current() { return Math.max(0, shownIndex()); }
         @Override public String title(int i) { Song s = at(i); return s == null ? "" : s.title; }
         @Override public String subtitle(int i) { Song s = at(i); return s == null ? "" : s.artist; }
         @Override public void loadArt(int i, int sizePx, Consumer<Bitmap> cb) {
@@ -895,6 +912,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         @Override public String categoryName(int direction) { return MainScreen.this.categoryName(direction); }
         @Override public boolean hasLyrics() { return lyricsOk; } // swipe up opens lyrics when there are some
     }
+
+    /** The index the cover shows: the swiped-to song while it waits for the settle, else the player's. */
+    private int shownIndex() { return pendingSwipe >= 0 ? pendingSwipe : player.getIndex(); }
 
     private Song at(int i) {
         List<Song> q = player.getQueue();
@@ -924,8 +944,15 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 Bitmap b = art.getCached(s, BG_ART_PX);
                 if (b != null) blur.setArt(s.id, b, false);
             }
+            pendingSwipe = index; // played in onSettled
+        }
+        @Override public void onSettled() {
+            int i = pendingSwipe;
+            if (i < 0) return;
+            pendingSwipe = -1;
+            if (i == player.getIndex()) return; // swiped away and back
             swipeChange = true;
-            player.playAt(index);
+            player.playAt(i);
         }
         @Override public void onCategory(int direction) {
             if (direction > 0) player.nextCategory(); else player.prevCategory();
@@ -946,9 +973,16 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         @Override public void onPageOffset(float offset) {
             if (offset == 0) { blur.clearPeek(); return; }
             int dir = offset > 0 ? 1 : -1;
-            Song s = at(player.getIndex() + dir);
+            Song s = at(shownIndex() + dir);
             if (s == null) { blur.clearPeek(); return; }
-            blur.setPeek(s.id, art.getCached(s, BG_ART_PX), Math.min(1f, Math.abs(offset)));
+            Bitmap b = art.getCached(s, BG_ART_PX);
+            if (b == null && !art.knownMissing(s, BG_ART_PX)) {
+                // Not loaded yet: load it, and do not blend towards black meanwhile.
+                blur.clearPeek();
+                art.load(s, BG_ART_PX, a -> blur.prefetch(s.id, a));
+                return;
+            }
+            blur.setPeek(s.id, b, Math.min(1f, Math.abs(offset)));
         }
         @Override public void onVerticalProgress(float progress) {
             if (progress <= 0) {
