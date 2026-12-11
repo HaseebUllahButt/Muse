@@ -77,6 +77,7 @@ public final class Player implements Engine.Callback {
     private float speed = 1f;
     private int rgMode;               // ReplayGain: 0 off, 1 track, 2 album
     private float rgPreamp;           // dB for files without ReplayGain tags
+    private final java.util.HashSet<String> rgAsked = new java.util.HashSet<>();   // tag reads already started
     private Song statsSong;           // the song whose play is being counted
     private boolean statsDone;
     private long statsPlayedMs, statsLastTick;
@@ -178,16 +179,16 @@ public final class Player implements Engine.Callback {
     }
 
     /** ReplayGain volume factor for a song (see Engine.Callback). Logs what it chose. */
-    @Override public float songGain(Song s, boolean wait) {
+    @Override public float songGain(Song s) {
         if (rgMode == ReplayGain.OFF || s == null) return 1f;
         Tags t = null;
         if (s.path != null && !s.path.isEmpty()) {
             t = TagReader.cached(s.path);
-            if (t == null && !wait) {
+            if (t == null && rgAsked.add(s.path)) { // not read yet: untagged level for now, the real one in a moment
+                if (rgAsked.size() > 200) { rgAsked.clear(); rgAsked.add(s.path); }
                 TagReader.read(s, x -> engine.refreshGains());
-                return Float.NaN;
+                return ReplayGain.volume(ReplayGain.compute(null, rgMode, rgPreamp).db, Eq.get(app).headroom());
             }
-            if (t == null) t = TagReader.read(s.path);
         }
         ReplayGain.Result r = ReplayGain.compute(t, rgMode, rgPreamp);
         float head = Eq.get(app).headroom();

@@ -28,8 +28,9 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         void onError();
         /** True while listening together: no crossfade, no user speed (gapless stays). */
         boolean syncActive();
-        /** ReplayGain volume factor (0..1) for a song. wait = may read the file now; else NaN if not known yet. */
-        float songGain(Song s, boolean wait);
+        /** ReplayGain volume factor (0..1) for a song. Never blocks: if the tags are not read yet it
+         *  returns a safe guess, reads them in the background and calls refreshGains() after. */
+        float songGain(Song s);
     }
 
     private static final String TAG = "Engine";
@@ -42,7 +43,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         final MediaPlayer mp;
         Song song;
         float gain = 1f, from, to = 1f, speed = 1f;
-        float rg = 1f;        // ReplayGain factor of this song
+        float rg = 1f;        // ReplayGain factor of rgSong
+        Song rgSong;
         long t0;
         int dur;
         boolean equalPower;   // crossfade curve (sin/cos) instead of linear
@@ -102,7 +104,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         }
         cur = new Track(mp);
         cur.song = s;
-        cur.rg = gainOf(s, true);
         mp.setLooping(looping);
         applyVolume(cur);
         return true;
@@ -119,7 +120,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (s == null || looping) return;
         Track t = new Track(create());
         t.song = s;
-        t.rg = gainOf(s, false);
         next = t;
         applyVolume(t);                   // full volume for a gapless hand-over; crossfade resets it
         t.mp.setOnPreparedListener(p -> {
@@ -244,17 +244,15 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     /** Reads the ReplayGain factor of every open song again (after a setting change or a late tag read). */
     void refreshGains() {
-        for (Track t : new Track[] {cur, next, fading}) {
-            if (t == null || t.song == null) continue;
-            float g = cb.songGain(t.song, false);
-            if (!Float.isNaN(g)) t.rg = g;
-        }
+        for (Track t : new Track[] {cur, next, fading}) if (t != null) t.rgSong = null;
         applyAll();
     }
 
-    private float gainOf(Song s, boolean wait) {
-        float g = cb.songGain(s, wait);
-        return Float.isNaN(g) ? 1f : g;
+    /** The track's ReplayGain factor, asked once per song (and again after refreshGains). */
+    private float rg(Track t) {
+        if (t.song == null) return 1f;
+        if (t.rgSong != t.song) { t.rgSong = t.song; t.rg = cb.songGain(t.song); }
+        return t.rg;
     }
 
     /** Extra volume factor, used by the sleep timer fade. */
@@ -308,7 +306,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     }
 
     private void applyVolume(Track t) {
-        float v = base * master * t.gain * t.rg;
+        float v = base * master * t.gain * rg(t);
         try { t.mp.setVolume(v, v); } catch (IllegalStateException ignored) { }
     }
 
