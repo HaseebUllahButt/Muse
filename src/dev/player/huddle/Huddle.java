@@ -94,6 +94,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private boolean inSync;
     private long settleUntil, lastStatus;
     private float speed = 1f;
+    private Song lastFollowed;
     /** How far ahead to aim a jump, learned per phone: a jump takes time before sound comes out. */
     private int seekLeadMs;
     private boolean judgeJump;
@@ -795,6 +796,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             return;
         }
         attachNext(s);
+        if (s != lastFollowed) {            // a gapless change starts the new song at normal speed
+            lastFollowed = s;
+            speed = 1f;
+            player.syncSpeed(1f);
+        }
 
         if (!stPlay) {
             if (player.isPlaying()) player.syncPlay(false);
