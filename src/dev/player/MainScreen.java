@@ -76,6 +76,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final LinearLayout playerLayer;
     private final View coverSpace;
     private final CoverPagerView cover;
+    private final dev.player.viz.VisualizerView viz;
     private final EmptyState empty;
     private final LinearLayout buttons;
     private final SlotButton shuffleBtn, repeatBtn, likeBtn, sleepBtn;
@@ -201,6 +202,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         cover.setPivotY(0);
         cover.setTranslationZ(Ui.dp(2));
         addView(cover, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(360)));
+        viz = new dev.player.viz.VisualizerView(c);
+        viz.setTranslationZ(Ui.dp(3));
+        viz.attachTo(cover);
+        addView(viz, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         empty = new EmptyState(c);
         empty.setTranslationZ(Ui.dp(2));
@@ -347,6 +352,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void showPanel(View v) {
         if (menu != null) menu.dismiss();
         panels.add(v);
+        viz.setCovered(true);
         panelHost.setVisibility(VISIBLE);
         panelHost.addView(v, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         v.setAlpha(0f);
@@ -362,6 +368,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void closePanel() {
         if (panels.isEmpty()) return;
         View v = panels.remove(panels.size() - 1);
+        viz.setCovered(!panels.isEmpty());
         v.animate().cancel();
         v.animate().alpha(0f).translationY(Ui.dp(32)).setDuration(PANEL_OUT_MS).setInterpolator(Ease.DECEL1)
                 .withLayer().withEndAction(() -> {
@@ -960,6 +967,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         @Override public void onTap() {
             Song s = player.getCurrent();
             if (s == null) return;
+            if (viz.isOn()) { viz.nextStyle(); return; } // no double-tap: taps stay instant
             openLibrary(s.isExternal() ? library::showQueue : library::showSource);
         }
         @Override public void onLongPress() { showTrackMenu(true); }
@@ -1080,6 +1088,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             m.item(Icons.DELETE, "Delete", () -> deleteSong(s));
         }
         m.item(Icons.LYRICS, "Lyrics", this::openLyrics);
+        m.item(Icons.EQ, "Visualizer", viz.isOn() ? "On" : "Off", viz::toggle);
         if (dev.player.huddle.Huddle.get(c).role() == dev.player.huddle.Huddle.JOINED)
             m.item(Icons.PEOPLE, "Play for everyone", () -> dev.player.huddle.Huddle.get(c).shareCurrent());
         showMenu(m, a);

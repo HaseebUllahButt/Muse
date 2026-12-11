@@ -20,6 +20,8 @@ public final class Prefs {
     public static final String FADE_ON_PAUSE = "fade_on_pause";        // bool, true
     /** ReplayGain: 0 off, 1 track, 2 album. */
     public static final String REPLAY_GAIN = "replay_gain";            // int, 0
+    /** ReplayGain: gain in dB for files without ReplayGain tags (used while ReplayGain is on). */
+    public static final String REPLAY_GAIN_PREAMP = "replay_gain_preamp"; // float, 0
     /** Resume playback when headphones connect. */
     public static final String RESUME_ON_HEADSET = "resume_on_headset"; // bool, false
     /** Headset button: double press = next, triple press = previous. */
@@ -28,6 +30,8 @@ public final class Prefs {
     public static final String SLEEP_FADE = "sleep_fade";              // bool, true
     /** Fetch missing lyrics from the internet (LRCLIB). */
     public static final String LYRICS_ONLINE = "lyrics_online";        // bool, true
+    /** Download covers for songs that have none (iTunes, then Deezer). */
+    public static final String ART_ONLINE = "art_online";              // bool, true
     /** Show prev/next and rewind/fast-forward buttons around play (spec 1.4 "more buttons"). */
     public static final String EXTRA_BUTTONS = "extra_buttons";        // bool, false
     /** Keep the screen on while the player screen is open. */

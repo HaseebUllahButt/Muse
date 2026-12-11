@@ -52,9 +52,19 @@ public final class GuestCore implements Conn.Handler {
     public void connect(String name, String id, int filePort, int timeoutMs) throws IOException {
         Link l = (dialer != null ? dialer : Link.Tcp.to(host, port, timeoutMs)).dial();
         slow = l.slow();
-        conn = new Conn(l, false);
+        // A host that is frozen or gone can accept the link and then say nothing: give up after the time limit.
+        java.util.concurrent.atomic.AtomicBoolean locked = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread guard = new Thread(() -> {
+            try { Thread.sleep(timeoutMs); } catch (InterruptedException e) { return; }
+            if (!locked.get()) l.close();
+        }, "huddle-lock-guard");
+        guard.setDaemon(true);
+        guard.start();
+        try { conn = new Conn(l, false); }
+        finally { locked.set(true); guard.interrupt(); }
         conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
                 .put("slow", slow));
+        conn.setIdleLimit(10_000);                         // the host answers every ping
         conn.start(this);
         Thread t = new Thread(this::pingLoop, "huddle-ping");
         t.setDaemon(true);

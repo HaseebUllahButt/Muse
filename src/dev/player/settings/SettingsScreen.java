@@ -66,9 +66,13 @@ public class SettingsScreen extends PanelFrame {
                 Prefs.CROSSFADE_MS, 0, 24, 0, v -> v * 500, ms -> ms / 500,
                 v -> v == 0 ? "Off" : String.format(Locale.ROOT, "%.1f s", v / 2f));
         sep(card);
+        card.addView(dev.player.fx.ReplayGainSetting.row(c));
+        sep(card);
         switchRow(card, "Sleep timer fade", "Fade out over the last 30 seconds", Prefs.SLEEP_FADE, true);
         sep(card);
         switchRow(card, "Lyrics from the internet", "Look up missing lyrics online", Prefs.LYRICS_ONLINE, true);
+        sep(card);
+        switchRow(card, "Covers from the internet", "Find missing covers online", Prefs.ART_ONLINE, true);
         sep(card);
         switchRow(card, "Keep screen on", "While the player is open", Prefs.KEEP_SCREEN_ON, false);
 

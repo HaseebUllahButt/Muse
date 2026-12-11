@@ -16,6 +16,8 @@ import dev.player.fx.AudioOutputs;
 import dev.player.fx.Eq;
 import dev.player.fx.SleepTimer;
 import dev.player.library.Stats;
+import dev.player.tags.TagReader;
+import dev.player.tags.Tags;
 
 import dev.player.library.Album;
 import dev.player.library.Folder;
@@ -83,6 +85,9 @@ public final class Player implements Engine.Callback {
     PlaybackService service;          // set by the service while it runs
     private boolean serviceStarting;
     private float speed = 1f;
+    private int rgMode;               // ReplayGain: 0 off, 1 track, 2 album
+    private float rgPreamp;           // dB for files without ReplayGain tags
+    private final java.util.HashSet<String> rgAsked = new java.util.HashSet<>();   // tag reads already started
     private Song statsSong;           // the song whose play is being counted
     private boolean statsDone;
     private long statsPlayedMs, statsLastTick;
@@ -183,6 +188,28 @@ public final class Player implements Engine.Callback {
     @Override public boolean syncActive() {
         if (instance != this) return false;         // still being built: Huddle.get() would loop back here
         return dev.player.huddle.Huddle.get(app).role() != dev.player.huddle.Huddle.IDLE;
+    }
+
+    /** ReplayGain volume factor for a song (see Engine.Callback). Logs what it chose. */
+    @Override public float songGain(Song s) {
+        if (rgMode == ReplayGain.OFF || s == null) return 1f;
+        Tags t = null;
+        if (s.path != null && !s.path.isEmpty()) {
+            t = TagReader.cached(s.path);
+            if (t == null && rgAsked.add(s.path)) { // not read yet: untagged level for now, the real one in a moment
+                if (rgAsked.size() > 200) { rgAsked.clear(); rgAsked.add(s.path); }
+                TagReader.read(s, x -> engine.refreshGains());
+                return ReplayGain.volume(ReplayGain.compute(null, rgMode, rgPreamp).db, Eq.get(app).headroom());
+            }
+        }
+        ReplayGain.Result r = ReplayGain.compute(t, rgMode, rgPreamp);
+        float head = Eq.get(app).headroom();
+        float v = ReplayGain.volume(r.db, head);
+        Log.i(TAG, String.format(java.util.Locale.US,
+                "ReplayGain %s \"%s\": %s gain=%.2f peak=%.3f -> %.2f dB%s, headroom %.0f dB, volume x%.4f",
+                rgMode == ReplayGain.ALBUM ? "album" : "track", s.title, r.tagged ? "tagged" : "untagged (preamp)",
+                r.tagged ? r.tagDb : rgPreamp, r.peak, r.db, r.peakLimited ? " (peak limited)" : "", head, v));
+        return v;
     }
 
     /** Skips to the next song (wraps at the end). */
@@ -404,10 +431,15 @@ public final class Player implements Engine.Callback {
         engine.setUserSpeed(speed);
         engine.setCrossfade(Math.max(0, Math.min(12000, settings.getInt(Prefs.CROSSFADE_MS, 0))));
         engine.setGapless(settings.getBoolean(Prefs.GAPLESS, true));
+        rgMode = Math.max(0, Math.min(2, settings.getInt(Prefs.REPLAY_GAIN, 0)));
+        rgPreamp = Math.max(-15f, Math.min(12f, settings.getFloat(Prefs.REPLAY_GAIN_PREAMP, 0f)));
+        Eq.get(app).setHeadroom(rgMode == ReplayGain.OFF ? 0 : ReplayGain.HEADROOM_DB);
+        engine.refreshGains();
     }
 
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsListener = (sp, key) -> {
-        if (Prefs.SPEED.equals(key) || Prefs.CROSSFADE_MS.equals(key) || Prefs.GAPLESS.equals(key)) {
+        if (Prefs.SPEED.equals(key) || Prefs.CROSSFADE_MS.equals(key) || Prefs.GAPLESS.equals(key)
+                || Prefs.REPLAY_GAIN.equals(key) || Prefs.REPLAY_GAIN_PREAMP.equals(key)) {
             readSettings();
             if (service != null) service.updateState();
         }
