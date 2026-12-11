@@ -43,7 +43,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private Huddle huddle;
     private float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private LinearLayout body, delayBox;
+    private LinearLayout body, delayBox, footer;
     private TextView banner, delayTitle, delayValue;
     private SeekBar delayBar;
     private String shownSig = "";
@@ -81,6 +81,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         root.addView(body);
 
         root.addView(buildDelayBox());
+        footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(footer);
         setContentView(scroll);
 
         huddle.handleDebugIntent(getIntent());
@@ -130,6 +133,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         if (force || !sig.equals(shownSig)) {
             shownSig = sig;
             body.removeAllViews();
+            footer.removeAllViews();
             switch (huddle.role()) {
                 case Huddle.IDLE: buildIdle(); break;
                 case Huddle.JOINING: buildJoining(); break;
@@ -232,7 +236,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             c.addView(text("The host sees the same code.", 12, DIM, false));
         }
         body.addView(c, matchWrap(0, 0, 0, 16));
-        body.addView(button("Cancel", false, () -> huddle.leave()));
+        footer.addView(button("Cancel", false, () -> huddle.leave()));
     }
 
     private void buildHosting() {
@@ -294,7 +298,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         sw2.addView(s2);
         body.addView(sw2);
 
-        body.addView(button("End " + Huddle.NAME, true, () -> huddle.leave()), matchWrap(0, 18, 0, 0));
+        footer.addView(button("End " + Huddle.NAME, true, () -> huddle.leave()), matchWrap(0, 22, 0, 0));
     }
 
     private void buildJoined() {
@@ -329,7 +333,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView tip = text("Tip: any song you pick in your library now plays for everyone.", 13, DIM, false);
         tip.setPadding(px(2), px(10), px(2), 0);
         body.addView(tip);
-        body.addView(button("Leave", true, () -> huddle.leave()), matchWrap(0, 18, 0, 0));
+        footer.addView(button("Leave", true, () -> huddle.leave()), matchWrap(0, 22, 0, 0));
     }
 
     private void nowPlaying(LinearLayout c) {
@@ -338,8 +342,43 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         line.setBackgroundColor(LINE);
         c.addView(line, matchWrap(0, 16, 0, 12, 1));
         c.addView(text("NOW PLAYING", 11, DIM, true));
-        c.addView(text(s == null ? "Nothing yet" : s.title, 17, WHITE, true));
-        if (s != null) c.addView(text(s.artist, 14, GREY, false));
+        LinearLayout r = row();
+        r.setPadding(0, px(8), 0, 0);
+        android.widget.ImageView art = new android.widget.ImageView(this);
+        art.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        art.setBackground(round(CARD2, 10));
+        art.setClipToOutline(true);
+        art.setImageResource(dev.player.R.drawable.ic_note);
+        art.setPadding(px(14), px(14), px(14), px(14));
+        r.addView(art, new LinearLayout.LayoutParams(px(56), px(56)));
+        if (s != null) {
+            dev.player.library.ArtLoader.get(this).load(s, 168, bmp -> {
+                if (bmp == null) return;
+                art.setPadding(0, 0, 0, 0);
+                art.setImageBitmap(bmp);
+            });
+        }
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(px(14), 0, 0, 0);
+        TextView t = text(s == null ? "Nothing yet" : s.title, 17, WHITE, true);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(t);
+        if (s != null) {
+            TextView a = text(s.artist, 14, GREY, false);
+            a.setSingleLine(true);
+            a.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            words.addView(a);
+        }
+        r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(r);
+    }
+
+    /** A soft colour from a name, so each person keeps the same colour. */
+    private static int avatarColor(String name) {
+        int[] colors = { 0xFFF9A8D4, 0xFF93C5FD, 0xFF86EFAC, 0xFFFCD34D, 0xFFC4B5FD, 0xFFFDBA74, 0xFF67E8F9 };
+        return colors[(name.hashCode() & 0x7fffffff) % colors.length];
     }
 
     private void personRow(Huddle.Person p) {
@@ -348,7 +387,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         r.setBackground(round(CARD, 14));
         TextView avatar = text(p.name.isEmpty() ? "?" : p.name.substring(0, 1).toUpperCase(), 16, 0xFF000000, true);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(round(p.me ? WHITE : 0xFFBBBBBB, 18));
+        avatar.setBackground(round(p.me ? WHITE : avatarColor(p.name), 18));
         r.addView(avatar, new LinearLayout.LayoutParams(px(36), px(36)));
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
