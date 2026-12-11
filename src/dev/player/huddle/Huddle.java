@@ -989,6 +989,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (i.getBooleanExtra("huddle_pause", false)) player.pause();
         if (i.getBooleanExtra("huddle_resume", false)) player.resume();
         if (i.getBooleanExtra("huddle_next", false)) player.next();
+        String paths = i.getStringExtra("huddle_play_paths");      // test: play these files in this order
+        if (paths != null) {
+            ArrayList<Song> list = new ArrayList<>();
+            for (String p : paths.split(","))
+                for (Song s : Library.get().songs()) if (s.path.endsWith(p.trim())) { list.add(s); break; }
+            if (!list.isEmpty()) player.play(list, 0);
+        }
         String opus = i.getStringExtra("huddle_opus");
         if (opus != null) work.execute(() -> dev.player.huddle.opus.Transcode.toOpus(new File(opus),
                 new File(app.getExternalCacheDir(), "test.opus")));
