@@ -983,7 +983,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void preloadNeighbours() {
         Song cur = player.getCurrent();
-        if (cur == null) return;
+        if (cur == null || (Ui.debugFlags & 16) != 0) return;
         int i = player.getIndex();
         for (int d : new int[] {1, -1}) {
             Song s = at(i + d);
@@ -1255,7 +1255,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             player.toggle();
         }
         @Override public void onStop() { player.pause(); player.seekTo(0); hint("Stopped", Icons.PAUSE); }
-        @Override public void onRestart() { player.seekTo(0); }
         @Override public void onSeek(long ms) { player.seekTo((int) ms); }
         @Override public void onSeekingChanged(boolean seeking) {
             float ps = 0.95f + 0.05f * playFrac;
