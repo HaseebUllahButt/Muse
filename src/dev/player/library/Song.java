@@ -71,7 +71,8 @@ public final class Song {
 
     /** A song from a plain file outside the library. id must be negative and unique. */
     public static Song external(long id, java.io.File f, String title, String artist, String album, int durationMs) {
-        Song s = new Song(id, title, artist, album, null, null, durationMs, 0, 0, 0, f.getAbsolutePath(), 0, 0);
+        Song s = new Song(id, title, artist, album, null, null, durationMs, 0, 0, 0, f.getAbsolutePath(), 0, 0,
+                f.length(), 0, "");
         s.fileUri = Uri.fromFile(f);
         return s;
     }
