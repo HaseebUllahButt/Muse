@@ -550,6 +550,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             dragging = false;
             if (commit && panels.contains(v)) {
                 panels.remove(v);
+                viz.setCovered(!panels.isEmpty());
                 if (m == DOWN) v.animate().translationY(h).setDuration(250).setInterpolator(Ease.DECEL1);
                 else v.animate().translationX(w).setDuration(250).setInterpolator(Ease.DECEL1);
                 v.animate().withEndAction(() -> removePanelView(v)).start();
