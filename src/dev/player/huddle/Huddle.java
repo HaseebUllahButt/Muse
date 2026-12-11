@@ -790,6 +790,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (n != null && n != s) list.add(n);
             speed = 1f;
             player.syncOpen(list, 0, Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)), stPlay);
+            // Opening jumps only to a rough point in the file; jump to the exact spot at once.
+            player.syncSeek(Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)));
             settleUntil = now + 700_000_000L;
             judgeJump = stPlay;
             inSync = false;
@@ -830,7 +832,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 prefs.edit().putInt("seek_lead", seekLeadMs).apply();
             }
         }
-        if (a > 80) {
+        if (a > 60) {
             player.syncSpeed(1f);
             speed = 1f;
             player.syncSeek(Math.max(0, targetMs + seekLeadMs));

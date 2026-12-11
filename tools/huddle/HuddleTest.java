@@ -80,9 +80,10 @@ public class HuddleTest {
         while ((now() - start) / 1e9 < secs) {
             if (!fetched && cur[0] != null && g[0].clock.samples() > 5) {
                 fetched = true;
-                File out = new File("/tmp/huddle-got." + cur[0].ext);
+                boolean small = System.getenv("SMALL") != null;      // ask for the small Opus copy (slow links)
+                File out = new File("/tmp/huddle-got." + (small ? "opus" : cur[0].ext));
                 long t0 = now();
-                boolean ok = g[0].fetch(cur[0].key, "file", out, null);
+                boolean ok = g[0].fetch(cur[0].key, small ? "small" : "file", out, null);
                 System.out.printf("download %s: %s, %.1f MB in %.2f s%n", cur[0].title, ok, out.length() / 1e6, (now() - t0) / 1e9);
                 g[0].sendStatus("sync", -1, 0);
             }
