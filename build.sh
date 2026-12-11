@@ -24,5 +24,6 @@ echo "built build/player.apk"
 if [ "${1:-}" = install ]; then
   PKG=${APP_ID:-dev.player}; ADB=(adb); [ -n "${ADB_SERIAL:-}" ] && ADB=(adb -s "$ADB_SERIAL")
   timeout 90 "${ADB[@]}" install -r build/player.apk
+  timeout 120 "${ADB[@]}" shell cmd package compile -m speed -f "$PKG" >/dev/null  # no first-run hitches
   timeout 15 "${ADB[@]}" shell am start -n "$PKG/dev.player.MainActivity" --ez debug_mute true
 fi
