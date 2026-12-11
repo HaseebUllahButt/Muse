@@ -12,7 +12,7 @@ import dev.player.library.Library;
 import dev.player.playback.Player;
 
 public class MainActivity extends Activity {
-    private static final int REQ_PERMS = 1;
+    private static final int REQ_PERMS = 1, REQ_FOLDER = 2;
     private Player player;
     private MainScreen screen;
     private boolean asked;
@@ -51,8 +51,60 @@ public class MainActivity extends Activity {
 
     /** First launch: a friendly screen explains why we need the music, then asks (with Huddle's extras). */
     private void requestPermissionsIfNeeded() {
-        if (Library.hasPermission(this)) { Library.get().load(this, null); return; }
+        if (Library.hasPermission(this)) { Library.get().load(this, null); folderStepIfNeeded(); return; }
         screen.showPermissionScreen(false, this::askPermissions);
+    }
+
+    /** First launch, step 2: choose the music folder (skipped once one is chosen). */
+    private void folderStepIfNeeded() {
+        if (!Prefs.get(this).getStringSet(Prefs.MUSIC_FOLDERS, java.util.Collections.emptySet()).isEmpty()) {
+            screen.hidePermissionScreen();
+            return;
+        }
+        if (Prefs.bool(this, "folder_step_skipped", false)) { screen.hidePermissionScreen(); return; }
+        screen.showFolderStep(this::pickMusicFolder, () -> {
+            Prefs.get(this).edit().putBoolean("folder_step_skipped", true).apply();
+            screen.hidePermissionScreen();
+        });
+    }
+
+    /**
+     * Hook: lets the user pick a music folder with the system picker. The result arrives in
+     * onActivityResult (REQ_FOLDER).
+     */
+    public void pickMusicFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_FOLDER);
+        } catch (android.content.ActivityNotFoundException e) {
+            android.widget.Toast.makeText(this, "No folder picker on this phone", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != REQ_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
+        // LEAD: MusicFolders.handleResult(this, data)
+        addFolderPlaceholder(data.getData());
+        screen.hidePermissionScreen();
+        Library.get().reload(this, null);
+    }
+
+    /** Placeholder until MusicFolders lands: maps "primary:Music" to /storage/emulated/0/Music and saves it. */
+    private void addFolderPlaceholder(Uri tree) {
+        try {
+            getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) { }
+        String id = android.provider.DocumentsContract.getTreeDocumentId(tree);
+        int colon = id.indexOf(':');
+        String vol = colon < 0 ? id : id.substring(0, colon), rel = colon < 0 ? "" : id.substring(colon + 1);
+        String root = "primary".equalsIgnoreCase(vol) ? "/storage/emulated/0" : "/storage/" + vol;
+        String path = rel.isEmpty() ? root : root + "/" + rel;
+        java.util.Set<String> set = new java.util.HashSet<>(
+                Prefs.get(this).getStringSet(Prefs.MUSIC_FOLDERS, java.util.Collections.emptySet()));
+        set.add(path);
+        Prefs.get(this).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
     }
 
     private void askPermissions() {
@@ -69,8 +121,8 @@ public class MainActivity extends Activity {
         if (code != REQ_PERMS) return;
         dev.player.huddle.Huddle.afterPermissions(this);
         if (Library.hasPermission(this)) {
-            screen.hidePermissionScreen();
             Library.get().load(this, null);
+            folderStepIfNeeded();
         } else {
             screen.showPermissionScreen(!shouldShowRequestPermissionRationale(Library.permission()), this::askPermissions);
         }
@@ -79,9 +131,9 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         // Back from the app's settings page with access granted.
-        if (screen.hasPermissionScreen() && Library.hasPermission(this)) {
-            screen.hidePermissionScreen();
+        if (screen.hasPermissionScreen() && Library.hasPermission(this) && !screen.isFolderStep()) {
             Library.get().load(this, null);
+            folderStepIfNeeded();
         }
     }
 

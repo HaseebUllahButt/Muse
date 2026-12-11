@@ -55,7 +55,8 @@ import dev.player.ui.WaveBlockView;
  *
  * Hook methods for features built on other branches (the lead swaps in the real calls at merge):
  * {@link #openEq()}, {@link #openSleepTimer()}, {@link #sleepTimerRemainingMs()}, {@link #openLyrics()},
- * {@link #hasLyrics(Song)}, {@link #openSearch()}, {@link #metaLineFor(Song)}.
+ * {@link #hasLyrics(Song, Consumer)}, {@link #isLiked(Song)}, {@link #toggleLike(Song)}, {@link #openSearch()},
+ * {@link #metaLineFor(Song, Consumer)}, and MainActivity.pickMusicFolder().
  */
 public class MainScreen extends FrameLayout implements Player.Listener {
     private static final int BG_ART_PX = 256, MINI_ART_PX = 144;
@@ -90,6 +91,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final ArrayList<View> panels = new ArrayList<>();
     private DarkMenu menu;
     private View permissionView;
+    private boolean folderStep;
 
     private float scene;
     private ValueAnimator sceneAnim, playStateAnim;
@@ -277,16 +279,15 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         return -1;
     }
 
-    /** Opens the lyrics for the current song. Merge: showPanel(new dev.player.lyrics.LyricsScreen(getContext(), this::closePanel)). */
+    /** Opens the lyrics for the current song (lyrics branch, already merged). */
     public void openLyrics() {
         if (player.getCurrent() == null) return;
-        showPanel(Panels.comingSoon(getContext(), "Lyrics", Icons.LYRICS,
-                "Lyrics arrive with the next update.", this::closePanel));
+        showPanel(new dev.player.lyrics.LyricsScreen(getContext(), this::closePanel));
     }
 
-    /** True if the song has lyrics (shows a dot on the lyrics button). Merge: dev.player.lyrics.Lyrics.has(s). */
-    public boolean hasLyrics(Song s) {
-        return false;
+    /** Answers (main thread) whether the song has lyrics; drives the dot on the lyrics button. */
+    public void hasLyrics(Song s, Consumer<Boolean> cb) {
+        dev.player.lyrics.Lyrics.has(getContext(), s, cb);
     }
 
     /** True if the user liked this song. Merge: Stats.get(getContext()).isLiked(s.id). */
@@ -306,8 +307,13 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         hint("Search arrives with the next update", Icons.SEARCH);
     }
 
-    /** The small line under the wave, e.g. "FLAC 44.1 kHz 24 bit". Merge: dev.player.lyrics.TagReader.formatLine(s). */
-    public String metaLineFor(Song s) {
+    /** The small line under the wave, e.g. "FLAC 44.1 kHz 24 bit" (from the tag reader), on the main thread. */
+    public void metaLineFor(Song s, Consumer<String> cb) {
+        String quick = basicMetaLine(s);
+        dev.player.tags.TagReader.formatLine(s, line -> cb.accept(line == null || line.isEmpty() ? quick : line));
+    }
+
+    private static String basicMetaLine(Song s) {
         int dot = s.path.lastIndexOf('.');
         String ext = dot >= 0 && dot < s.path.length() - 1 ? s.path.substring(dot + 1).toUpperCase(Locale.ROOT) : "";
         StringBuilder b = new StringBuilder(ext);
@@ -352,6 +358,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     /** True while any panel is open. */
     public boolean hasPanel() { return !panels.isEmpty(); }
 
+    /** Opens the system folder picker (hook lives in MainActivity). */
+    public void pickMusicFolder() {
+        if (getContext() instanceof MainActivity) ((MainActivity) getContext()).pickMusicFolder();
+    }
+
     /** Opens the settings page. */
     public void openSettings() { showPanel(new SettingsScreen(getContext(), this::closePanel)); }
 
@@ -361,7 +372,24 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     /** Shows the friendly "allow music" screen; the button runs onAllow. blocked = the system will not ask again. */
     public void showPermissionScreen(boolean blocked, Runnable onAllow) {
-        if (permissionView != null) removeView(permissionView);
+        folderStep = false;
+        showWelcome(Icons.SONG, "Welcome to Player", blocked
+                ? "Player needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
+                : "To play your songs, Player needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
+                blocked ? "Open app settings" : "Allow access to music", onAllow, null, null);
+    }
+
+    /** First-launch step 2: pick the folder that holds the music. onLater may be null. */
+    public void showFolderStep(Runnable onPick, Runnable onLater) {
+        folderStep = true;
+        showWelcome(Icons.FOLDER, "Choose your music folder",
+                "Pick the folder where your songs live. Player will only show music from there. You can add more folders later in Settings.",
+                "Choose folder", onPick, "Not now", onLater);
+    }
+
+    private void showWelcome(int iconType, String title, String text, String button, Runnable action,
+                             String later, Runnable onLater) {
+        View old = permissionView;
         Context c = getContext();
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -370,47 +398,73 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         col.setClickable(true);
         col.setPadding(Ui.dpi(32), statusTop, Ui.dpi(32), navBottom);
         ImageView icon = new ImageView(c);
-        icon.setImageResource(c.getApplicationInfo().icon);
+        if (iconType == Icons.SONG) icon.setImageResource(c.getApplicationInfo().icon);
+        else {
+            icon.setImageDrawable(Icons.make(c, iconType, Ui.TEXT_PRIMARY, 44));
+            icon.setScaleType(ImageView.ScaleType.CENTER);
+            icon.setBackground(Ui.rounded(Ui.SURFACE, 56));
+        }
         col.addView(icon, new LinearLayout.LayoutParams(Ui.dpi(112), Ui.dpi(112)));
-        TextView t = label(c, "Welcome to Player", 26, Ui.TEXT_PRIMARY, true);
+        TextView t = label(c, title, 26, Ui.TEXT_PRIMARY, true);
         t.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tl = wrapLp();
         tl.topMargin = Ui.dpi(28);
         col.addView(t, tl);
-        TextView body = label(c, blocked
-                ? "Player needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
-                : "To play your songs, Player needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
-                16, Ui.TEXT_SECONDARY, false);
+        TextView body = label(c, text, 16, Ui.TEXT_SECONDARY, false);
         body.setGravity(Gravity.CENTER);
         body.setLineSpacing(Ui.dp(3), 1f);
         LinearLayout.LayoutParams bl = wrapLp();
         bl.topMargin = Ui.dpi(12);
         col.addView(body, bl);
-        TextView allow = label(c, blocked ? "Open app settings" : "Allow access to music", 16, 0xFF000000, true);
-        allow.setGravity(Gravity.CENTER);
-        allow.setBackground(Ui.ripple(0xFFFFFFFF, Ui.R_PILL));
-        allow.setPadding(Ui.dpi(28), 0, Ui.dpi(28), 0);
-        Ui.pressScale(allow, 0.96f);
-        allow.setOnClickListener(v -> onAllow.run());
+        TextView go = label(c, button, 16, 0xFF000000, true);
+        go.setGravity(Gravity.CENTER);
+        go.setBackground(Ui.ripple(0xFFFFFFFF, Ui.R_PILL));
+        go.setPadding(Ui.dpi(28), 0, Ui.dpi(28), 0);
+        Ui.pressScale(go, 0.96f);
+        go.setOnClickListener(v -> action.run());
         LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(52));
         al.topMargin = Ui.dpi(36);
-        col.addView(allow, al);
+        al.gravity = Gravity.CENTER_HORIZONTAL;
+        col.addView(go, al);
+        if (later != null) {
+            TextView l = label(c, later, 15, Ui.TEXT_SECONDARY, true);
+            l.setGravity(Gravity.CENTER);
+            l.setBackground(Ui.ripple(0, Ui.R_PILL));
+            l.setPadding(Ui.dpi(24), 0, Ui.dpi(24), 0);
+            l.setOnClickListener(v -> { if (onLater != null) onLater.run(); });
+            LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(48));
+            ll.topMargin = Ui.dpi(8);
+            ll.gravity = Gravity.CENTER_HORIZONTAL;
+            col.addView(l, ll);
+        }
         col.setTranslationZ(Ui.dp(30));
         permissionView = col;
         addView(col, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        col.setAlpha(0f);
-        col.animate().alpha(1f).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2).start();
+        if (old != null) {
+            // Step to step: the new page slides in over the old one.
+            col.setAlpha(0f);
+            col.setTranslationX(Ui.dp(48));
+            col.animate().alpha(1f).translationX(0).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2)
+                    .withEndAction(() -> removeView(old)).start();
+        } else {
+            col.setAlpha(0f);
+            col.animate().alpha(1f).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2).start();
+        }
         updateWindowState();
     }
+
+    /** True while the first-launch folder step shows. */
+    public boolean isFolderStep() { return permissionView != null && folderStep; }
 
     /** True while the permission screen shows. */
     public boolean hasPermissionScreen() { return permissionView != null; }
 
-    /** Removes the permission screen (after the user allowed access). */
+    /** Removes the first-launch screen (permission or folder step). */
     public void hidePermissionScreen() {
         View v = permissionView;
         if (v == null) return;
         permissionView = null;
+        folderStep = false;
         v.animate().alpha(0f).setDuration(PANEL_OUT_MS).withEndAction(() -> removeView(v)).start();
         updateEmptyState();
         updateWindowState();
@@ -464,6 +518,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private void onPrefChanged(SharedPreferences p, String key) {
         if (Prefs.EXTRA_BUTTONS.equals(key)) {
             wave.getControlsView().setExtraButtons(p.getBoolean(key, false), isShown());
+        } else if (Prefs.MUSIC_FOLDERS.equals(key)) {
+            updateEmptyState();
         } else if (Prefs.KEEP_SCREEN_ON.equals(key)) {
             updateWindowState();
         }
@@ -614,9 +670,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             if (direction != 0 || isShown()) hint("This song's file is missing", Icons.WARNING);
         } else {
             meta.setCompoundDrawablesRelative(null, null, null, null);
-            setPill(meta, metaLineFor(song));
+            setPill(meta, basicMetaLine(song));
+            metaLineFor(song, line -> { if (song == player.getCurrent() && !fileMissing) setPill(meta, line); });
         }
-        cover.setLyricsAvailable(hasLyrics(song));
+        cover.setLyricsAvailable(false);
+        hasLyrics(song, yes -> { if (song == player.getCurrent()) cover.setLyricsAvailable(yes); });
         updateLike(song);
         applyPlayFraction(playFrac);
 
@@ -737,6 +795,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         Library lib = Library.get();
         if (!none) empty.hide();
         else if (!Library.hasPermission(getContext())) empty.show(Icons.SONG, "Music access needed", "Allow access to see your songs.", null, null, null, null);
+        else if (prefs.getStringSet(Prefs.MUSIC_FOLDERS, java.util.Collections.emptySet()).isEmpty())
+            empty.show(Icons.FOLDER, "No music folder yet", null, "Choose music folder", this::pickMusicFolder, null, null);
         else if (!lib.isLoaded()) empty.show(Icons.REFRESH, "Looking for music…", null, null, null, null, null);
         else if (lib.songs().isEmpty()) empty.show(Icons.SONG, "No music found",
                 "Copy songs into the Music or Download folder, then rescan.",
@@ -814,7 +874,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             art.load(s, sizePx, cb::accept);
         }
         @Override public String categoryName(int direction) { return MainScreen.this.categoryName(direction); }
-        @Override public boolean hasLyrics() { return false; }
+        @Override public boolean hasLyrics() { return player.getCurrent() != null; } // swipe up opens lyrics
     }
 
     private Song at(int i) {

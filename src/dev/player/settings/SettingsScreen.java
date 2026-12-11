@@ -45,6 +45,10 @@ public class SettingsScreen extends PanelFrame {
     private final SharedPreferences prefs;
     private final HintToast hint;
     private boolean libraryDirty;
+    private LinearLayout foldersBlock;
+    private final SharedPreferences.OnSharedPreferenceChangeListener folderListener = (p, k) -> {
+        if (Prefs.MUSIC_FOLDERS.equals(k) && foldersBlock != null) fillMusicFolders();
+    };
 
     public SettingsScreen(Context c, Runnable onClose) {
         super(c, "Settings", onClose);
@@ -66,6 +70,11 @@ public class SettingsScreen extends PanelFrame {
 
         section(b, "Library");
         card = card(b);
+        foldersBlock = new LinearLayout(c);
+        foldersBlock.setOrientation(LinearLayout.VERTICAL);
+        card.addView(foldersBlock);
+        fillMusicFolders();
+        sep(card);
         sliderRow(card, "Skip short files", "Hides voice notes and ringtones",
                 Prefs.MIN_SONG_MS, 30000, 24, 0, v -> v * 5000, ms -> ms / 5000,
                 v -> v == 0 ? "Off" : (v * 5) + " s");
@@ -116,8 +125,15 @@ public class SettingsScreen extends PanelFrame {
         addView(hint, hl);
     }
 
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        prefs.registerOnSharedPreferenceChangeListener(folderListener);
+        fillMusicFolders();
+    }
+
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        prefs.unregisterOnSharedPreferenceChangeListener(folderListener);
         if (libraryDirty && Library.hasPermission(getContext())) {
             libraryDirty = false;
             Library.get().reload(getContext().getApplicationContext(), null);
@@ -407,6 +423,67 @@ public class SettingsScreen extends PanelFrame {
         r.setOnClickListener(v -> action.run());
         card.addView(r);
         return r;
+    }
+
+    /** "Music folders": the chosen folders, each with a remove button, then "Add folder". */
+    private void fillMusicFolders() {
+        LinearLayout box = foldersBlock;
+        box.removeAllViews();
+        LinearLayout head = row();
+        head.setMinimumHeight(Ui.dpi(56));
+        head.setPadding(Ui.dpi(20), Ui.dpi(14), Ui.dpi(16), Ui.dpi(4));
+        head.addView(textBlock("Music folders", "Only songs in these folders show up"),
+                new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(head);
+        TreeSet<String> set = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        set.addAll(prefs.getStringSet(Prefs.MUSIC_FOLDERS, new HashSet<>()));
+        for (String path : set) {
+            LinearLayout r = row();
+            r.setMinimumHeight(Ui.dpi(52));
+            r.setPadding(Ui.dpi(20), Ui.dpi(6), Ui.dpi(8), Ui.dpi(6));
+            ImageView iv = new ImageView(getContext());
+            iv.setImageDrawable(Icons.make(getContext(), Icons.FOLDER, Ui.TEXT_SECONDARY, 20));
+            LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(Ui.dpi(20), Ui.dpi(20));
+            il.rightMargin = Ui.dpi(14);
+            r.addView(iv, il);
+            TextView t = new TextView(getContext());
+            t.setText(path.replaceFirst("^/storage/emulated/0", "Phone"));
+            t.setTextColor(Ui.TEXT_PRIMARY);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            t.setSingleLine(true);
+            t.setEllipsize(TextUtils.TruncateAt.START);
+            r.addView(t, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+            ImageView x = new ImageView(getContext());
+            x.setImageDrawable(Icons.make(getContext(), Icons.CLOSE, Ui.TEXT_SECONDARY, 18));
+            x.setScaleType(ImageView.ScaleType.CENTER);
+            x.setBackground(Ui.ripple(0, 20));
+            x.setContentDescription("Remove " + path);
+            x.setOnClickListener(v -> {
+                Set<String> now = new HashSet<>(prefs.getStringSet(Prefs.MUSIC_FOLDERS, new HashSet<>()));
+                now.remove(path);
+                prefs.edit().putStringSet(Prefs.MUSIC_FOLDERS, now).apply();
+                libraryDirty = true;
+                hint.show("Folder removed", Icons.FOLDER);
+            });
+            r.addView(x, new LinearLayout.LayoutParams(Ui.dpi(40), Ui.dpi(40)));
+            box.addView(r);
+        }
+        LinearLayout add = row();
+        add.setMinimumHeight(Ui.dpi(52));
+        add.setPadding(Ui.dpi(20), Ui.dpi(6), Ui.dpi(16), Ui.dpi(10));
+        add.setBackground(Ui.ripple(0, 0));
+        TextView at = new TextView(getContext());
+        at.setText(set.isEmpty() ? "Choose music folder" : "Add folder");
+        at.setTextColor(Ui.TEXT_PRIMARY);
+        at.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        at.setTypeface(Typeface.DEFAULT_BOLD);
+        at.setCompoundDrawablesRelative(Icons.make(getContext(), Icons.FOLDER, Ui.TEXT_PRIMARY, 20), null, null, null);
+        at.setCompoundDrawablePadding(Ui.dpi(14));
+        add.addView(at);
+        add.setOnClickListener(v -> {
+            if (getContext() instanceof dev.player.MainActivity) ((dev.player.MainActivity) getContext()).pickMusicFolder();
+        });
+        box.addView(add);
     }
 
     /** A row with a chevron that unfolds the given view. */
