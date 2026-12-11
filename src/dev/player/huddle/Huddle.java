@@ -73,6 +73,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // host
     private HostCore host;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> served = new java.util.concurrent.ConcurrentHashMap<>();     // key -> song we can send
+    /** key -> the exact file announced for it (the original, or a small Opus copy). */
+    private final java.util.concurrent.ConcurrentHashMap<String, File> sendFile = new java.util.concurrent.ConcurrentHashMap<>();
+    private final HashSet<String> converting = new HashSet<>();
     private String hostKey, hostNextKey;
 
     // guest
@@ -309,6 +312,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             host = null;
             discovery.stopAdvertise();
             served.clear();
+            sendFile.clear();
         } else {
             GuestCore g = guest;
             guest = null;
@@ -494,9 +498,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private void announceTrack() {
         if (host == null) return;
         Song cur = player.getCurrent();
-        TrackInfo t = info(cur);
+        TrackInfo t = toSend(cur);
         hostKey = t == null ? null : t.key;
-        if (t != null) served.put(t.key, cur);
         host.setTrack(t);
         announceNext();
         sendHostState();
@@ -510,8 +513,42 @@ public final class Huddle implements Player.Listener, Player.Remote {
         String k = t == null ? null : t.key;
         if (k != null && k.equals(hostNextKey)) return;
         hostNextKey = k;
-        if (t != null) served.put(t.key, n);
-        host.setNext(t);
+        if (t == null || !dev.player.huddle.opus.Transcode.worthIt(new File(n.path)) || small(t).isFile()) {
+            host.setNext(toSend(n));
+            return;
+        }
+        // Lossless next song: make a small Opus copy first (while this song plays), then announce it.
+        host.setNext(null);
+        if (!converting.add(k)) return;
+        File out = small(t);
+        work.execute(() -> {
+            boolean ok = dev.player.huddle.opus.Transcode.toOpus(new File(n.path), out);
+            main.post(() -> {
+                converting.remove(k);
+                if (role == HOSTING && k.equals(hostNextKey)) host.setNext(toSend(n));
+                if (!ok) Log.w(TAG, "Opus copy failed, sending the original");
+            });
+        });
+    }
+
+    /** Where the small Opus copy of a song lives. */
+    private File small(TrackInfo t) { return cacheFile(t, "opus"); }
+
+    /**
+     * What to send for a song: the small Opus copy if it is ready, else the original
+     * (sending a big file now is quicker than converting it first on good Wi-Fi).
+     */
+    private TrackInfo toSend(Song s) {
+        TrackInfo t = info(s);
+        if (t == null) return null;
+        served.put(t.key, s);
+        File o = small(t);
+        if (o.isFile() && o.length() > 0 && dev.player.huddle.opus.Transcode.worthIt(new File(s.path))) {
+            sendFile.put(t.key, o);
+            return new TrackInfo(t.key, t.title, t.artist, t.album, "opus", t.durationMs, o.length(), t.hasLrc);
+        }
+        sendFile.put(t.key, new File(s.path));
+        return t;
     }
 
     private void sendHostState() {
@@ -533,6 +570,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Files other phones may ask for: the songs we announced, and their lyrics files. */
     private File findFile(String key, String what) {
+        if ("file".equals(what) && sendFile.containsKey(key)) return sendFile.get(key);
         Song s = served.get(key);
         if (s == null) s = ready.get(key);
         if (s == null) return null;
@@ -870,6 +908,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (i.getBooleanExtra("huddle_host", false)) host();
         if (i.getBooleanExtra("huddle_leave", false)) leave();
         if (i.getBooleanExtra("huddle_save", false)) saveCurrent();
+        String opus = i.getStringExtra("huddle_opus");
+        if (opus != null) work.execute(() -> dev.player.huddle.opus.Transcode.toOpus(new File(opus),
+                new File(app.getExternalCacheDir(), "test.opus")));
         if (i.getBooleanExtra("huddle_play_all", false) && !Library.get().songs().isEmpty())
             player.play(Library.get().songs(), 0);
     }

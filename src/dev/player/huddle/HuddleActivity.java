@@ -64,8 +64,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         root.setPadding(px(20), px(28), px(20), px(32));
         scroll.addView(root);
 
-        TextView title = text(Huddle.NAME, 34, WHITE, true);
-        root.addView(title);
+        LinearLayout head = row();
+        android.widget.ImageView mark = new android.widget.ImageView(this);
+        mark.setImageResource(dev.player.R.drawable.ic_huddle);
+        head.addView(mark, new LinearLayout.LayoutParams(px(40), px(40)));
+        TextView title = text(" " + Huddle.NAME, 34, WHITE, true);
+        head.addView(title);
+        root.addView(head);
         TextView sub = text("Listen together, in perfect time.", 15, GREY, false);
         sub.setPadding(0, px(2), 0, px(18));
         root.addView(sub);
@@ -169,7 +174,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void buildIdle() {
         LinearLayout start = card(WHITE);
-        start.addView(text("Start a " + Huddle.NAME, 22, 0xFF000000, true));
+        LinearLayout sr = row();
+        android.widget.ImageView m = new android.widget.ImageView(this);
+        m.setImageResource(dev.player.R.drawable.ic_huddle);
+        m.setColorFilter(0xFF000000);
+        sr.addView(m, new LinearLayout.LayoutParams(px(30), px(30)));
+        sr.addView(text("  Start a " + Huddle.NAME, 22, 0xFF000000, true));
+        start.addView(sr);
         TextView t = text("Phones nearby can join and hear your music in sync.", 14, 0xFF444444, false);
         t.setPadding(0, px(4), 0, 0);
         start.addView(t);

@@ -36,7 +36,7 @@ public class HuddleService extends Service implements Huddle.Listener {
         PendingIntent open = PendingIntent.getActivity(c, 2, new Intent(c, HuddleActivity.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         nm.notify(ASK_ID, new Notification.Builder(c, ASK_CHANNEL)
-                .setSmallIcon(R.drawable.ic_note)
+                .setSmallIcon(R.drawable.ic_huddle)
                 .setContentTitle(who + " wants to join")
                 .setContentText("Tap to allow or turn away.")
                 .setContentIntent(open)
@@ -90,12 +90,12 @@ public class HuddleService extends Service implements Huddle.Listener {
                 PendingIntent.FLAG_IMMUTABLE);
         String title = huddle.role() == Huddle.HOSTING ? "Hosting a " + Huddle.NAME : Huddle.NAME + " · " + huddle.roomName();
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_note)
+                .setSmallIcon(R.drawable.ic_huddle)
                 .setContentTitle(title)
                 .setContentText(shown)
                 .setContentIntent(open)
                 .setOngoing(true)
-                .addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_note),
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_huddle),
                         huddle.role() == Huddle.HOSTING ? "End" : "Leave", leave).build())
                 .build();
     }
