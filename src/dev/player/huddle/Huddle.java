@@ -992,8 +992,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
         String paths = i.getStringExtra("huddle_play_paths");      // test: play these files in this order
         if (paths != null) {
             ArrayList<Song> list = new ArrayList<>();
-            for (String p : paths.split(","))
-                for (Song s : Library.get().songs()) if (s.path.endsWith(p.trim())) { list.add(s); break; }
+            for (String p : paths.split(",")) {
+                Song hit = null;
+                for (Song s : Library.get().songs()) if (s.path.endsWith(p.trim())) { hit = s; break; }
+                if (hit == null) hit = fileSong(new File(p.trim()));     // not in the library (folder filter): play the file
+                if (hit != null) list.add(hit);
+            }
             if (!list.isEmpty()) player.play(list, 0);
         }
         String opus = i.getStringExtra("huddle_opus");
@@ -1001,6 +1005,25 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 new File(app.getExternalCacheDir(), "test.opus")));
         if (i.getBooleanExtra("huddle_play_all", false) && !Library.get().songs().isEmpty())
             player.play(Library.get().songs(), 0);
+    }
+
+    /** A song straight from a file path, with tags read from the file (tests). */
+    private Song fileSong(File f) {
+        if (!f.isFile()) return null;
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(f.getPath());
+            String d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return Song.external(-1 - (f.getPath().hashCode() & 0x7fffffffL), f,
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE),
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                    d == null ? 0 : Integer.parseInt(d));
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { r.release(); } catch (Exception ignored) { }
+        }
     }
 
     /** Logs sync numbers once a second while joined (adb logcat -s Huddle). */
