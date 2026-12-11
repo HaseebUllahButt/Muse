@@ -54,9 +54,43 @@ final class BtLink implements Link {
     @Override public String peer() { return s.getRemoteDevice().getAddress(); }
     @Override public boolean slow() { return true; }
 
+    /**
+     * Android starts a Bluetooth link in a slow, low-power mode. A side link to the host that asks for the
+     * fast mode (short gaps between packets, 2M radio speed) makes songs cross several times faster.
+     * Held only while this phone is a Bluetooth guest.
+     */
+    private static android.bluetooth.BluetoothGatt boost;
+
+    @SuppressLint("MissingPermission")
+    static synchronized void boost(android.content.Context app, BluetoothDevice dev) {
+        if (boost != null && boost.getDevice().equals(dev)) return;
+        unboost();
+        try {
+            boost = dev.connectGatt(app, false, new android.bluetooth.BluetoothGattCallback() {
+                @Override public void onConnectionStateChange(android.bluetooth.BluetoothGatt g, int status, int state) {
+                    if (state != android.bluetooth.BluetoothProfile.STATE_CONNECTED) return;
+                    boolean fast = g.requestConnectionPriority(android.bluetooth.BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+                    g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_LE_2M_MASK, BluetoothDevice.PHY_OPTION_NO_PREFERRED);
+                    Log.i("HuddleBle", "fast Bluetooth mode " + (fast ? "asked" : "refused"));
+                }
+                @Override public void onPhyUpdate(android.bluetooth.BluetoothGatt g, int tx, int rx, int status) {
+                    Log.i("HuddleBle", "Bluetooth radio speed " + (tx == BluetoothDevice.PHY_LE_2M ? "2M" : "1M"));
+                }
+            }, BluetoothDevice.TRANSPORT_LE);
+        } catch (Exception e) { Log.w("HuddleBle", "fast mode", e); boost = null; }
+    }
+
+    @SuppressLint("MissingPermission")
+    static synchronized void unboost() {
+        if (boost == null) return;
+        try { boost.disconnect(); boost.close(); } catch (Exception ignored) { }
+        boost = null;
+    }
+
     /** Guest: opens channels to the host's psm (service number). */
     @SuppressLint("MissingPermission")
-    static Dialer to(BluetoothDevice dev, int psm) {
+    static Dialer to(android.content.Context app, BluetoothDevice dev, int psm) {
+        boost(app, dev);
         return () -> {
             BluetoothSocket s = dev.createInsecureL2capChannel(psm);
             s.connect();

@@ -129,8 +129,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
     };
 
+    /** A room the user tapped before Bluetooth was on: join it once Bluetooth finds it. */
+    private String pendingJoin;
+
     @Override public void onHuddleChanged() {
         if (huddle.role() == Huddle.IDLE && !huddle.discovery.isScanning()) huddle.discovery.startScan();
+        if (pendingJoin != null && huddle.role() == Huddle.IDLE) {
+            for (Discovery.Room r : huddle.discovery.rooms()) {
+                if (r.rid.equals(pendingJoin) && (r.dev != null || r.host != null)) { pendingJoin = null; huddle.join(r); break; }
+            }
+        }
         render(false);
     }
 
@@ -172,7 +180,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
             b.append(huddle.askFirst()).append(huddle.waitCode());
-            b.append(huddle.syncText()).append(huddle.guestsCanControl()).append(huddle.clockText());
+            b.append(huddle.syncText()).append(huddle.guestsCanControl()).append(huddle.clockText())
+                    .append(huddle.discovery.bluetoothOn());
             b.append(huddle.syncErrorMs() / 5);
             Song s = Player.get().getCurrent();
             b.append(s == null ? "" : s.title).append(huddle.canSaveCurrent());
@@ -192,7 +201,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView t = text("Phones nearby can join and hear your music in sync.", 14, 0xFF444444, false);
         t.setPadding(0, px(4), 0, 0);
         start.addView(t);
-        tap(start, () -> huddle.host());
+        tap(start, () -> {
+            huddle.host();
+            if (huddle.discovery.bluetoothOff()) askBluetooth();    // phones off this Wi-Fi find the host over Bluetooth
+        });
         body.addView(start, matchWrap(0, 0, 0, 26));
 
         LinearLayout head = row();
@@ -221,13 +233,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             words.addView(text(r.how(), 13, GREY, false));
             c.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             c.addView(pill("Join", WHITE, 0xFF000000));
-            tap(c, () -> huddle.join(r));
+            tap(c, () -> {
+                // Not on the same Wi-Fi and Bluetooth is off: the private join details need Bluetooth.
+                if (r.host == null && r.dev == null && huddle.discovery.bluetoothOff()) {
+                    pendingJoin = r.rid;
+                    askBluetooth();
+                } else huddle.join(r);
+            });
             body.addView(c, matchWrap(0, 0, 0, 10));
         }
 
         if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
-            hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Bluetooth settings",
-                    () -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+            hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Turn on", this::askBluetooth);
         }
         if (!huddle.discovery.directAllowed()) {
             hint("Allow “Nearby devices” to find phones that are not on your Wi‑Fi.", "Allow",
@@ -274,6 +291,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         c.addView(t);
         nowPlaying(c);
         body.addView(c, matchWrap(0, 0, 0, 22));
+        if (!huddle.discovery.bluetoothOn()) {
+            hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
+        }
 
         for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) {
             LinearLayout r = card(WHITE);
@@ -522,6 +542,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView t = text(s, 17, WHITE, true);
         t.setPadding(px(2), 0, 0, px(10));
         body.addView(t);
+    }
+
+    /** Android's own "Turn on Bluetooth?" box: one tap, no trip to Settings. */
+    private void askBluetooth() {
+        try { startActivity(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)); }
+        catch (Exception e) { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
     }
 
     private void hint(String s, String action, Runnable r) {
