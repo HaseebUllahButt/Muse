@@ -23,8 +23,9 @@ public final class LibIcons {
             INFO = 105, SHARE = 106, DELETE = 107, CHECK = 108, CLOSE = 109, DRAG = 110, SORT = 111, EDIT = 112,
             GRID = 113, LIST = 114, GENRE = 115, YEAR = 116, ALBUM_ARTIST = 117, RECENT_ADDED = 118, HISTORY = 119,
             MOST_PLAYED = 120, SETTINGS = 121, EXCLUDE = 122, IMPORT = 123, EXPORT = 124, PLUS = 125, CHEVRON = 126,
-            REMOVE = 127, PHONE = 128, SELECT = 129, RESCAN = 130, TIMER = 131, ARROW_UP = 132, ARROW_DOWN = 133;
-    private static final int FIRST = 100, LAST = 133;
+            REMOVE = 127, PHONE = 128, SELECT = 129, RESCAN = 130, TIMER = 131, ARROW_UP = 132, ARROW_DOWN = 133,
+            HEART = 134, HEART_FILLED = 135, MIX = 136;
+    private static final int FIRST = 100, LAST = 136;
 
     private static final Path[] STROKES = new Path[LAST - FIRST + 1];
     private static final Path[] FILLS = new Path[LAST - FIRST + 1];
@@ -278,6 +279,18 @@ public final class LibIcons {
                 else poly(s, 6.5f, 13.5f, 12, 19, 17.5f, 13.5f);
                 break;
             }
+            case HEART:
+                heart(s);
+                break;
+            case HEART_FILLED:
+                heart(f);
+                break;
+            case MIX:
+                // two crossing arcs with a spark: songs that belong together
+                r.set(3.5f, 7, 13.5f, 17); s.addArc(r, 90, 270);
+                r.set(10.5f, 7, 20.5f, 17); s.addArc(r, -90, 270);
+                f.addCircle(19.5f, 4.5f, 1.3f, Path.Direction.CW);
+                break;
             default:
                 break;
         }
@@ -285,6 +298,17 @@ public final class LibIcons {
         STROKES[i] = s.isEmpty() ? null : s;
         FILLS[i] = f.isEmpty() ? null : f;
         BUILT[i] = true;
+    }
+
+    private static void heart(Path p) {
+        p.moveTo(12, 20);
+        p.cubicTo(12, 20, 3.5f, 15, 3.5f, 9);
+        p.cubicTo(3.5f, 6.3f, 5.5f, 4.5f, 7.9f, 4.5f);
+        p.cubicTo(9.6f, 4.5f, 11.1f, 5.4f, 12, 6.9f);
+        p.cubicTo(12.9f, 5.4f, 14.4f, 4.5f, 16.1f, 4.5f);
+        p.cubicTo(18.5f, 4.5f, 20.5f, 6.3f, 20.5f, 9);
+        p.cubicTo(20.5f, 15, 12, 20, 12, 20);
+        p.close();
     }
 
     private static void star(Path p) {
