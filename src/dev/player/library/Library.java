@@ -40,6 +40,8 @@ public final class Library {
     private final ArrayList<Runnable> waiting = new ArrayList<>();
     private boolean loaded, loading, reloadAgain;
     private int version, hidden;
+    /** Songs being deleted (Undo still possible): left out of every scan. */
+    private static final Set<Long> pendingDelete = java.util.Collections.synchronizedSet(new HashSet<>());
     private boolean scannedWithPermission;
     private Context app;
     private ContentObserver observer;
@@ -150,6 +152,18 @@ public final class Library {
     /** The folder tree node for a path, or null. */
     public FolderNode folderNode(String path) { return nodeByPath.get(path); }
 
+    /** Hides songs at once (a delete waiting for Undo) and rescans; the files are not touched here. */
+    public void hideForDelete(Context c, Set<Long> ids) {
+        pendingDelete.addAll(ids);
+        reload(c, null);
+    }
+
+    /** Brings hidden songs back (Undo) or forgets them after the real delete; rescans. */
+    public void unhide(Context c, Set<Long> ids) {
+        pendingDelete.removeAll(ids);
+        reload(c, null);
+    }
+
     /** Songs for these ids, in the same order, skipping ids that are gone. */
     public List<Song> songs(List<Long> ids) {
         ArrayList<Song> out = new ArrayList<>(ids.size());
@@ -256,6 +270,7 @@ public final class Library {
                                 q.getLong(9), q.getString(10), q.getLong(11), q.getLong(12),
                                 q.getLong(13), q.getInt(14), q.getString(15));
                         if (!MusicFolders.insideAny(s.folder, chosen)) continue; // not in a chosen music folder
+                        if (MusicFolders.isJunk(s.path) || pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) hidden++; else all.add(s);
                     }
                 }

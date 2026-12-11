@@ -30,7 +30,7 @@ import java.util.function.Consumer;
 /**
  * Library list (spec 6.3, 6.4): a ListView of custom-drawn rows under a fixed top bar, a header that scrolls with
  * the rows (big title or any custom view), the fast-scroll bar, a now-playing row background, async art, an empty
- * state, multi-select badges, drag-to-reorder by a handle and swipe-to-remove. Pure UI: data comes in through
+ * state, drag-to-reorder by a handle and swipe-to-remove. Pure UI: data comes in through
  * setters, actions go out via listeners.
  */
 public class LibraryListView extends FrameLayout {
@@ -55,8 +55,6 @@ public class LibraryListView extends FrameLayout {
         public int style = NORMAL;
         /** Placeholder icon (an Icons or LibIcons type) when there is no art; -1 = pick from the shape. */
         public int icon = -1;
-        /** Ticked in select mode. */
-        public boolean checked;
         /** Shows a drag handle on the right (needs a DragListener). */
         public boolean handle;
         /** Text the letter bar files this row under (defaults to the title). */
@@ -321,13 +319,6 @@ public class LibraryListView extends FrameLayout {
     /** Runs r when the user starts scrolling with a finger (used to hide the keyboard). */
     public void setOnScrollStart(Runnable r) { onScrollStart = r; }
 
-    /** Turns select mode on or off (rows draw a tick badge, ticked rows a light background). */
-    public void setSelecting(boolean on) {
-        if (style.selecting == on) return;
-        style.selecting = on;
-        for (int i = 0, n = list.getChildCount(); i < n; i++) list.getChildAt(i).invalidate();
-    }
-
     /** Marks the row whose id (or artKey) equals key as now playing; the background fades over 250 ms. */
     public void setNowPlaying(Object key) {
         if (key == null ? style.npKey == null : key.equals(style.npKey)) return;
@@ -378,11 +369,6 @@ public class LibraryListView extends FrameLayout {
         int listTop = barVisible ? top + Ui.dpi(LibTopBar.HEIGHT_DP) : top + extraTop;
         list.setPadding(0, listTop, 0, bottomInset + bottomReserve);
         invalidate();
-    }
-
-    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        super.onSizeChanged(w, h, ow, oh);
-        style.listWidth = w;
     }
 
     @Override protected void dispatchDraw(Canvas c) {
@@ -495,10 +481,10 @@ public class LibraryListView extends FrameLayout {
                 int pos = rowAt(downY);
                 if (pos < 0 || rows.get(pos).isHeader) return false;
                 if (dragListener != null && rows.get(pos).handle && downX >= getWidth() - style.handleW - Ui.dp(8)
-                        && !style.selecting) {
+                       ) {
                     return startDrag(pos, downY);
                 }
-                if (swipeListener != null && !style.selecting) {
+                if (swipeListener != null) {
                     swipePos = pos;
                     swipeView = viewOfRow(pos);
                     if (velocity == null) velocity = VelocityTracker.obtain();

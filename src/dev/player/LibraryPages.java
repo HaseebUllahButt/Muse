@@ -41,7 +41,6 @@ import dev.player.library.Song;
 import dev.player.library.Sort;
 import dev.player.library.Stats;
 import dev.player.playback.Player;
-import dev.player.playlists.PhonePlaylists;
 import dev.player.playlists.Playlist;
 import dev.player.playlists.PlaylistStore;
 import dev.player.search.RecentSearches;
@@ -60,14 +59,14 @@ import dev.player.ui.Ui;
 
 /**
  * The library: a stack of pages with zoom transitions between them. Home, All songs, Recently added, Liked songs,
- * Folders, Most played, Recently played, Playlists (with suggested mixes and the phone's own playlists), Queue,
- * Search and Library settings. Every row has a long-press menu; lists support multi-select.
+ * Folders, Most played, Recently played, Playlists (with suggested mixes), Queue, Search and Music folders. Every
+ * row has a long-press menu.
  */
 public class LibraryPages extends FrameLayout implements Player.Listener {
 
     // page kinds
     private static final int HOME = 0, ALL_SONGS = 1, RECENT = 2, LIKED = 3, MOST = 4, RECENT_PLAYED = 5, FOLDER = 6,
-            PLAYLISTS = 7, PLAYLIST = 8, PHONE_PLAYLIST = 9, MIX = 10, QUEUE = 11, SEARCH = 12, SETTINGS = 13, ADHOC = 14;
+            PLAYLISTS = 7, PLAYLIST = 8, MIX = 10, QUEUE = 11, SEARCH = 12, SETTINGS = 13, ADHOC = 14;
 
     private static final int ART_PX = 256;
 
@@ -100,7 +99,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         /** ADHOC pages: their fixed songs. */
         List<Song> fixed;
         int category = Player.CATEGORY_ALBUM;
-        boolean selecting;
 
         Page(int kind, String key) {
             this.kind = kind;
@@ -112,7 +110,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
     private final ArrayList<Page> stack = new ArrayList<>();
     private final FrameLayout host;
-    private final LinearLayout selBar;
     private final ArtLoader art;
     private final LibraryActions actions;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -121,9 +118,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private boolean animating;
     private int libVersion = -1;
 
-    private static List<Playlist> phoneLists = Collections.emptyList();
-    private static int phoneListsVersion = -1;
-    private static boolean phoneListsLoading;
     /** Songs of the last ADHOC source (search results, a list given by showSourceFor). */
     private static List<Song> adhocSource;
     private static String adhocTitle;
@@ -132,7 +126,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private final Runnable onPlaylists = () -> rebuild(PLAYLISTS, PLAYLIST, HOME, SEARCH);
     private final Runnable onStats = () -> rebuild(LIKED, PLAYLISTS, MIX, HOME);
     private final Runnable queueRebuild = () -> rebuild(QUEUE, HOME);
-
     public LibraryPages(Context c) {
         super(c);
         Ui.init(c);
@@ -141,8 +134,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         host = new FrameLayout(c);
         addView(host, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         actions = new LibraryActions(this);
-        selBar = buildSelectionBar(c);
-        addView(selBar, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(64), Gravity.BOTTOM));
     }
 
     LibraryActions actions() { return actions; }
@@ -150,21 +141,18 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // =====================================================================================
     // Public API (MainScreen / MainActivity)
     // =====================================================================================
-
     /** Sets the status bar and nav bar space and the space kept clear for the nav card. */
     public void setInsets(int top, int bottom, int reserve) {
         topInset = top; bottomInset = bottom; bottomReserve = reserve;
         for (Page p : stack) applyInsets(p);
-        LayoutParams lp = (LayoutParams) selBar.getLayoutParams();
-        lp.bottomMargin = bottom + reserve + Ui.dpi(4);
-        lp.leftMargin = lp.rightMargin = Ui.dpi(12);
-        selBar.setLayoutParams(lp);
     }
+
+    /** Distance from the screen bottom for the Undo bar: just above the nav card. */
+    int undoOffset() { return bottomInset + bottomReserve + Ui.dpi(8); }
 
     /** Shows the home page with no animation. */
     public void showHome() {
         hideKeyboard();
-        exitSelect();
         host.removeAllViews();
         stack.clear();
         Page home = newPage(HOME, null);
@@ -192,7 +180,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             showHome();
             Page p = newPage(kind, key);
             if (indexOf(p.songs, cur) >= 0) {
-                if (kind == PLAYLIST || kind == PHONE_PLAYLIST || kind == MIX) showOnTop(newPage(PLAYLISTS, null), null);
+                if (kind == PLAYLIST || kind == MIX) showOnTop(newPage(PLAYLISTS, null), null);
                 showOnTop(p, cur);
                 return;
             }
@@ -265,8 +253,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
     /** Goes back one page (or leaves select mode); returns false when already on the home page. */
     public boolean back() {
-        Page top = top();
-        if (top != null && top.selecting) { exitSelect(); return true; }
         if (stack.size() <= 1) return false;
         if (animating) return true;
         hideKeyboard();
@@ -365,7 +351,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
     private void applyInsets(Page p) {
         p.list.setInsets(topInset, bottomInset);
-        p.list.setBottomReserve(bottomReserve + (p.selecting ? Ui.dpi(72) : 0));
+        p.list.setBottomReserve(bottomReserve);
         if (p.kind == SEARCH && p.view instanceof ViewGroup) {
             View bar = ((ViewGroup) p.view).getChildAt(1);
             bar.setPadding(bar.getPaddingLeft(), topInset + Ui.dpi(8), bar.getPaddingRight(), bar.getPaddingBottom());
@@ -395,7 +381,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         Page from = top();
         if (from == null) { showOnTop(page, null); return; }
         hideKeyboard();
-        exitSelect();
         stack.add(page);
         configureBar(page);
         animating = true;
@@ -424,230 +409,51 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // =====================================================================================
     // Top bar and select mode
     // =====================================================================================
-
     private void configureBar(Page p) {
         LibTopBar bar = p.list.getTopBar();
         bar.clearActions();
-        if (p.selecting) {
-            bar.setBack(LibIcons.CLOSE, this::exitSelect);
-            bar.setTitle(selectedCount(p) + " selected");
-            bar.setTitleAlwaysVisible(true);
-            bar.addAction(LibIcons.SELECT, "Select all", () -> selectAll(p));
-            return;
-        }
-        bar.setTitleAlwaysVisible(false);
         bar.setTitle(p.title);
         boolean root = !stack.isEmpty() && stack.get(0) == p;
         bar.setBack(Icons.BACK, root ? null : this::back);
-        switch (p.kind) {
-            case HOME:
-                if (MusicFolders.isChosen(getContext()))
-                    bar.addAction(LibIcons.SETTINGS, "Library settings", () -> push(newPage(SETTINGS, null)));
-                break;
-            case ALL_SONGS:
-                bar.addAction(LibIcons.SORT, "Sort", () -> sortMenu(p, "songs", Sort.BY_TITLE));
-                break;
-            case FOLDER:
-                bar.addAction(LibIcons.SORT, "Sort", () -> sortMenu(p, "folder", Sort.BY_FILE_NAME));
-                break;
-            case PLAYLISTS:
-                bar.addAction(LibIcons.IMPORT, "Import M3U file", actions::importM3u);
-                break;
-            case PLAYLIST: {
-                Playlist pl = playlistOf(p);
-                if (pl != null) bar.addAction(Icons.MORE, "More", () -> playlistMenu(pl, true));
-                break;
-            }
-            default:
-                break;
+        if (p.kind == PLAYLIST) {
+            Playlist pl = playlistOf(p);
+            if (pl != null) bar.addAction(Icons.MORE, "More", () -> playlistMenu(pl, true));
         }
-    }
-
-    private boolean canSelect(Page p) { return p.kind != HOME && p.kind != SETTINGS; }
-
-    private void enterSelect(Page p, int pos) {
-        if (p == null || !canSelect(p)) return;
-        for (Item it : p.items) it.row.checked = false;
-        p.selecting = true;
-        if (pos >= 0 && pos < p.items.size() && p.items.get(pos).selectable()) p.items.get(pos).row.checked = true;
-        p.list.setSelecting(true);
-        p.list.refreshRows();
-        applyInsets(p);
-        configureBar(p);
-        selBar.setVisibility(VISIBLE);
-        selBar.setAlpha(0f);
-        selBar.setTranslationY(Ui.dp(24));
-        selBar.animate().alpha(1f).translationY(0).setDuration(250).setInterpolator(Ease.DECEL2).start();
-        updateSelBar(p);
-    }
-
-    private void exitSelect() {
-        Page p = top();
-        if (p == null || !p.selecting) return;
-        p.selecting = false;
-        for (Item it : p.items) it.row.checked = false;
-        p.list.setSelecting(false);
-        p.list.refreshRows();
-        applyInsets(p);
-        configureBar(p);
-        selBar.animate().alpha(0f).translationY(Ui.dp(24)).setDuration(200).setInterpolator(Ease.ACCEL_DECEL)
-                .withEndAction(() -> selBar.setVisibility(GONE)).start();
-    }
-
-    private void toggleChecked(Page p, int pos) {
-        Item it = p.items.get(pos);
-        if (!it.selectable()) return;
-        it.row.checked = !it.row.checked;
-        p.list.refreshRows();
-        configureBar(p);
-        updateSelBar(p);
-    }
-
-    private void selectAll(Page p) {
-        boolean all = true;
-        for (Item it : p.items) if (it.selectable() && !it.row.checked) { all = false; break; }
-        for (Item it : p.items) if (it.selectable()) it.row.checked = !all;
-        p.list.refreshRows();
-        configureBar(p);
-        updateSelBar(p);
-    }
-
-    private int selectedCount(Page p) {
-        int n = 0;
-        for (Item it : p.items) if (it.row.checked) n++;
-        return n;
-    }
-
-    /** Songs of all ticked rows, in list order, without repeats. */
-    private List<Song> selectedSongs(Page p) {
-        LinkedHashSet<Song> out = new LinkedHashSet<>();
-        for (Item it : p.items) if (it.row.checked) out.addAll(songsOf(it));
-        return new ArrayList<>(out);
-    }
-
-    private LinearLayout buildSelectionBar(Context c) {
-        LinearLayout b = new LinearLayout(c);
-        b.setVisibility(GONE);
-        b.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(28));
-        bg.setColor(Ui.SURFACE);
-        b.setBackground(bg);
-        b.setElevation(Ui.dp(8));
-        b.setPadding(Ui.dpi(6), 0, Ui.dpi(6), 0);
-        b.setClickable(true);
-        return b;
-    }
-
-    private void updateSelBar(Page p) {
-        selBar.removeAllViews();
-        boolean queue = p.kind == QUEUE, playlist = p.kind == PLAYLIST;
-        selAction(Icons.PLAY, "Play", () -> { List<Song> s = selectedSongs(p); exitSelect(); playList(s, 0, null); });
-        if (!queue) {
-            selAction(LibIcons.PLAY_NEXT, "Next", () -> { List<Song> s = selectedSongs(p); exitSelect(); actions.playNext(s); });
-            selAction(LibIcons.ADD_QUEUE, "Queue", () -> { List<Song> s = selectedSongs(p); exitSelect(); actions.addToQueue(s); });
-        }
-        selAction(LibIcons.ADD_PLAYLIST, "Playlist", () -> { List<Song> s = selectedSongs(p); exitSelect(); actions.addToPlaylist(s); });
-        if (queue) selAction(LibIcons.REMOVE, "Remove", () -> removeSelectedFromQueue(p));
-        else if (playlist) selAction(LibIcons.REMOVE, "Remove", () -> removeSelectedFromPlaylist(p));
-        else selAction(LibIcons.DELETE, "Delete", () -> { List<Song> s = selectedSongs(p); exitSelect(); actions.delete(s); });
-        boolean any = selectedCount(p) > 0;
-        for (int i = 0; i < selBar.getChildCount(); i++) {
-            View v = selBar.getChildAt(i);
-            v.setEnabled(any);
-            v.setAlpha(any ? 1f : 0.35f);
-        }
-    }
-
-    private void selAction(int icon, String label, Runnable r) {
-        Context c = getContext();
-        LinearLayout b = new LinearLayout(c);
-        b.setOrientation(LinearLayout.VERTICAL);
-        b.setGravity(Gravity.CENTER);
-        GradientDrawable mask = new GradientDrawable();
-        mask.setCornerRadius(Ui.dp(24));
-        mask.setColor(0xFFFFFFFF);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), null, mask));
-        ImageView i = new ImageView(c);
-        i.setImageDrawable(LibIcons.make(c, icon, Ui.TEXT_PRIMARY, 22));
-        b.addView(i, new LinearLayout.LayoutParams(Ui.dpi(22), Ui.dpi(22)));
-        TextView t = new TextView(c);
-        t.setText(label);
-        t.setTextColor(Ui.TEXT_SECONDARY);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        t.setPadding(0, Ui.dpi(3), 0, 0);
-        b.addView(t);
-        b.setOnClickListener(v -> r.run());
-        selBar.addView(b, new LinearLayout.LayoutParams(0, Ui.dpi(56), 1f));
-    }
-
-    private void removeSelectedFromQueue(Page p) {
-        ArrayList<Integer> idx = new ArrayList<>();
-        for (Item it : p.items) if (it.row.checked && it.queueIndex >= 0) idx.add(it.queueIndex);
-        exitSelect();
-        Collections.sort(idx, Collections.reverseOrder());
-        Player pl = Player.get();
-        Integer cur = pl.getIndex();
-        boolean current = idx.remove(cur);
-        for (int i : idx) pl.removeQueueItem(i);
-        if (current) pl.removeQueueItem(pl.getIndex());
-        actions.toast((idx.size() + (current ? 1 : 0)) + " removed from queue");
-    }
-
-    private void removeSelectedFromPlaylist(Page p) {
-        Playlist pl = playlistOf(p);
-        ArrayList<Integer> idx = new ArrayList<>();
-        for (Item it : p.items) if (it.row.checked && it.listIndex >= 0) idx.add(it.listIndex);
-        exitSelect();
-        if (pl == null) return;
-        Collections.sort(idx, Collections.reverseOrder());
-        for (int i : idx) PlaylistStore.get(getContext()).removeAt(pl, i);
-        actions.toast(idx.size() == 1 ? "Removed from playlist" : idx.size() + " removed from playlist");
     }
 
     // =====================================================================================
     // Taps and menus
     // =====================================================================================
-
     private void onClick(Page p, int pos) {
         if (p == null || pos < 0 || pos >= p.items.size()) return;
-        if (p.selecting) { toggleChecked(p, pos); return; }
         Item it = p.items.get(pos);
         if (p.kind == SEARCH && it.recent == null) saveRecent(p);
         if (it.click != null) { it.click.run(); return; }
         if (it.queueIndex >= 0) { Player.get().playAt(it.queueIndex); return; }
         if (it.song != null && it.songIndex >= 0) playFrom(p, it.songIndex);
     }
-
     private void onLongClick(Page p, int pos) {
         if (p == null || pos < 0 || pos >= p.items.size()) return;
-        if (p.selecting) { toggleChecked(p, pos); return; }
         Item it = p.items.get(pos);
         if (it.song != null) songMenu(p, it);
-        else if (it.folder != null) folderMenu(p, it);
+        else if (it.folder != null) folderMenu(it.folder);
         else if (it.playlist != null) playlistMenu(it.playlist, false);
         else if (it.mix != null) mixMenu(it.mix);
         else if (it.recent != null) recentMenu(p, it.recent);
     }
-
+    /** Long-press menu: Play next, Add to queue, Add to playlist, Like, Delete (plus Remove in the queue or a playlist). */
     private void songMenu(Page p, Item it) {
         Song s = it.song;
         LibSheet m = new LibSheet(getContext());
         m.header(Icons.SONG, s.title, s.artist);
         art.load(s, 160, m::setHeaderArt);
         List<Song> one = Collections.singletonList(s);
-        if (p == null || p.kind != QUEUE) {
-            m.item(Icons.PLAY, "Play", () -> {
-                if (p != null && it.songIndex >= 0) playFrom(p, it.songIndex); else playList(one, 0, null);
-            });
-        }
         m.item(LibIcons.PLAY_NEXT, "Play next", () -> actions.playNext(one));
         if (p == null || p.kind != QUEUE) m.item(LibIcons.ADD_QUEUE, "Add to queue", () -> actions.addToQueue(one));
         if (!s.isExternal()) {
             m.item(LibIcons.ADD_PLAYLIST, "Add to playlist", () -> actions.addToPlaylist(one));
             boolean liked = actions.stats().isLiked(s.id);
-            m.item(liked ? LibIcons.HEART_FILLED : LibIcons.HEART, liked ? "Remove from Liked songs" : "Like",
-                    () -> actions.toggleLike(s));
+            m.item(liked ? LibIcons.HEART_FILLED : LibIcons.HEART, liked ? "Unlike" : "Like", () -> actions.toggleLike(s));
         }
         if (p != null && it.queueIndex >= 0) {
             int qi = it.queueIndex;
@@ -658,70 +464,32 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             int li = it.listIndex;
             if (pl != null) m.item(LibIcons.REMOVE, "Remove from playlist", () -> PlaylistStore.get(getContext()).removeAt(pl, li));
         }
-        if (p != null && canSelect(p)) {
-            int pos = p.items.indexOf(it);
-            m.item(LibIcons.SELECT, "Select", () -> enterSelect(p, pos));
-        }
-        if (!s.isExternal() && Library.get().folderNode(s.folder) != null && (p == null || p.kind != FOLDER || !s.folder.equals(p.key))) {
-            m.item(Icons.FOLDER, "Show folder", () -> showFolderAnimated(s));
-        }
-        m.divider();
-        m.item(LibIcons.INFO, "Song info", () -> actions.showInfo(s));
-        if (!s.isExternal()) {
-            m.item(LibIcons.SHARE, "Share", () -> actions.share(one));
-            m.item(LibIcons.DELETE, "Delete", LibSheet.DANGER, () -> actions.delete(one));
-        }
+        if (!s.isExternal()) m.item(LibIcons.DELETE, "Delete", LibSheet.DANGER, () -> actions.delete(one));
         m.show();
     }
-
-    private void showFolderAnimated(Song s) {
-        FolderNode n = Library.get().folderNode(s.folder);
-        if (n == null) return;
-        Page p = newPage(FOLDER, n.path);
-        push(p);
-        int i = indexOf(p.songs, s);
-        if (i >= 0) for (Item x : p.items) if (x.songIndex == i) { p.list.scrollToRowCentered(p.items.indexOf(x)); break; }
-    }
-
-    private void folderMenu(Page p, Item it) {
-        FolderNode f = it.folder;
+    private void folderMenu(FolderNode f) {
         List<Song> songs = f.allSongs();
         LibSheet m = new LibSheet(getContext());
         m.header(Icons.FOLDER, f.name, count(f.totalSongs()));
-        m.item(Icons.PLAY, "Play", () -> playFolder(f));
         m.item(LibIcons.PLAY_NEXT, "Play next", () -> actions.playNext(songs));
         m.item(LibIcons.ADD_QUEUE, "Add to queue", () -> actions.addToQueue(songs));
         m.item(LibIcons.ADD_PLAYLIST, "Add to playlist", () -> actions.addToPlaylist(songs));
-        if (p != null && canSelect(p)) {
-            int pos = p.items.indexOf(it);
-            m.item(LibIcons.SELECT, "Select", () -> enterSelect(p, pos));
-        }
-        m.divider();
-        m.item(LibIcons.EXCLUDE, "Hide folder", () -> actions.excludeFolder(f.path, f.name));
         m.show();
     }
-
     private void playlistMenu(Playlist pl, boolean fromPage) {
         List<Song> songs = songsOfPlaylist(pl);
         LibSheet m = new LibSheet(getContext());
-        m.header(Icons.PLAYLIST, pl.name(), count(songs.size()) + (pl.phone ? " · on this phone" : ""));
+        m.header(Icons.PLAYLIST, pl.name(), count(songs.size()));
         if (!songs.isEmpty()) art.load(songs.get(0), 160, m::setHeaderArt);
         if (!songs.isEmpty()) {
-            m.item(Icons.PLAY, "Play", () -> { playList(songs, 0, null); recordSource(pl.phone ? PHONE_PLAYLIST : PLAYLIST, String.valueOf(pl.id)); });
             m.item(LibIcons.PLAY_NEXT, "Play next", () -> actions.playNext(songs));
             m.item(LibIcons.ADD_QUEUE, "Add to queue", () -> actions.addToQueue(songs));
         }
-        if (pl.phone) {
-            m.item(LibIcons.ADD_PLAYLIST, "Save to my playlists", () -> actions.saveAs(pl.name(), songs));
-        } else {
-            m.item(LibIcons.EDIT, "Rename", () -> actions.renamePlaylist(pl));
-            if (!songs.isEmpty()) m.item(LibIcons.EXPORT, "Export as M3U file", () -> actions.exportPlaylist(pl.name(), pl.id));
-            m.divider();
-            m.item(LibIcons.DELETE, "Delete playlist", LibSheet.DANGER, () -> actions.deletePlaylist(pl, () -> {
-                Page t = top();
-                if (fromPage && t != null && t.kind == PLAYLIST) back();
-            }));
-        }
+        m.item(LibIcons.EDIT, "Rename", () -> actions.renamePlaylist(pl));
+        m.item(LibIcons.DELETE, "Delete playlist", LibSheet.DANGER, () -> actions.deletePlaylist(pl, () -> {
+            Page t = top();
+            if (fromPage && t != null && t.kind == PLAYLIST) back();
+        }));
         m.show();
     }
 
@@ -730,7 +498,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         LibSheet m = new LibSheet(getContext());
         m.header(LibIcons.MIX, mix.name, count(songs.size()) + " · suggested");
         if (!songs.isEmpty()) art.load(songs.get(0), 160, m::setHeaderArt);
-        m.item(Icons.PLAY, "Play", () -> { playList(songs, 0, null); recordSource(MIX, mix.key); });
         m.item(LibIcons.PLAY_NEXT, "Play next", () -> actions.playNext(songs));
         m.item(LibIcons.ADD_QUEUE, "Add to queue", () -> actions.addToQueue(songs));
         m.item(LibIcons.ADD_PLAYLIST, "Save as playlist", () -> saveMix(mix, false));
@@ -755,25 +522,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         m.title(q);
         m.item(LibIcons.CLOSE, "Remove from history", () -> { recents.remove(q); build(p); });
         m.item(LibIcons.DELETE, "Clear search history", () -> { recents.clear(); build(p); });
-        m.show();
-    }
-
-    private void sortMenu(Page p, String cat, int def) {
-        int by = sortBy(cat, def);
-        boolean rev = sortRev(cat);
-        int[] options = {Sort.BY_TITLE, Sort.BY_ARTIST, Sort.BY_ALBUM, Sort.BY_YEAR, Sort.BY_DATE_ADDED,
-                Sort.BY_DURATION, Sort.BY_TRACK, Sort.BY_PLAY_COUNT, Sort.BY_FILE_NAME};
-        LibSheet m = new LibSheet(getContext());
-        m.title("Sort by");
-        for (int o : options) {
-            m.choice(Sort.LABELS[o], o == by, null, () -> {
-                setSort(cat, o, o == by ? !rev : rev);
-                build(p);
-                p.list.scrollToTop();
-            });
-        }
-        m.divider();
-        m.choice("Reverse order", rev, null, () -> { setSort(cat, by, !rev); build(p); p.list.scrollToTop(); });
         m.show();
     }
 
@@ -838,22 +586,12 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             case FOLDER: buildFolder(p); break;
             case PLAYLISTS: buildPlaylists(p); break;
             case PLAYLIST: buildPlaylist(p); break;
-            case PHONE_PLAYLIST: buildPhonePlaylist(p); break;
             case MIX: buildMix(p); break;
             case QUEUE: buildQueue(p); break;
             case SEARCH: buildSearch(p); break;
             case SETTINGS: buildSettings(p); break;
             case ADHOC: buildAdhoc(p); break;
             default: break;
-        }
-        if (p.selecting) {
-            // a rebuild drops ticks; leave select mode rather than act on stale rows
-            p.selecting = false;
-            p.list.setSelecting(false);
-            if (p == top()) {
-                selBar.setVisibility(GONE);
-                applyInsets(p);
-            }
         }
         List<Row> rows = new ArrayList<>(p.items.size());
         for (Item it : p.items) rows.add(it.row);
@@ -993,16 +731,12 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         it.row = Row.header(title);
         p.items.add(it);
     }
-
     private void buildAllSongs(Page p) {
-        List<Song> all = Library.get().songs();
-        int by = sortBy("songs", Sort.BY_TITLE);
-        List<Song> sorted = Sort.sorted(all, Sort.songs(by, actions.stats()), sortRev("songs"));
-        header(p, "All songs", count(all.size()) + " · " + totalTime(all));
-        for (Song s : sorted) decorate(songItem(p, s, metaFor(s, by)).row, s, by);
-        p.list.setFastScrollMode(fastModeFor(by));
+        List<Song> all = Library.get().songs(); // kept in title order by the library
+        header(p, "All songs", count(all.size()) + " \u00B7 " + totalTime(all));
+        for (Song s : all) songItem(p, s, null);
         playButton(p);
-        if (all.isEmpty()) p.list.setEmpty(Icons.SONG, "No songs", "Songs on this phone show up here.", null, null);
+        if (all.isEmpty()) p.list.setEmpty(Icons.SONG, "No songs", "Songs in your music folders show up here.", null, null);
     }
 
     private void buildRecent(Page p) {
@@ -1101,10 +835,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         }
         if (!n.songs.isEmpty()) {
             if (subs > 0) headerRow(p, "Songs");
-            int by = sortBy("folder", Sort.BY_FILE_NAME);
-                p.list.setFastScrollMode(fastModeFor(by));
-            for (Song s : Sort.sorted(n.songs, Sort.songs(by, actions.stats()), sortRev("folder")))
-                decorate(songItem(p, s, metaFor(s, by)).row, s, by);
+            for (Song s : n.songs) songItem(p, s, null); // file name order
         }
         if (subs > 0 && !n.songs.isEmpty()) p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
         if (n.totalSongs() > 0) h.addButton(Icons.PLAY, "Play", true, () -> playFolder(n));
@@ -1141,15 +872,10 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             }
         }
 
-        loadPhoneLists();
-        if (!phoneLists.isEmpty()) {
-            headerRow(p, "On this phone");
-            for (Playlist pl : phoneLists) playlistItem(p, pl, PHONE_PLAYLIST);
-        }
         p.list.setFastScrollMode(LibraryListView.FAST_NONE);
         p.header.setInfo(mine.isEmpty() ? null : PlaylistStore.count(mine.size()));
         p.header.addButton(LibIcons.PLUS, "New playlist", true, () -> actions.newPlaylist(null, this::openPlaylist));
-        if (mine.isEmpty() && mixes.isEmpty() && phoneLists.isEmpty()) {
+        if (mine.isEmpty() && mixes.isEmpty()) {
             p.list.setEmpty(Icons.PLAYLIST, "No playlists yet",
                     "Make one here, or long-press any song and tap Add to playlist. Mixes of songs you often play together show up here too.",
                     null, null);
@@ -1167,41 +893,12 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         it.click = () -> push(newPage(kind, String.valueOf(pl.id)));
         p.items.add(it);
     }
-
-    private void loadPhoneLists() {
-        Library lib = Library.get();
-        if (phoneListsLoading || phoneListsVersion == lib.version() || !Library.hasPermission(getContext())) return;
-        phoneListsLoading = true;
-        int v = lib.version();
-        Context app = getContext().getApplicationContext();
-        new Thread(() -> {
-            List<Playlist> got = PhonePlaylists.read(app);
-            main.post(() -> {
-                phoneListsLoading = false;
-                phoneListsVersion = v;
-                boolean changed = got.size() != phoneLists.size() || !got.isEmpty();
-                phoneLists = got;
-                if (changed) rebuild(PLAYLISTS, PHONE_PLAYLIST);
-            });
-        }, "phone-playlists").start();
-    }
-
     private Playlist playlistOf(Page p) {
-        if (p.key == null) return null;
-        long id;
-        try { id = Long.parseLong(p.key); } catch (NumberFormatException e) { return null; }
-        if (p.kind == PLAYLIST) return PlaylistStore.get(getContext()).get(id);
-        if (p.kind == PHONE_PLAYLIST) for (Playlist pl : phoneLists) if (pl.id == id) return pl;
-        return null;
+        if (p.key == null || p.kind != PLAYLIST) return null;
+        try { return PlaylistStore.get(getContext()).get(Long.parseLong(p.key)); } catch (NumberFormatException e) { return null; }
     }
 
     private List<Song> songsOfPlaylist(Playlist pl) { return Library.get().songs(pl.songIds()); }
-
-    /** Songs of a user playlist by id, or null (for M3U export). */
-    List<Song> songsOfPlaylistId(long id) {
-        Playlist pl = PlaylistStore.get(getContext()).get(id);
-        return pl == null ? null : songsOfPlaylist(pl);
-    }
 
     private void buildPlaylist(Page p) {
         Playlist pl = playlistOf(p);
@@ -1230,22 +927,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         });
         if (shown == 0) p.list.setEmpty(Icons.PLAYLIST, "No songs yet",
                 "Long-press any song and tap Add to playlist.", null, null);
-    }
-
-    private void buildPhonePlaylist(Page p) {
-        Playlist pl = playlistOf(p);
-        if (pl == null) {
-            header(p, "Playlist", null);
-            p.list.setEmpty(Icons.PLAYLIST, "This playlist is gone", null, null, null);
-            return;
-        }
-        List<Song> songs = songsOfPlaylist(pl);
-        LibPageHeader h = header(p, pl.name(), songs.isEmpty() ? "On this phone" : count(songs.size()) + " · " + totalTime(songs) + " · on this phone");
-        for (Song s : songs) songItem(p, s, null);
-        p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
-        playButton(p);
-        if (!songs.isEmpty()) h.addButton(LibIcons.ADD_PLAYLIST, "Save to my playlists", false, () -> actions.saveAs(pl.name(), songs));
-        if (songs.isEmpty()) p.list.setEmpty(Icons.PLAYLIST, "No songs here", "Its songs are not on this phone.", null, null);
     }
 
     private void buildMix(Page p) {
@@ -1434,14 +1115,13 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     }
 
     // ---------------- settings ----------------
-
+    /** Music folders: the folders the library reads, add and remove. */
     private void buildSettings(Page p) {
         Context c = getContext();
-        header(p, "Library settings", null);
+        header(p, "Music folders", "Only songs inside these folders are in the library.");
         p.list.setFastScrollMode(LibraryListView.FAST_NONE);
-        headerRow(p, "Music folders");
         for (String path : MusicFolders.get(c)) {
-            Row r = new Row(MusicFolders.label(path), path, null, Row.ALBUM, null);
+            Row r = new Row(MusicFolders.label(path), shortPath(path), null, Row.ALBUM, null);
             r.style = Row.SMALL;
             r.icon = Icons.FOLDER;
             Item it = new Item();
@@ -1449,107 +1129,13 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             it.click = () -> actions.removeMusicFolder(path);
             p.items.add(it);
         }
-        settingRow(p, LibIcons.PLUS, "Add music folder", "Pick a folder with the system picker", actions::pickMusicFolder);
-        headerRow(p, "Songs");
-        int min = Prefs.integer(c, Prefs.MIN_SONG_MS, 30000);
-        settingRow(p, LibIcons.TIMER, "Hide short songs", min <= 0 ? "Off" : "Under " + seconds(min), () -> {
-            LibSheet m = new LibSheet(c);
-            m.title("Hide songs shorter than");
-            int[] opts = {0, 10000, 30000, 60000, 120000};
-            for (int o : opts) m.choice(o == 0 ? "Don't hide" : seconds(o), o == min, null, () -> {
-                Prefs.get(c).edit().putInt(Prefs.MIN_SONG_MS, o).apply();
-                Library.get().reload(c, null);
-                build(p);
-            });
-            m.show();
-        });
-        Library lib = Library.get();
-        settingRow(p, LibIcons.RESCAN, "Scan for new music", lib.isLoaded() ? count(lib.songs().size())
-                + (lib.hiddenCount() > 0 ? " · " + lib.hiddenCount() + " hidden" : "") : "", () ->
-                Library.get().reload(c, () -> actions.toast(Library.get().songs().size() + " songs found")));
-        headerRow(p, "Hidden folders");
-        Set<String> ex = Prefs.get(c).getStringSet(Prefs.EXCLUDED_FOLDERS, Collections.emptySet());
-        ArrayList<String> sorted = new ArrayList<>(ex);
-        Collections.sort(sorted);
-        for (String path : sorted) {
-            String name = path.substring(path.lastIndexOf('/') + 1);
-            Row r = new Row(name, shortPath(path), null, Row.ALBUM, null);
-            r.style = Row.SMALL;
-            r.icon = LibIcons.EXCLUDE;
-            Item it = new Item();
-            it.row = r;
-            it.click = () -> LibSheet.confirm(c, "Show “" + name + "” again?",
-                    "Its songs come back to the library.", "Show again", false, () -> actions.includeFolder(path));
-            p.items.add(it);
-        }
-        if (sorted.isEmpty()) {
-            Row r = new Row("None", "Long-press a folder and tap Hide folder", null, Row.ALBUM, null);
-            r.style = Row.TEXT_ONLY;
-            Item it = new Item();
-            it.row = r;
-            it.click = () -> { };
-            p.items.add(it);
-        }
-    }
-
-    private void settingRow(Page p, int icon, String title, String value, Runnable click) {
-        Row r = new Row(title, value, null, Row.ALBUM, null);
-        r.style = Row.SMALL;
-        r.icon = icon;
-        Item it = new Item();
-        it.row = r;
-        it.click = click;
-        p.items.add(it);
+        p.header.addButton(LibIcons.PLUS, "Add folder", true, actions::pickMusicFolder);
+        if (p.items.isEmpty()) p.list.setEmpty(Icons.FOLDER, "No music folder yet", "Add the folder that holds your songs.", null, null);
     }
 
     // =====================================================================================
     // Sorting
     // =====================================================================================
-
-    private int sortBy(String cat, int def) { return prefs().getInt("sort_" + cat, def); }
-
-    private boolean sortRev(String cat) { return prefs().getBoolean("sort_" + cat + "_rev", false); }
-
-    private void setSort(String cat, int by, boolean rev) {
-        prefs().edit().putInt("sort_" + cat, by).putBoolean("sort_" + cat + "_rev", rev).apply();
-    }
-
-    /** Meta line for a song in a list sorted by `by` (shows what the list is sorted on when it is not obvious). */
-    private String metaFor(Song s, int by) {
-        switch (by) {
-            case Sort.BY_ALBUM: return s.album + " · " + formatTime(s.duration);
-            case Sort.BY_YEAR: return (s.year > 0 ? s.year + " · " : "") + formatTime(s.duration);
-            case Sort.BY_DATE_ADDED: return shortDate(s.dateAdded * 1000) + " · " + formatTime(s.duration);
-            case Sort.BY_PLAY_COUNT: {
-                int n = actions.stats().count(s.id);
-                return (n == 0 ? "Not played" : n + (n == 1 ? " play" : " plays")) + " · " + formatTime(s.duration);
-            }
-            case Sort.BY_FILE_NAME: return s.fileName();
-            case Sort.BY_TRACK: return (s.track > 0 ? "Track " + s.track + " · " : "") + formatTime(s.duration);
-            default: return formatTime(s.duration);
-        }
-    }
-
-    /** Tells the fast scroller what the row is sorted on: a letter key for text sorts, a label for the others. */
-    private void decorate(Row r, Song s, int by) {
-        switch (by) {
-            case Sort.BY_ARTIST: r.sortKey = s.artist; break;
-            case Sort.BY_ALBUM: r.sortKey = s.album; break;
-            case Sort.BY_FILE_NAME: r.sortKey = s.fileName(); break;
-            case Sort.BY_YEAR: r.scrollLabel = s.year > 0 ? String.valueOf(s.year) : "?"; break;
-            case Sort.BY_DATE_ADDED: r.scrollLabel = shortDate(s.dateAdded * 1000); break;
-            case Sort.BY_DURATION: r.scrollLabel = formatTime(s.duration); break;
-            case Sort.BY_TRACK: r.scrollLabel = s.track > 0 ? String.valueOf(s.track) : "?"; break;
-            case Sort.BY_PLAY_COUNT: r.scrollLabel = String.valueOf(actions.stats().count(s.id)); break;
-            default: break;
-        }
-    }
-
-    /** Letter bar for text sorts, plain thumb (with the sort value as popup) for the others. */
-    private static int fastModeFor(int by) {
-        return by == Sort.BY_TITLE || by == Sort.BY_ARTIST || by == Sort.BY_ALBUM || by == Sort.BY_FILE_NAME
-                ? LibraryListView.FAST_AUTO : LibraryListView.FAST_THUMB;
-    }
 
     // =====================================================================================
     // Helpers
@@ -1582,11 +1168,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     }
 
     private static String count(int n) { return n + (n == 1 ? " song" : " songs"); }
-
-    private static String seconds(int ms) {
-        int s = ms / 1000;
-        return s >= 60 && s % 60 == 0 ? (s / 60) + " min" : s + " s";
-    }
 
     private static String shortPath(String path) {
         String p = path;

@@ -1,7 +1,5 @@
 package dev.player.library;
 
-import android.content.ContentResolver;
-import android.content.ContentUris;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -9,11 +7,11 @@ import android.media.MediaMetadataRetriever;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
-import android.provider.MediaStore;
 import android.util.LruCache;
-import android.util.Size;
 
+import java.io.File;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.concurrent.LinkedBlockingDeque;
@@ -105,39 +103,99 @@ public final class ArtLoader {
     public void clear() {
         cache.evictAll();
         synchronized (missing) { missing.clear(); }
+        synchronized (folderCover) { folderCover.clear(); }
     }
 
+    /** Art belongs to the song, never to the album group: many songs share one MediaStore album. */
     private static String key(Song s, int size) {
-        return (s.albumId > 0 ? "a" + s.albumId : "s" + s.id) + "@" + size;
+        return "s" + s.id + "@" + size;
     }
 
+    private static final String[] COVER_NAMES = {"cover", "folder", "front", "albumart"};
+    /** Folder path -> its cover image file, or "" when it has none. */
+    private final HashMap<String, String> folderCover = new HashMap<>();
+
+    /** The song's own embedded picture, else a cover/folder/front/albumart image in its folder, else null. */
     private Bitmap decode(Song s, int size) {
-        ContentResolver cr = app.getContentResolver();
-        Size want = new Size(size, size);
-        try {
-            return cr.loadThumbnail(ContentUris.withAppendedId(
-                    MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, s.albumId), want, null);
-        } catch (Exception ignored) { }
-        try {
-            return cr.loadThumbnail(s.uri(), want, null);
-        } catch (Exception ignored) { }
+        Bitmap b = embedded(s, size);
+        if (b != null) return b;
+        String cover = coverFile(s.folder);
+        if (cover.isEmpty()) return null;
+        String fk = "f" + cover + "@" + size;
+        Bitmap hit = cache.get(fk);
+        if (hit != null) return hit;
+        b = decodeFile(cover, size);
+        if (b != null) cache.put(fk, b);
+        return b;
+    }
+
+    private Bitmap embedded(Song s, int size) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
-            r.setDataSource(app, s.uri());
+            if (s.isExternal() || s.path.isEmpty()) r.setDataSource(app, s.uri());
+            else {
+                try { r.setDataSource(s.path); } catch (RuntimeException e) { r.setDataSource(app, s.uri()); }
+            }
             byte[] data = r.getEmbeddedPicture();
             if (data == null) return null;
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
-            int sample = 1;
-            while (Math.min(o.outWidth, o.outHeight) / (sample * 2) >= size) sample *= 2;
             o.inJustDecodeBounds = false;
-            o.inSampleSize = sample;
+            o.inSampleSize = sample(o.outWidth, o.outHeight, size);
             return BitmapFactory.decodeByteArray(data, 0, data.length, o);
         } catch (Exception e) {
             return null;
         } finally {
             try { r.release(); } catch (Exception ignored) { }
         }
+    }
+
+    /** Path of the folder's cover image ("" if none); looked up once per folder. */
+    private String coverFile(String folder) {
+        synchronized (folderCover) {
+            String c = folderCover.get(folder);
+            if (c != null) return c;
+        }
+        String found = "";
+        File[] files = null;
+        try { files = new File(folder).listFiles(); } catch (SecurityException ignored) { }
+        if (files != null) {
+            outer:
+            for (String want : COVER_NAMES) {
+                for (File f : files) {
+                    String n = f.getName().toLowerCase(Locale.ROOT);
+                    int dot = n.lastIndexOf('.');
+                    if (dot <= 0) continue;
+                    String base = n.substring(0, dot), ext = n.substring(dot + 1);
+                    if (base.equals(want) && (ext.equals("jpg") || ext.equals("jpeg") || ext.equals("png")) && f.isFile()) {
+                        found = f.getAbsolutePath();
+                        break outer;
+                    }
+                }
+            }
+        }
+        synchronized (folderCover) { folderCover.put(folder, found); }
+        return found;
+    }
+
+    private static Bitmap decodeFile(String path, int size) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, o);
+            if (o.outWidth <= 0) return null;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample(o.outWidth, o.outHeight, size);
+            return BitmapFactory.decodeFile(path, o);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static int sample(int w, int h, int size) {
+        int sample = 1;
+        while (Math.min(w, h) / (sample * 2) >= size) sample *= 2;
+        return sample;
     }
 }

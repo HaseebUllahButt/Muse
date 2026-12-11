@@ -1,37 +1,38 @@
 package dev.player;
 
 import android.app.Activity;
-import android.app.PendingIntent;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
-import android.database.Cursor;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
-import android.provider.OpenableColumns;
-import android.text.format.DateUtils;
-import android.text.format.Formatter;
+import android.provider.Settings;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.File;
 import java.lang.ref.WeakReference;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -40,31 +41,32 @@ import dev.player.library.MusicFolders;
 import dev.player.library.Song;
 import dev.player.library.Stats;
 import dev.player.playback.Player;
-import dev.player.playlists.M3u;
 import dev.player.playlists.Playlist;
 import dev.player.playlists.PlaylistStore;
+import dev.player.ui.Icons;
 import dev.player.ui.LibIcons;
 import dev.player.ui.LibSheet;
 import dev.player.ui.Ui;
 
-/** What the library's menus do: queue edits, playlists, likes, song info, share, delete and M3U files. */
+/** What the library's menus do: queue edits, playlists, likes, instant delete with Undo, music folders. */
 final class LibraryActions {
     private static final String TAG = "LibraryActions";
-    static final int REQ_PERMS = 1, REQ_DELETE = 0x4C01, REQ_IMPORT = 0x4C02, REQ_EXPORT = 0x4C03;
+    static final int REQ_PERMS = 1;
+    private static final long UNDO_MS = 4000;
 
-    /** Waiting for the system's answer (kept static: the activity result can come after a rebuild). */
-    private static List<Song> pendingDelete;
-    private static long pendingExport = -1;
     private static WeakReference<LibraryPages> owner = new WeakReference<>(null);
 
     private final Context c;
     private final LibraryPages pages;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private PopupWindow undoBar;
+    private Runnable pendingCommit;
 
     LibraryActions(LibraryPages pages) {
         this.pages = pages;
         this.c = pages.getContext();
         owner = new WeakReference<>(pages);
+        commitLeftovers();
     }
 
     private Player player() { return Player.get(); }
@@ -111,7 +113,7 @@ final class LibraryActions {
         s.title(list.size() == 1 ? "Add to playlist" : "Add " + list.size() + " songs to playlist");
         s.item(LibIcons.PLUS, "New playlist", () -> newPlaylist(list, null));
         for (Playlist p : store().all()) {
-            s.item(dev.player.ui.Icons.PLAYLIST, p.name(), () -> {
+            s.item(Icons.PLAYLIST, p.name(), () -> {
                 int added = store().add(p, list);
                 if (added == 0) toast("Already in " + p.name());
                 else toast((added == 1 ? "Added to " : added + " songs added to ") + p.name());
@@ -152,38 +154,6 @@ final class LibraryActions {
         return p;
     }
 
-    /** Opens the system's file picker to save the playlist as an M3U file. */
-    void exportPlaylist(String name, long playlistId) {
-        Activity a = activity();
-        if (a == null) return;
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("audio/x-mpegurl");
-        i.putExtra(Intent.EXTRA_TITLE, name.replaceAll("[\\\\/:*?\"<>|]", "_") + ".m3u");
-        pendingExport = playlistId;
-        try {
-            a.startActivityForResult(i, REQ_EXPORT);
-        } catch (RuntimeException e) {
-            toast("No app can save files here");
-        }
-    }
-
-    /** Opens the system's file picker to read an M3U file. */
-    void importM3u() {
-        Activity a = activity();
-        if (a == null) return;
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"audio/x-mpegurl", "audio/mpegurl", "application/x-mpegurl",
-                "application/vnd.apple.mpegurl", "audio/m3u", "text/plain", "application/octet-stream"});
-        try {
-            a.startActivityForResult(i, REQ_IMPORT);
-        } catch (RuntimeException e) {
-            toast("No app can open files here");
-        }
-    }
-
     // ---------------- likes ----------------
 
     void toggleLike(Song s) {
@@ -193,127 +163,85 @@ final class LibraryActions {
         toast(now ? "Added to Liked songs" : "Removed from Liked songs");
     }
 
-    void like(List<Song> songs) {
-        int n = 0;
-        for (Song s : library(songs)) if (!stats().isLiked(s.id)) { stats().setLiked(s.id, true); n++; }
-        toast(n == 0 ? "Already liked" : n == 1 ? "Added to Liked songs" : n + " songs added to Liked songs");
-    }
+    // ---------------- delete (instant, with Undo) ----------------
 
-    // ---------------- song info ----------------
-
-    void showInfo(Song s) {
-        LibSheet sheet = new LibSheet(c);
-        sheet.title(s.title);
-        LinearLayout box = new LinearLayout(c);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(Ui.dpi(24), Ui.dpi(4), Ui.dpi(24), Ui.dpi(12));
-        pair(box, "Artist", s.artist);
-        pair(box, "Album", s.album);
-        if (!s.albumArtist.equals(s.artist)) pair(box, "Album artist", s.albumArtist);
-        if (!s.genre.isEmpty()) pair(box, "Genre", s.genre);
-        if (s.year > 0) pair(box, "Year", String.valueOf(s.year));
-        if (s.track > 0) pair(box, "Track", (s.disc > 0 ? s.disc + "-" : "") + s.track);
-        pair(box, "Length", LibraryPages.formatTime(s.duration));
-        String fmt = s.format();
-        if (s.bitrate > 0) fmt += (fmt.isEmpty() ? "" : " · ") + Math.round(s.bitrate / 1000f) + " kbps";
-        if (!fmt.isEmpty()) pair(box, "Format", fmt);
-        if (s.size > 0) pair(box, "Size", Formatter.formatShortFileSize(c, s.size));
-        if (s.dateAdded > 0) pair(box, "Added", DateUtils.formatDateTime(c, s.dateAdded * 1000,
-                DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_SHOW_YEAR));
-        if (!s.isExternal()) {
-            int plays = stats().count(s.id);
-            long last = stats().lastPlayed(s.id);
-            pair(box, "Plays", plays == 0 ? "Not played yet" : plays + (plays == 1 ? " time" : " times")
-                    + (last > 0 ? ", last " + DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(),
-                    DateUtils.MINUTE_IN_MILLIS).toString().toLowerCase(Locale.ROOT) : ""));
-        }
-        pair(box, "File", s.path);
-        sheet.custom(box);
-        sheet.show();
-    }
-
-    private void pair(LinearLayout box, String k, String v) {
-        LinearLayout r = new LinearLayout(c);
-        r.setPadding(0, Ui.dpi(7), 0, Ui.dpi(7));
-        TextView kt = new TextView(c);
-        kt.setText(k);
-        kt.setTextColor(Ui.TEXT_META);
-        kt.setTextSize(13);
-        r.addView(kt, new LinearLayout.LayoutParams(Ui.dpi(96), ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView vt = new TextView(c);
-        vt.setText(v);
-        vt.setTextColor(Ui.TEXT_PRIMARY);
-        vt.setTextSize(14);
-        vt.setTextIsSelectable(true);
-        vt.setGravity(Gravity.START);
-        r.addView(vt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        box.addView(r);
-    }
-
-    // ---------------- share ----------------
-
-    void share(List<Song> songs) {
-        List<Song> list = library(songs);
-        if (list.isEmpty()) { toast("This song can't be shared"); return; }
-        Intent i;
-        if (list.size() == 1) {
-            Song s = list.get(0);
-            i = new Intent(Intent.ACTION_SEND);
-            i.setType(s.mime.isEmpty() ? "audio/*" : s.mime);
-            i.putExtra(Intent.EXTRA_STREAM, s.uri());
-            i.putExtra(Intent.EXTRA_TITLE, s.title);
-        } else {
-            i = new Intent(Intent.ACTION_SEND_MULTIPLE);
-            i.setType("audio/*");
-            ArrayList<Uri> uris = new ArrayList<>();
-            for (Song s : list) uris.add(s.uri());
-            i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
-        }
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try {
-            c.startActivity(Intent.createChooser(i, list.size() == 1 ? "Share song" : "Share " + list.size() + " songs"));
-        } catch (RuntimeException e) {
-            toast("No app to share with");
-        }
-    }
-
-    // ---------------- delete ----------------
-
-    /** Confirms, then asks the system to delete the files (Android shows its own prompt too). */
+    /**
+     * Deletes at once, no question. The files move to the app's trash and the songs leave the library, queue and
+     * lists; an Undo bar stays for 4 s, then the files and their MediaStore rows are removed for good. The first
+     * time, Android's "All files access" screen opens instead, since deleting without a prompt needs it.
+     */
     void delete(List<Song> songs) {
         List<Song> list = library(songs);
         if (list.isEmpty()) { toast("This song can't be deleted here"); return; }
-        String title = list.size() == 1 ? "Delete this song?" : "Delete " + list.size() + " songs?";
-        String msg = list.size() == 1
-                ? "“" + list.get(0).title + "” will be removed from this phone. This can't be undone."
-                : "These files will be removed from this phone. This can't be undone.";
-        LibSheet.confirm(c, title, msg, "Delete", true, () -> requestDelete(list));
-    }
-
-    private void requestDelete(List<Song> list) {
-        Activity a = activity();
-        if (a == null) return;
-        ArrayList<Uri> uris = new ArrayList<>();
-        for (Song s : list) uris.add(s.uri());
-        try {
-            PendingIntent pi = MediaStore.createDeleteRequest(c.getContentResolver(), uris);
-            pendingDelete = new ArrayList<>(list);
-            a.startIntentSenderForResult(pi.getIntentSender(), REQ_DELETE, null, 0, 0, 0);
-        } catch (Exception e) {
-            Log.w(TAG, "delete request failed", e);
-            pendingDelete = null;
-            toast("Can't delete these files");
+        if (!Environment.isExternalStorageManager()) {
+            toast("Allow “All files access” once, then deleting is instant");
+            try {
+                c.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.fromParts("package", c.getPackageName(), null)));
+            } catch (RuntimeException e) {
+                try { c.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); } catch (RuntimeException ignored) { }
+            }
+            return;
         }
+        if (pendingCommit != null) { main.removeCallbacks(pendingCommit); pendingCommit.run(); }
+
+        File trashDir = trashDir();
+        ArrayList<String[]> moved = new ArrayList<>(); // {id, original, trash or ""}
+        HashSet<Long> ids = new HashSet<>();
+        for (Song s : list) {
+            File f = new File(s.path);
+            File t = trashDir == null ? null : new File(trashDir, s.id + "_" + f.getName());
+            boolean ok = t != null && f.renameTo(t);
+            moved.add(new String[] {String.valueOf(s.id), s.path, ok ? t.getAbsolutePath() : ""});
+            ids.add(s.id);
+        }
+        saveTrash(moved);
+        removeFromQueue(ids);
+        Library.get().hideForDelete(c, ids);
+
+        Runnable commit = new Runnable() {
+            @Override public void run() {
+                if (pendingCommit != this) return;
+                pendingCommit = null;
+                hideUndo();
+                commit(moved, ids);
+            }
+        };
+        pendingCommit = commit;
+        main.postDelayed(commit, UNDO_MS);
+        showUndo(list.size() == 1 ? "Deleted" : list.size() + " songs deleted", () -> {
+            if (pendingCommit != commit) return;
+            main.removeCallbacks(commit);
+            pendingCommit = null;
+            for (String[] m : moved) {
+                if (!m[2].isEmpty() && !new File(m[2]).renameTo(new File(m[1]))) Log.w(TAG, "undo: cannot move back " + m[1]);
+            }
+            saveTrash(new ArrayList<>());
+            Library.get().unhide(c, ids);
+        });
     }
 
-    /** After a delete: take the songs out of the queue and playlists, then rescan. */
-    private void afterDelete(List<Song> gone) {
-        HashSet<Long> ids = new HashSet<>();
-        for (Song s : gone) ids.add(s.id);
-        // the files may still be listed if the user said no; only clean up what is really gone
-        Set<Long> still = existing(ids);
-        ids.removeAll(still);
-        if (ids.isEmpty()) { toast("Nothing was deleted"); return; }
+    /** Removes the files and MediaStore rows for good, then cleans playlists and likes. */
+    private void commit(List<String[]> moved, Set<Long> ids) {
+        ContentResolver cr = c.getContentResolver();
+        ArrayList<String> rescan = new ArrayList<>();
+        for (String[] m : moved) {
+            File f = new File(m[2].isEmpty() ? m[1] : m[2]);
+            if (f.exists() && !f.delete()) Log.w(TAG, "cannot delete " + f);
+            try {
+                cr.delete(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, Long.parseLong(m[0])), null, null);
+            } catch (RuntimeException e) {
+                rescan.add(m[1]); // the file is gone; scanning its path drops the row
+            }
+        }
+        if (!rescan.isEmpty()) MediaScannerConnection.scanFile(c, rescan.toArray(new String[0]), null, null);
+        for (Playlist pl : store().all()) store().removeSongs(pl, ids);
+        for (Long id : ids) stats().setLiked(id, false);
+        saveTrash(new ArrayList<>());
+        Library.get().unhide(c, ids);
+    }
+
+    private void removeFromQueue(Set<Long> ids) {
         Player p = player();
         List<Song> q = p.getQueue();
         boolean currentGone = false;
@@ -323,45 +251,77 @@ final class LibraryActions {
             p.removeQueueItem(i);
         }
         if (currentGone && p.getIndex() >= 0) p.removeQueueItem(p.getIndex());
-        for (Playlist pl : store().all()) store().removeSongs(pl, ids);
-        for (Long id : ids) stats().setLiked(id, false);
-        toast(ids.size() == 1 ? "Song deleted" : ids.size() + " songs deleted");
-        Library.get().reload(c, null);
     }
 
-    private Set<Long> existing(Set<Long> ids) {
-        HashSet<Long> out = new HashSet<>();
-        StringBuilder sel = new StringBuilder(MediaStore.Audio.Media._ID + " IN (");
-        int n = 0;
-        for (Long id : ids) { sel.append(n++ == 0 ? "" : ",").append(id); }
-        sel.append(')');
-        try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                new String[] {MediaStore.Audio.Media._ID}, sel.toString(), null, null)) {
-            if (q != null) while (q.moveToNext()) out.add(q.getLong(0));
-        } catch (RuntimeException e) {
-            Log.w(TAG, "check after delete failed", e);
+    private File trashDir() {
+        File base = c.getExternalFilesDir(null);
+        if (base == null) return null;
+        File t = new File(base, ".trash");
+        return t.isDirectory() || t.mkdirs() ? t : null;
+    }
+
+    /** Remembers files waiting in the trash, so a crash before the 4 s are up still finishes the delete. */
+    private void saveTrash(List<String[]> moved) {
+        HashSet<String> set = new HashSet<>();
+        for (String[] m : moved) set.add(m[0] + "\n" + m[1] + "\n" + m[2]);
+        prefs().edit().putStringSet("trash", set).apply();
+    }
+
+    private void commitLeftovers() {
+        Set<String> set = prefs().getStringSet("trash", null);
+        if (set == null || set.isEmpty() || !Environment.isExternalStorageManager()) return;
+        ArrayList<String[]> moved = new ArrayList<>();
+        HashSet<Long> ids = new HashSet<>();
+        for (String e : set) {
+            String[] m = e.split("\n", -1);
+            if (m.length != 3) continue;
+            try { ids.add(Long.parseLong(m[0])); moved.add(m); } catch (NumberFormatException ignored) { }
         }
-        return out;
+        main.post(() -> commit(moved, ids));
     }
 
-    // ---------------- folders ----------------
+    private SharedPreferences prefs() { return c.getSharedPreferences("library_ui", Context.MODE_PRIVATE); }
 
-    void excludeFolder(String path, String name) {
-        LibSheet.confirm(c, "Hide “" + name + "”?",
-                "Songs in this folder and its sub-folders leave the library. You can bring them back in Library settings.",
-                "Hide folder", false, () -> {
-                    Set<String> set = new LinkedHashSet<>(Prefs.get(c).getStringSet(Prefs.EXCLUDED_FOLDERS, new HashSet<>()));
-                    set.add(path);
-                    Prefs.get(c).edit().putStringSet(Prefs.EXCLUDED_FOLDERS, set).apply();
-                    Library.get().reload(c, () -> toast("Folder hidden"));
-                });
+    private void showUndo(String msg, Runnable undo) {
+        hideUndo();
+        LinearLayout bar = new LinearLayout(c);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(Ui.dpi(20), 0, Ui.dpi(6), 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(24));
+        bg.setColor(0xFF2A2A2A);
+        bar.setBackground(bg);
+        TextView t = new TextView(c);
+        t.setText(msg);
+        t.setTextColor(Ui.TEXT_PRIMARY);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView u = new TextView(c);
+        u.setText("Undo");
+        u.setTextColor(Ui.TEXT_PRIMARY);
+        u.setTypeface(Typeface.DEFAULT_BOLD);
+        u.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        u.setGravity(Gravity.CENTER);
+        u.setPadding(Ui.dpi(16), 0, Ui.dpi(16), 0);
+        u.setOnClickListener(v -> { hideUndo(); undo.run(); });
+        bar.addView(u, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dpi(48)));
+        View root = pages.getRootView();
+        int width = root.getWidth() > 0 ? root.getWidth() - Ui.dpi(32) : ViewGroup.LayoutParams.MATCH_PARENT;
+        PopupWindow w = new PopupWindow(bar, width, Ui.dpi(48), false);
+        w.setBackgroundDrawable(new ColorDrawable(0));
+        w.setAnimationStyle(android.R.style.Animation_Toast);
+        try {
+            w.showAtLocation(root, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, pages.undoOffset());
+            undoBar = w;
+        } catch (RuntimeException e) {
+            toast(msg);
+        }
     }
 
-    void includeFolder(String path) {
-        Set<String> set = new LinkedHashSet<>(Prefs.get(c).getStringSet(Prefs.EXCLUDED_FOLDERS, new HashSet<>()));
-        if (set.remove(path)) {
-            Prefs.get(c).edit().putStringSet(Prefs.EXCLUDED_FOLDERS, set).apply();
-            Library.get().reload(c, () -> toast("Folder is back in the library"));
+    private void hideUndo() {
+        if (undoBar != null) {
+            try { undoBar.dismiss(); } catch (RuntimeException ignored) { }
+            undoBar = null;
         }
     }
 
@@ -380,7 +340,7 @@ final class LibraryActions {
 
     void removeMusicFolder(String path) {
         boolean last = MusicFolders.get(c).size() == 1;
-        LibSheet.confirm(c, "Remove \u201C" + MusicFolders.label(path) + "\u201D?",
+        LibSheet.confirm(c, "Remove “" + MusicFolders.label(path) + "”?",
                 last ? "Its songs leave the library. With no music folder the library is empty until you choose one."
                      : "Its songs leave the library. The files stay on the phone.",
                 "Remove", false, () -> MusicFolders.remove(c, path));
@@ -392,104 +352,29 @@ final class LibraryActions {
     void askPermission() {
         Activity a = activity();
         if (a == null) return;
-        boolean asked = Prefs.get(c).getBoolean("lib_perm_asked", false);
+        boolean asked = prefs().getBoolean("perm_asked", false);
         if (asked && !a.shouldShowRequestPermissionRationale(Library.permission())) {
-            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", c.getPackageName(), null));
-            try { a.startActivity(i); } catch (RuntimeException ignored) { }
+            try {
+                a.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", c.getPackageName(), null)));
+            } catch (RuntimeException ignored) { }
             toast("Allow “Music and audio” in Permissions");
             return;
         }
-        Prefs.get(c).edit().putBoolean("lib_perm_asked", true).apply();
+        prefs().edit().putBoolean("perm_asked", true).apply();
         a.requestPermissions(new String[] {Library.permission()}, REQ_PERMS);
     }
 
     // ---------------- activity results ----------------
 
+    /** The music-folder picker's answer. */
     static boolean onActivityResult(int req, int res, Intent data) {
-        if (req != REQ_DELETE && req != REQ_IMPORT && req != REQ_EXPORT && req != MusicFolders.REQ_PICK) return false;
+        if (req != MusicFolders.REQ_PICK) return false;
         LibraryPages p = owner.get();
-        if (req == MusicFolders.REQ_PICK) {
-            if (res != Activity.RESULT_OK || data == null) return true;
-            Context ctx = p != null ? p.getContext() : null;
-            if (ctx == null) return true;
-            if (MusicFolders.handleResult(ctx, data)) p.actions().toast("Music folder added");
-            else p.actions().toast("Pick a folder on the phone storage or an SD card");
-            return true;
-        }
-        if (p == null) return true;
-        LibraryActions a = p.actions();
-        if (req == REQ_DELETE) {
-            List<Song> list = pendingDelete;
-            pendingDelete = null;
-            if (list == null) return true;
-            if (res == Activity.RESULT_OK) a.afterDelete(list); else a.toast("Nothing was deleted");
-        } else if (req == REQ_EXPORT) {
-            long id = pendingExport;
-            pendingExport = -1;
-            if (res == Activity.RESULT_OK && data != null && data.getData() != null) a.writeExport(id, data.getData());
-        } else if (res == Activity.RESULT_OK && data != null && data.getData() != null) {
-            a.readImport(data.getData());
-        }
+        if (p == null || res != Activity.RESULT_OK || data == null) return true;
+        if (MusicFolders.handleResult(p.getContext(), data)) p.actions().toast("Music folder added");
+        else p.actions().toast("Pick a folder on the phone storage or an SD card");
         return true;
-    }
-
-    private void writeExport(long id, Uri uri) {
-        List<Song> songs = pages.songsOfPlaylistId(id);
-        if (songs == null) { toast("Playlist not found"); return; }
-        String text = M3u.write(songs);
-        ContentResolver cr = c.getContentResolver();
-        new Thread(() -> {
-            boolean ok;
-            try (OutputStream out = cr.openOutputStream(uri, "wt")) {
-                out.write(text.getBytes(StandardCharsets.UTF_8));
-                ok = true;
-            } catch (Exception e) {
-                Log.w(TAG, "export failed", e);
-                ok = false;
-            }
-            boolean done = ok;
-            main.post(() -> toast(done ? "Saved " + songs.size() + (songs.size() == 1 ? " song" : " songs") : "Could not save the file"));
-        }, "m3u-export").start();
-    }
-
-    private void readImport(Uri uri) {
-        ContentResolver cr = c.getContentResolver();
-        new Thread(() -> {
-            String text = null, name = "Imported playlist";
-            try (Cursor q = cr.query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                if (q != null && q.moveToFirst() && q.getString(0) != null) {
-                    name = q.getString(0);
-                    int dot = name.lastIndexOf('.');
-                    if (dot > 0) name = name.substring(0, dot);
-                }
-            } catch (RuntimeException ignored) { }
-            try (InputStream in = cr.openInputStream(uri)) {
-                ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                byte[] b = new byte[8192];
-                int n, total = 0;
-                while ((n = in.read(b)) > 0 && total < 4 << 20) { buf.write(b, 0, n); total += n; }
-                text = buf.toString("UTF-8");
-            } catch (Exception e) {
-                Log.w(TAG, "import failed", e);
-            }
-            String t = text, nm = name;
-            main.post(() -> finishImport(t, nm));
-        }, "m3u-import").start();
-    }
-
-    private void finishImport(String text, String name) {
-        if (text == null) { toast("Could not read the file"); return; }
-        M3u.Parsed parsed = M3u.parse(text, Library.get());
-        if (parsed.songs.isEmpty()) {
-            toast(parsed.missing > 0 ? "None of its " + parsed.missing + " songs are on this phone" : "No songs in this file");
-            return;
-        }
-        Playlist p = store().create(name);
-        store().setSongs(p, parsed.songs);
-        toast("Imported " + parsed.songs.size() + (parsed.songs.size() == 1 ? " song" : " songs")
-                + (parsed.missing > 0 ? ", " + parsed.missing + " not found" : ""));
-        pages.openPlaylist(p);
     }
 
     // ---------------- helpers ----------------

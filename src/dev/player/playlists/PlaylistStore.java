@@ -85,7 +85,7 @@ public final class PlaylistStore {
 
     /** Makes a new empty playlist (the name is made unique). */
     public Playlist create(String name) {
-        Playlist p = new Playlist(nextId++, uniqueName(name), false);
+        Playlist p = new Playlist(nextId++, uniqueName(name));
         p.created = p.modified = System.currentTimeMillis();
         lists.add(p);
         changed();
@@ -160,7 +160,7 @@ public final class PlaylistStore {
             if (arr == null) return;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
-                Playlist p = new Playlist(o.getLong("id"), o.optString("name", "Playlist"), false);
+                Playlist p = new Playlist(o.getLong("id"), o.optString("name", "Playlist"));
                 p.created = o.optLong("created");
                 p.modified = o.optLong("modified");
                 JSONArray ids = o.optJSONArray("songs");

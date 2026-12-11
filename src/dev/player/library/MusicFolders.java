@@ -121,6 +121,34 @@ public final class MusicFolders {
         return false;
     }
 
+    private static final String[] JUNK_FOLDERS = {"whatsapp", "voice notes", "voicenotes", "voice_notes", "recordings",
+            "call", "calls", "telegram audio"};
+
+    /**
+     * True for files that are never music: voice notes, call and screen recordings, chat audio. Checks the file
+     * name start (AUD-, PTT-, REC, Call, Voice, VID-) and every folder name on the path.
+     */
+    public static boolean isJunk(String path) {
+        if (path == null) return true;
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        int slash = lower.lastIndexOf('/');
+        String name = lower.substring(slash + 1);
+        if (name.startsWith("aud-") || name.startsWith("ptt-") || name.startsWith("vid-")) return true;
+        // recorder-style names only, so songs like "Reckless" or "Call Me Maybe" stay
+        if (name.matches("(rec|call|voice)[ _\\-]?[0-9].*") || name.matches("(rec|call|voice)[_\\-].*")
+                || name.matches("(recording|call recording|call with|call from|voice note|voice message|voice recording).*"))
+            return true;
+        String[] parts = lower.substring(0, Math.max(0, slash)).split("/");
+        for (String part : parts) {
+            if (part.isEmpty()) continue;
+            if (part.contains("whatsapp") || part.contains("telegram audio")) return true;
+            for (String j : JUNK_FOLDERS) if (part.equals(j)) return true;
+            if (part.startsWith("call recording") || part.startsWith("voice recorder") || part.equals("voice recordings"))
+                return true;
+        }
+        return false;
+    }
+
     /** Short label for a folder path: "Music", "Music/Urdu", "SD card/Songs". */
     public static String label(String path) {
         if (path.equals("/storage/emulated/0")) return "Phone storage";
