@@ -49,12 +49,27 @@ public class LyricsTestActivity extends Activity {
         int pos = i.getIntExtra("pos", 0);
         boolean play = i.getBooleanExtra("play", false);
         boolean scan = i.getBooleanExtra("scan", false);
+        boolean words = i.getBooleanExtra("words", false);
+        if (i.hasExtra("scale")) Prefs.get(this).edit().putFloat(LyricsScreen.PREF_TEXT_SCALE, i.getFloatExtra("scale", 1f)).commit();
+        if (i.getBooleanExtra("player", false)) {
+            // The real app path: the screen follows Player by itself (nothing is played here).
+            dev.player.playback.Player.init(this);
+            setContentView(new LyricsScreen(this, this::finish));
+            return;
+        }
         Library.get().load(this, () -> {
             if (scan) { scan(); return; }
             Song s = find(q);
             Log.i(TAG, "song " + (s == null ? "none" : s.path));
+            long t0 = SystemClock.uptimeMillis();
+            Lyrics.has(this, s, ok -> Log.i(TAG, "has " + ok + " in " + (SystemClock.uptimeMillis() - t0) + " ms, cached now " + Lyrics.hasCached(s)));
+            dev.player.tags.TagReader.formatLine(s, line -> Log.i(TAG, "formatLine " + line));
             FakeSource src = new FakeSource(s, pos, play);
-            setContentView(new LyricsScreen(this, this::finish, src));
+            LyricsScreen screen = new LyricsScreen(this, this::finish, src);
+            setContentView(screen);
+            if (words && s != null) Lyrics.load(this, s, false, r -> {
+                if (r.doc != null && r.doc.synced) screen.showDoc(withWords(r.doc), "Word timing demo");
+            });
         });
     }
 
@@ -77,10 +92,27 @@ public class LyricsTestActivity extends Activity {
                 if (r != null) withLyrics++;
                 Log.i(TAG, "SCAN " + t.formatLine() + " | rg " + t.trackGain + " | "
                         + (r == null ? "-" : (r.source == Lyrics.SRC_FILE ? "lrc" : "tags") + (r.doc.synced ? " synced " : " plain ")
-                        + r.doc.lines.size() + (r.doc.hasWords ? " words" : "")) + " | " + (SystemClock.uptimeMillis() - a) + "ms | " + s.fileName());
+                        + r.doc.lines.size() + (r.doc.hasWords ? " words" : "")) + " | " + (SystemClock.uptimeMillis() - a) + "ms | lrc " + (Lyrics.readLrc(s.path) != null) + " | " + s.fileName());
             }
             Log.i(TAG, "SCAN DONE " + n + " songs, " + withLyrics + " with local lyrics, " + (SystemClock.uptimeMillis() - t0) + " ms");
         }).start();
+    }
+
+    /** Spreads each line's time over its words, to show word-by-word highlighting. */
+    private static LyricsDoc withWords(LyricsDoc d) {
+        StringBuilder b = new StringBuilder();
+        for (LyricsDoc.Line l : d.lines) {
+            b.append('[').append(stamp(l.time)).append(']');
+            String[] ws = l.text.split(" ");
+            int span = Math.min(l.end == Integer.MAX_VALUE ? 3000 : l.end - l.time, 4000);
+            for (int k = 0; k < ws.length; k++) b.append('<').append(stamp(l.time + span * k / ws.length)).append('>').append(ws[k]).append(' ');
+            b.append('\n');
+        }
+        return LrcParser.parse(b.toString());
+    }
+
+    private static String stamp(int ms) {
+        return String.format(Locale.ROOT, "%02d:%02d.%03d", ms / 60000, (ms / 1000) % 60, ms % 1000);
     }
 
     private static void deleteDir(java.io.File d) {

@@ -104,7 +104,7 @@ public final class LrcParser {
             }
             String text = t.text;
             // Collapse runs of empty lines (gaps) into one.
-            boolean gap = text.trim().isEmpty();
+            boolean gap = LyricsDoc.isGapText(text);
             if (gap && !out.isEmpty() && out.get(out.size() - 1).isGap()) continue;
             if (gap && out.isEmpty() && time == 0) continue;
             out.add(new LyricsDoc.Line(time, text, t.starts, wt));

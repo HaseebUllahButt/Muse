@@ -25,7 +25,16 @@ public final class LyricsDoc {
         public boolean hasWords() { return wordStart != null && wordStart.length > 0; }
 
         /** True for an empty line (an instrumental gap in synced lyrics, a paragraph break in plain ones). */
-        public boolean isGap() { return text.trim().isEmpty(); }
+        public boolean isGap() { return isGapText(text); }
+    }
+
+    /** Empty, or only music notes / dots (how many sources mark an instrumental break). */
+    public static boolean isGapText(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!Character.isWhitespace(c) && c != '\u266A' && c != '\u266B' && c != '\u266C' && c != '\u2026' && c != '.' && c != '*') return false;
+        }
+        return true;
     }
 
     public final boolean synced;

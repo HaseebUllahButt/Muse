@@ -104,7 +104,7 @@ final class LyricsView extends View {
         super(c);
         this.clock = clock;
         this.listener = listener;
-        syncedSp = Ui.sp(c, 27);
+        syncedSp = Ui.sp(c, 25);
         plainSp = Ui.sp(c, 19);
         paint.setColor(0xFFFFFFFF);
         footPaint.setColor(Ui.TEXT_META);

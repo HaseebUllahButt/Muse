@@ -206,7 +206,7 @@ public class LyricsScreen extends FrameLayout {
         int headerH = statusTop + Ui.dpi(6 + 48 + 6);
         lyrics.setPadding(side, headerH, side, navBottom + Ui.dpi(8));
         shimmer.setPadding(side, headerH + Ui.dpi(120), side, navBottom);
-        ((FrameLayout.LayoutParams) message.getLayoutParams()).topMargin = headerH / 2;
+        ((FrameLayout.LayoutParams) message.getLayoutParams()).bottomMargin = Ui.dpi(48);
         message.requestLayout();
     }
 
@@ -274,6 +274,16 @@ public class LyricsScreen extends FrameLayout {
                 showMessage(Icons.LYRICS, "No lyrics found", body, "Search online", v -> load(true));
                 break;
         }
+    }
+
+    /** Test hook: shows a ready doc as if it was found. */
+    void showDoc(LyricsDoc d, String footerText) {
+        gen++;
+        removeCallbacks(showLoading);
+        fadeOut(shimmer);
+        message.setVisibility(GONE);
+        lyrics.setDoc(d, footerText);
+        fadeIn(lyrics);
     }
 
     private static String footer(int src) {

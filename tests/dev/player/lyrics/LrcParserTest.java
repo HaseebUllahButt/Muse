@@ -18,6 +18,7 @@ public final class LrcParserTest {
         gapsCollapsed();
         indexAt();
         brackets();
+        musicNoteGaps();
         realLrcFiles(System.getenv().getOrDefault("SAMPLES", "/tmp/ly/samples"));
         System.out.println((failures == 0 ? "OK " : "FAILED ") + (checks - failures) + "/" + checks + " checks");
         if (failures > 0) System.exit(1);
@@ -114,6 +115,14 @@ public final class LrcParserTest {
         d = LrcParser.parse("﻿[00:01.00]bom\r\n[00:02.00]crlf\r[00:03.00]cr");
         eq("bom/crlf", 3, d.lines.size());
         eq("bom text", "bom", d.lines.get(0).text);
+    }
+
+    static void musicNoteGaps() {
+        LyricsDoc d = LrcParser.parse("[00:01.00]A\n[00:05.00]\u266A\n[00:09.00]B\n[00:12.00]...\n[00:15.00]C");
+        eq("note and dots are gaps", 5, d.lines.size());
+        check("note gap", d.lines.get(1).isGap());
+        check("dots gap", d.lines.get(3).isGap());
+        check("text not gap", !d.lines.get(4).isGap());
     }
 
     static void realLrcFiles(String dir) throws Exception {
