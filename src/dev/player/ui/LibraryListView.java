@@ -701,6 +701,7 @@ public class LibraryListView extends FrameLayout {
         if (Looper.myLooper() != Looper.getMainLooper()) { post(() -> deliver(bucket, key, bmp)); return; }
         pending[bucket].remove(key);
         if (bmp == null) { missing[bucket].add(key); return; }
+        missing[bucket].remove(key); // a downloaded cover arrived later: never blank it again
         cache(bucket).put(key, bmp);
         for (int i = 0, n = list.getChildCount(); i < n; i++) {
             View v = list.getChildAt(i);

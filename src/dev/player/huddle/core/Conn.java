@@ -51,7 +51,11 @@ public final class Conn {
         handler = h;
         Thread t = new Thread(() -> {
             try {
-                while (!closed) handler.onMsg(this, Msg.read(in));
+                while (!closed) {
+                    Msg m = Msg.read(in);
+                    lastIn = System.nanoTime();
+                    handler.onMsg(this, m);
+                }
             } catch (IOException e) {
                 // link ended
             } finally {
@@ -60,6 +64,35 @@ public final class Conn {
         }, "huddle-conn");
         t.setDaemon(true);
         t.start();
+    }
+
+    private volatile long lastIn = System.nanoTime(), idleNs;
+    private static final java.util.Set<Conn> watched = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static Thread watchdog;
+
+    /**
+     * Closes the link if nothing arrives for this long. A phone that walks out of range
+     * sends no "goodbye", so without this the other side would wait for ever.
+     */
+    public void setIdleLimit(int ms) {
+        idleNs = ms * 1_000_000L;
+        lastIn = System.nanoTime();
+        watched.add(this);
+        synchronized (watched) {
+            if (watchdog != null) return;
+            watchdog = new Thread(() -> {
+                while (true) {
+                    try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    long now = System.nanoTime();
+                    for (Conn c : watched) {
+                        if (c.closed) watched.remove(c);
+                        else if (now - c.lastIn > c.idleNs) { watched.remove(c); c.close(); }
+                    }
+                }
+            }, "huddle-idle");
+            watchdog.setDaemon(true);
+            watchdog.start();
+        }
     }
 
     private final java.util.concurrent.LinkedBlockingQueue<Msg> queue = new java.util.concurrent.LinkedBlockingQueue<>();

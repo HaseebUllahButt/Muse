@@ -13,17 +13,24 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
+import dev.player.art.ArtFetcher;
+
 /**
  * Loads album art at a given size on background threads, with an in-memory LRU cache.
  * The newest request runs first, so fast scrolling stays responsive.
+ * Order: the song's own picture, then a cover image in its folder, then a cover downloaded earlier.
+ * When there is none, the callback gets null at once, a download starts (see ArtFetcher), and the
+ * same callback is called a second time with the cover if one is found.
  */
 public final class ArtLoader {
-    /** Receives the art on the main thread; the bitmap is null if the song has no art. */
+    /**
+     * Receives the art on the main thread; the bitmap is null if the song has no art.
+     * May be called a second time, with a bitmap, when a cover is downloaded later.
+     */
     public interface Callback { void onArt(Bitmap art); }
 
     private static ArtLoader instance;
@@ -31,12 +38,17 @@ public final class ArtLoader {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LruCache<String, Bitmap> cache;
-    private final HashSet<String> missing = new HashSet<>();               // guarded by itself
+    /** Key -> time until which it counts as missing (Long.MAX_VALUE = until clear()). */
+    private final HashMap<String, Long> missing = new HashMap<>();         // guarded by itself
     private final HashMap<String, ArrayList<Callback>> pending = new HashMap<>(); // main thread only
+    /** Callbacks that got null and wait for a download. Main thread only. */
+    private final HashMap<String, ArrayList<Callback>> waitingOnline = new HashMap<>();
+    private final ArtFetcher fetcher;
     private final ThreadPoolExecutor pool;
 
     private ArtLoader(Context c) {
         app = c.getApplicationContext();
+        fetcher = ArtFetcher.get(app);
         int maxBytes = (int) Math.min(Runtime.getRuntime().maxMemory() / 6, 64L << 20);
         cache = new LruCache<String, Bitmap>(maxBytes) {
             @Override protected int sizeOf(String k, Bitmap b) { return b.getAllocationByteCount(); }
@@ -66,7 +78,19 @@ public final class ArtLoader {
 
     /** True if a past load found no art for this song and size. */
     public boolean knownMissing(Song s, int size) {
-        synchronized (missing) { return missing.contains(key(s, size)); }
+        String k = key(s, size);
+        synchronized (missing) {
+            Long until = missing.get(k);
+            if (until == null) return false;
+            if (System.currentTimeMillis() < until) return true;
+            missing.remove(k);
+            return false;
+        }
+    }
+
+    private void markMissing(String k, long forMs) {
+        long until = forMs == Long.MAX_VALUE ? Long.MAX_VALUE : System.currentTimeMillis() + forMs;
+        synchronized (missing) { missing.put(k, until); }
     }
 
     /** Loads art in the background and calls back on the main thread (right away if cached). */
@@ -74,28 +98,60 @@ public final class ArtLoader {
         String k = key(s, size);
         Bitmap hit = cache.get(k);
         if (hit != null || knownMissing(s, size)) { cb.onArt(hit); return; }
+        ArrayList<Callback> waiting = waitingOnline.get(k);
+        if (waiting != null) { waiting.add(cb); cb.onArt(null); return; }
         ArrayList<Callback> list = pending.get(k);
         if (list != null) { list.add(cb); return; }
         list = new ArrayList<>();
         list.add(cb);
         pending.put(k, list);
         pool.execute(() -> {
-            Bitmap b = loadNow(s, size);
+            Bitmap b = loadLocal(s, size);
+            int plan = b != null ? ArtFetcher.PLAN_NO : fetcher.plan(s);
+            if (b == null && plan == ArtFetcher.PLAN_NO) markMissing(k, Long.MAX_VALUE);
+            if (b == null && plan == ArtFetcher.PLAN_LATER) markMissing(k, 2 * 60_000);
             main.post(() -> {
                 ArrayList<Callback> cbs = pending.remove(k);
                 if (cbs != null) for (Callback c : cbs) c.onArt(b);
+                if (b == null && plan == ArtFetcher.PLAN_TRY && cbs != null) waitOnline(s, size, k, cbs);
             });
         });
     }
 
-    /** Loads art on the calling thread (not the main thread). Uses and fills the cache. */
+    /** Main thread: keeps the callbacks until the download ends, then calls them again if a cover came. */
+    private void waitOnline(Song s, int size, String k, ArrayList<Callback> cbs) {
+        ArrayList<Callback> waiting = waitingOnline.get(k);
+        if (waiting != null) { waiting.addAll(cbs); return; }
+        waitingOnline.put(k, new ArrayList<>(cbs));
+        fetcher.fetch(s, outcome -> {
+            ArrayList<Callback> list = waitingOnline.remove(k);
+            if (outcome == ArtFetcher.NOT_FOUND) markMissing(k, Long.MAX_VALUE);
+            else if (outcome == ArtFetcher.LATER) markMissing(k, ArtFetcher.RETRY_MS);
+            if (outcome != ArtFetcher.FOUND || list == null) return;
+            pool.execute(() -> {
+                Bitmap b = loadNow(s, size);
+                if (b != null) main.post(() -> { for (Callback c : list) c.onArt(b); });
+            });
+        });
+    }
+
+    /**
+     * Loads art on the calling thread (not the main thread). Uses and fills the cache.
+     * Does not download; returns a cover downloaded earlier.
+     */
     public Bitmap loadNow(Song s, int size) {
+        Bitmap b = loadLocal(s, size);
+        if (b == null && !knownMissing(s, size) && fetcher.plan(s) == ArtFetcher.PLAN_NO) markMissing(key(s, size), Long.MAX_VALUE);
+        return b;
+    }
+
+    /** Cache, else decode. Does not mark the song as missing. */
+    private Bitmap loadLocal(Song s, int size) {
         String k = key(s, size);
         Bitmap b = cache.get(k);
         if (b != null || knownMissing(s, size)) return b;
         b = decode(s, size);
         if (b != null) cache.put(k, b);
-        else synchronized (missing) { missing.add(k); }
         return b;
     }
 
@@ -115,12 +171,18 @@ public final class ArtLoader {
     /** Folder path -> its cover image file, or "" when it has none. */
     private final HashMap<String, String> folderCover = new HashMap<>();
 
-    /** The song's own embedded picture, else a cover/folder/front/albumart image in its folder, else null. */
+    /**
+     * The song's own embedded picture, else a cover/folder/front/albumart image in its folder,
+     * else a cover downloaded earlier, else null.
+     */
     private Bitmap decode(Song s, int size) {
         Bitmap b = embedded(s, size);
         if (b != null) return b;
         String cover = coverFile(s.folder);
-        if (cover.isEmpty()) return null;
+        if (cover.isEmpty()) {
+            File online = fetcher.savedImage(s);
+            return online == null ? null : decodeFile(online.getAbsolutePath(), size);
+        }
         String fk = "f" + cover + "@" + size;
         Bitmap hit = cache.get(fk);
         if (hit != null) return hit;
