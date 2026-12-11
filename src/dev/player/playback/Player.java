@@ -619,12 +619,12 @@ public final class Player implements Engine.Callback {
     };
 
     /**
-     * MERGE HOOK (smart playlists). from -> to is a song change; listened = "from" played past half
-     * or 30 s, and "to" was not skipped within 10 s. Switch on once Stats.onTransition exists.
+     * Smart playlists: from -> to is a song change; listened = "from" played past half or 30 s, and
+     * "to" was not skipped within 10 s. Songs shared from another phone are skipped.
      */
     private void recordTransition(Song from, Song to, boolean listened) {
         if (from == null || to == null || from.isExternal() || to.isExternal()) return;
-        // Stats.get(app).onTransition(from.id, to.id, listened);
+        Stats.get(app).onTransition(from.id, to.id, listened);
     }
 
     private void ensureService() {

@@ -79,7 +79,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final EmptyState empty;
     private final LinearLayout buttons;
     private final SlotButton shuffleBtn, repeatBtn, likeBtn, sleepBtn;
-    private final java.util.HashSet<Long> likedPlaceholder = new java.util.HashSet<>();
     private final TextView counter, meta;
     private final WaveBlockView wave;
     private final LibraryPages library;
@@ -298,32 +297,25 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         dev.player.lyrics.Lyrics.has(getContext(), s, cb);
     }
 
-    /** True if the user liked this song. Merge: Stats.get(getContext()).isLiked(s.id). */
+    /** True if the user liked this song (songs shared from another phone can't be liked). */
     public boolean isLiked(Song s) {
-        return s != null && likedPlaceholder.contains(s.id);
+        return s != null && !s.isExternal() && dev.player.library.Stats.get(getContext()).isLiked(s.id);
     }
 
-    /** Flips the like on this song. Merge: Stats.get(getContext()).setLiked(s.id, !isLiked(s)). */
+    /** Flips the like on this song. */
     public void toggleLike(Song s) {
-        if (s == null) return;
-        if (!likedPlaceholder.remove(s.id)) likedPlaceholder.add(s.id);
+        if (s == null || s.isExternal()) return;
+        dev.player.library.Stats.get(getContext()).setLiked(s.id, !isLiked(s));
     }
 
-    /** LEAD: add the song to a playlist (library helper's playlist picker). */
-    public void addToPlaylist(Song s) {
-        hint("Playlists arrive with the library update", Icons.PLAYLIST);
-    }
+    /** Adds the song to a playlist with the library's playlist picker. */
+    public void addToPlaylist(Song s) { library.addToPlaylist(s); }
 
-    /** LEAD: delete the song's file (library helper's delete, with its own confirm). */
-    public void deleteSong(Song s) {
-        hint("Delete arrives with the library update", Icons.DELETE);
-    }
+    /** Deletes the song's file at once, with a 4 s Undo bar. */
+    public void deleteSong(Song s) { library.deleteSong(s); }
 
-    /** Opens search. Merge: openLibrary(library::showSearch). */
-    public void openSearch() {
-        openLibrary(library::showHome);
-        hint("Search arrives with the next update", Icons.SEARCH);
-    }
+    /** Opens the library on its search page with the keyboard up. */
+    public void openSearch() { openLibrary(library::showSearch); }
 
     /** The small line under the wave, e.g. "FLAC 44.1 kHz 24 bit" (from the tag reader), on the main thread. */
     public void metaLineFor(Song s, Consumer<String> cb) {

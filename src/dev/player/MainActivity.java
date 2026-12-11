@@ -9,10 +9,11 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 
 import dev.player.library.Library;
+import dev.player.library.MusicFolders;
 import dev.player.playback.Player;
 
 public class MainActivity extends Activity {
-    private static final int REQ_PERMS = 1, REQ_FOLDER = 2;
+    private static final int REQ_PERMS = 1;
     private Player player;
     private MainScreen screen;
     private boolean asked;
@@ -69,13 +70,11 @@ public class MainActivity extends Activity {
 
     /**
      * Hook: lets the user pick a music folder with the system picker. The result arrives in
-     * onActivityResult (REQ_FOLDER).
+     * onActivityResult (MusicFolders.REQ_PICK).
      */
     public void pickMusicFolder() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
-            startActivityForResult(i, REQ_FOLDER);
+            startActivityForResult(MusicFolders.pickIntent(), MusicFolders.REQ_PICK);
         } catch (android.content.ActivityNotFoundException e) {
             android.widget.Toast.makeText(this, "No folder picker on this phone", android.widget.Toast.LENGTH_SHORT).show();
         }
@@ -83,27 +82,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
-        if (code != REQ_FOLDER || result != RESULT_OK || data == null || data.getData() == null) return;
-        // LEAD: MusicFolders.handleResult(this, data)
-        addFolderPlaceholder(data.getData());
-        screen.hidePermissionScreen();
-        Library.get().reload(this, null);
-    }
-
-    /** Placeholder until MusicFolders lands: maps "primary:Music" to /storage/emulated/0/Music and saves it. */
-    private void addFolderPlaceholder(Uri tree) {
-        try {
-            getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        } catch (SecurityException ignored) { }
-        String id = android.provider.DocumentsContract.getTreeDocumentId(tree);
-        int colon = id.indexOf(':');
-        String vol = colon < 0 ? id : id.substring(0, colon), rel = colon < 0 ? "" : id.substring(colon + 1);
-        String root = "primary".equalsIgnoreCase(vol) ? "/storage/emulated/0" : "/storage/" + vol;
-        String path = rel.isEmpty() ? root : root + "/" + rel;
-        java.util.Set<String> set = new java.util.HashSet<>(
-                Prefs.get(this).getStringSet(Prefs.MUSIC_FOLDERS, java.util.Collections.emptySet()));
-        set.add(path);
-        Prefs.get(this).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
+        // the music-folder picker (from the first-launch step or the library's Music folders page)
+        if (LibraryPages.onActivityResult(code, result, data) && code == MusicFolders.REQ_PICK
+                && result == RESULT_OK && MusicFolders.isChosen(this)) screen.hidePermissionScreen();
     }
 
     private void askPermissions() {

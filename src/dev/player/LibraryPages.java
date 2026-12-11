@@ -251,6 +251,16 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         songMenu(null, it);
     }
 
+    /** Shows the playlist picker for a song (from the player's menu). */
+    public void addToPlaylist(Song s) {
+        if (s != null) actions.addToPlaylist(Collections.singletonList(s));
+    }
+
+    /** Deletes a song's file at once with a 4 s Undo bar (from the player's menu). */
+    public void deleteSong(Song s) {
+        if (s != null) actions.delete(Collections.singletonList(s));
+    }
+
     /** Goes back one page (or leaves select mode); returns false when already on the home page. */
     public boolean back() {
         if (stack.size() <= 1) return false;
