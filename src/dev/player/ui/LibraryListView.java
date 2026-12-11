@@ -92,7 +92,7 @@ public class LibraryListView extends FrameLayout {
     private final LibRowStyle style;
     private final ListView list;
     private final LibHeaderView header;
-    private final FastScrollView fast;
+    private FastScrollView fast;
     private final Adapter adapter = new Adapter();
     private final Paint scrim = new Paint();
     private final NavAnim npAnim;
@@ -141,7 +141,7 @@ public class LibraryListView extends FrameLayout {
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(AbsListView v, int s) {
                 scrollState = s;
-                if (s != SCROLL_STATE_IDLE) fast.awake();
+                if (s != SCROLL_STATE_IDLE && fast != null) fast.awake();
             }
 
             @Override public void onScroll(AbsListView v, int first, int visible, int total) {
@@ -259,6 +259,7 @@ public class LibraryListView extends FrameLayout {
     }
 
     private void updateFast(int visible, int total) {
+        if (fast == null) return; // the scroll listener fires once before fast exists
         if (list.getChildCount() == 0 || total == 0) { fast.setScrollable(false); return; }
         fast.setScrollable(total > visible * 2 + 1);
         fast.setScrollFraction(scrollFraction());
