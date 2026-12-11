@@ -149,7 +149,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
             out.add(new Person(myName(), "Host", true, null));
             for (HostCore.Member m : host.members) out.add(new Person(m.name, memberStatus(m), false, m));
         } else if (role == JOINED) {
-            for (String n : names) out.add(new Person(n, "", false, null));
+            boolean meShown = false;
+            for (int i = 0; i < names.size(); i++) {
+                String n = names.get(i);
+                boolean me = !meShown && i > 0 && n.equals(myName());
+                meShown |= me;
+                out.add(new Person(n, i == 0 ? "Host" : "", me, null));
+            }
         }
         return out;
     }
@@ -393,6 +399,35 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Removes a guest (host only). */
     public void remove(Person p) {
         if (role == HOSTING && p.member != null) { HostCore.Member m = p.member; work.execute(() -> host.kick(m)); }
+    }
+
+    /** True if the current song came from another phone and is not saved here yet. */
+    public boolean canSaveCurrent() {
+        Song s = player.getCurrent();
+        return s != null && s.isExternal() && !saved.contains(s.path);
+    }
+
+    private final HashSet<String> saved = new HashSet<>();
+
+    /** Saves the shared song into this phone's music (Music/Huddle), as the original file. */
+    public void saveCurrent() {
+        Song s = player.getCurrent();
+        if (s == null || !s.isExternal()) return;
+        File src = new File(s.path);
+        saved.add(s.path);
+        lastMessage = "Saving " + s.title + "…";
+        fire();
+        work.execute(() -> {
+            boolean ok = SaveSong.save(app, src, s.title, s.artist, s.album);
+            File lrc = lrcOf(src);
+            if (ok && lrc != null) SaveSong.saveLyrics(app, lrc, s.title, s.artist);
+            main.post(() -> {
+                if (!ok) saved.remove(s.path);
+                lastMessage = ok ? "Saved " + s.title + " to your music" : "Could not save " + s.title;
+                if (ok) Library.get().reload(app, null);
+                fire();
+            });
+        });
     }
 
     /** Plays the current song for everyone (guest) — the host gets the file and plays it next. */
@@ -834,6 +869,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (j != null) joinAddress(j);
         if (i.getBooleanExtra("huddle_host", false)) host();
         if (i.getBooleanExtra("huddle_leave", false)) leave();
+        if (i.getBooleanExtra("huddle_save", false)) saveCurrent();
         if (i.getBooleanExtra("huddle_play_all", false) && !Library.get().songs().isEmpty())
             player.play(Library.get().songs(), 0);
     }

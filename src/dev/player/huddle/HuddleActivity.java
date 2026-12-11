@@ -128,6 +128,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private void render(boolean force) {
         String msg = huddle.message();
         banner.setText(msg);
+        boolean good = msg.startsWith("Saved") || msg.startsWith("Sent") || msg.contains(" played ");
+        boolean bad = msg.startsWith("Could not") || msg.startsWith("Lost") || msg.contains("removed")
+                || msg.contains("did not") || msg.contains("blocks") || msg.startsWith("Update");
+        banner.setBackground(round(good ? 0xFF143322 : bad ? 0xFF3A2A12 : CARD2, 14));
         banner.setVisibility(msg.isEmpty() ? View.GONE : View.VISIBLE);
         String sig = signature();
         if (force || !sig.equals(shownSig)) {
@@ -158,7 +162,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             b.append(huddle.syncText()).append(huddle.guestsCanControl()).append(huddle.clockText());
             b.append(huddle.syncErrorMs() / 5);
             Song s = Player.get().getCurrent();
-            b.append(s == null ? "" : s.title);
+            b.append(s == null ? "" : s.title).append(huddle.canSaveCurrent());
         }
         return b.toString();
     }
@@ -329,6 +333,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         if (cur != null && !cur.isExternal()) {
             body.addView(button("Play “" + cur.title + "” for everyone", false, () -> huddle.shareCurrent()),
                     matchWrap(0, 18, 0, 0));
+        }
+        if (huddle.canSaveCurrent()) {
+            body.addView(button("Save this song to my music", false, () -> huddle.saveCurrent()), matchWrap(0, 18, 0, 0));
         }
         TextView tip = text("Tip: any song you pick in your library now plays for everyone.", 13, DIM, false);
         tip.setPadding(px(2), px(10), px(2), 0);

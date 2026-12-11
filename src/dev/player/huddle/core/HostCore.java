@@ -107,8 +107,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private void broadcast(Msg m) { for (Member x : members) x.conn.send(m); }
 
     private void sendMembers() {
-        StringBuilder b = new StringBuilder();
-        for (Member x : members) { if (b.length() > 0) b.append('\n'); b.append(x.name); }
+        StringBuilder b = new StringBuilder(roomName);       // host first
+        for (Member x : members) b.append('\n').append(x.name);
         broadcast(new Msg("members").put("names", b.toString()));
         events.onMembersChanged();
     }
