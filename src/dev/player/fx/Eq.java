@@ -3,6 +3,7 @@ package dev.player.fx;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.audiofx.DynamicsProcessing;
+import android.media.audiofx.Virtualizer;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -29,7 +30,16 @@ import java.util.Locale;
  * edit another device's profile; only the profile in use is heard.
  *
  * How the sound is shaped: the 10 band gains plus the two shelves make one smooth curve (the same
- * curve the screen draws). That curve is sampled into 32 narrow (about 1/3 octave) EQ bands.
+ * curve the screen draws). An optional headphone correction (AutoEq) is added under it as a base
+ * layer, and the sum is sampled into 64 narrow (about 1/6 octave) EQ bands, so the correction is
+ * followed closely while the user still sees 10 sliders.
+ *
+ * Also per profile: balance (DynamicsProcessing per-channel input gain) and stereo width. Android's
+ * effects work on each channel alone, so a true mid/side width (and narrowing) is not possible here;
+ * widening uses the framework Virtualizer, which only works on headphones.
+ *
+ * ReplayGain adds a fixed boost (headroom) to the input gain; the player lowers each song's volume
+ * by its own amount, so loud songs come down and quiet songs can go up, with the limiter on.
  */
 public final class Eq implements AudioOutputs.Listener {
     public static final int BANDS = 10;
@@ -48,11 +58,19 @@ public final class Eq implements AudioOutputs.Listener {
         final float[] bands = new float[BANDS];
         float preamp, bass, treble;
         String preset = "Flat";
+        /** Headphone correction (AutoEq): model name, index path and curve; null curve = none. */
+        String hpName = "", hpPath = "";
+        AutoEq.Curve hp;
+        /** -1 = left only .. 0 = centre .. +1 = right only. */
+        float balance;
+        /** Stereo width in percent, 100 (normal) .. 200 (wide). */
+        int width = 100;
 
         Profile copy() {
             Profile p = new Profile();
             p.on = on; p.limiter = limiter; p.preamp = preamp; p.bass = bass; p.treble = treble; p.preset = preset;
             System.arraycopy(bands, 0, p.bands, 0, BANDS);
+            p.hpName = hpName; p.hpPath = hpPath; p.hp = hp; p.balance = balance; p.width = width;
             return p;
         }
 
@@ -63,6 +81,12 @@ public final class Eq implements AudioOutputs.Listener {
             JSONArray a = new JSONArray();
             for (float g : bands) a.put((double) g);
             o.put("bands", a);
+            if (hp != null) {
+                JSONArray hz = new JSONArray(), db = new JSONArray();
+                for (int i = 0; i < hp.hz.length; i++) { hz.put((double) hp.hz[i]); db.put(Math.round(hp.db[i] * 100) / 100.0); }
+                o.put("hp", new JSONObject().put("name", hpName).put("path", hpPath).put("hz", hz).put("db", db));
+            }
+            o.put("balance", (double) balance).put("width", width);
             return o;
         }
 
@@ -76,12 +100,25 @@ public final class Eq implements AudioOutputs.Listener {
             p.treble = clampDb((float) o.optDouble("treble", 0));
             JSONArray a = o.optJSONArray("bands");
             for (int i = 0; a != null && i < BANDS && i < a.length(); i++) p.bands[i] = clampDb((float) a.optDouble(i, 0));
+            JSONObject h = o.optJSONObject("hp");
+            JSONArray hz = h == null ? null : h.optJSONArray("hz"), db = h == null ? null : h.optJSONArray("db");
+            if (hz != null && db != null && hz.length() == db.length() && hz.length() > 1) {
+                float[] f = new float[hz.length()], g = new float[hz.length()];
+                for (int i = 0; i < f.length; i++) { f[i] = (float) hz.optDouble(i, 1000); g[i] = (float) db.optDouble(i, 0); }
+                p.hp = new AutoEq.Curve(f, g);
+                p.hpName = h.optString("name", "");
+                p.hpPath = h.optString("path", "");
+            }
+            p.balance = clampBalance((float) o.optDouble("balance", 0));
+            p.width = clampWidth(o.optInt("width", 100));
             return p;
         }
     }
 
     private static final String TAG = "Eq";
-    private static final int FX_BANDS = 32, PUSH_MS = 40, SAVE_MS = 400;
+    private static final int FX_BANDS = 64, PUSH_MS = 40, SAVE_MS = 400;
+    /** Lowest per-channel gain for balance at the far ends (about silent). */
+    private static final float BALANCE_FLOOR_DB = -80f;
     private static final float[] CUTOFF = new float[FX_BANDS], CENTER = new float[FX_BANDS];
     static {
         double lo = 20, ratio = Math.pow(1000, 1.0 / FX_BANDS);   // 20 Hz .. 20 kHz
@@ -106,11 +143,14 @@ public final class Eq implements AudioOutputs.Listener {
     private String activeKey, editKey;
 
     private DynamicsProcessing dp;
+    private Virtualizer virt;
     private int session = -1;
     private String error;
     private final float[] sent = new float[FX_BANDS];
-    private float sentPreamp = Float.NaN;
-    private int sentLimiter = -1, sentEnabled = -1;
+    private final float[] sentIn = {Float.NaN, Float.NaN};
+    private int sentLimiter = -1, sentEnabled = -1, sentWidth = -1;
+    /** ReplayGain boost added to the input gain (set by the player). */
+    private float headroom;
     private boolean pushPending, savePending;
     private Toast toast;
 
@@ -156,19 +196,29 @@ public final class Eq implements AudioOutputs.Listener {
                 eq.setBand(k, new DynamicsProcessing.EqBand(true, CUTOFF[k], sent[k]));
             }
             b.setPreEqAllChannelsTo(eq);
-            b.setLimiterAllChannelsTo(limiterFx(p.limiter));
-            b.setInputGainAllChannelsTo(p.preamp);
+            b.setLimiterAllChannelsTo(limiterFx(limiterOn(p)));
+            for (int ch = 0; ch < 2; ch++) {
+                sentIn[ch] = inputGain(p, ch);
+                b.setInputGainByChannelIndex(ch, sentIn[ch]);
+            }
             dp = new DynamicsProcessing(0, session, b.build());
-            sentPreamp = p.preamp;
-            sentLimiter = p.limiter ? 1 : 0;
-            dp.setEnabled(p.on);
-            sentEnabled = p.on ? 1 : 0;
+            sentLimiter = limiterOn(p) ? 1 : 0;
+            dp.setEnabled(running(p));
+            sentEnabled = running(p) ? 1 : 0;
             error = null;
             Log.i(TAG, "attached to session " + session + ": " + debugState());
         } catch (Throwable t) {
             Log.w(TAG, "DynamicsProcessing not available", t);
             error = "This phone does not allow the equalizer";
             releaseFx();
+        }
+        try {
+            virt = new Virtualizer(0, session);
+            sentWidth = -1;
+            applyWidth(p);
+        } catch (Throwable t) {
+            Log.w(TAG, "Virtualizer not available", t);
+            virt = null;
         }
     }
 
@@ -177,6 +227,37 @@ public final class Eq implements AudioOutputs.Listener {
             try { dp.release(); } catch (Throwable ignored) { }
         }
         dp = null;
+        if (virt != null) {
+            try { virt.release(); } catch (Throwable ignored) { }
+        }
+        virt = null;
+    }
+
+    /** The effect runs when the EQ is on, or ReplayGain or balance need it. */
+    private boolean running(Profile p) { return p.on || headroom != 0 || p.balance != 0; }
+
+    /** The limiter follows the switch while the EQ is on, and is always on while ReplayGain boosts. */
+    private boolean limiterOn(Profile p) { return (p.on && p.limiter) || headroom > 0; }
+
+    /** Preamp (when the EQ is on) + ReplayGain boost + balance, for channel 0 (left) or 1 (right). */
+    private float inputGain(Profile p, int ch) {
+        float g = (p.on ? p.preamp : 0) + headroom;
+        float side = ch == 0 ? 1 - Math.max(0, p.balance) : 1 + Math.min(0, p.balance);
+        if (side < 1) g += Math.max(BALANCE_FLOOR_DB, (float) (20 * Math.log10(Math.max(1e-5, side))));
+        return Math.round(g * 100f) / 100f;
+    }
+
+    /** Width 100% = Virtualizer off; 200% = full strength. Only heard on headphones. */
+    private void applyWidth(Profile p) {
+        if (virt == null || p.width == sentWidth) return;
+        try {
+            boolean wide = p.width > 100;
+            if (wide && virt.getStrengthSupported()) virt.setStrength((short) Math.round((p.width - 100) * 10));
+            virt.setEnabled(wide);
+            sentWidth = p.width;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "width " + p.width, e);
+        }
     }
 
     private static DynamicsProcessing.Limiter limiterFx(boolean on) {
@@ -186,6 +267,19 @@ public final class Eq implements AudioOutputs.Listener {
 
     /** True if the effect is running on the player. */
     public boolean isAttached() { return dp != null; }
+
+    // ---- ReplayGain (set by the player) ----
+
+    /** Fixed boost in dB added before the EQ while ReplayGain is on (0 = off). */
+    public void setHeadroom(float db) {
+        if (db == headroom) return;
+        headroom = db;
+        forcePush();
+        Log.i(TAG, "ReplayGain headroom " + db + " dB: " + debugState());
+    }
+
+    /** The boost really applied: 0 if the effect is not running on this phone. */
+    public float headroom() { return dp != null ? headroom : 0; }
 
     /** A message when the equalizer cannot work on this phone, else null. */
     public String error() { return error; }
@@ -230,7 +324,9 @@ public final class Eq implements AudioOutputs.Listener {
     public String profileSummary(String key) {
         Profile p = profiles.get(key);
         if (p == null) return "Not set up yet";
-        return p.on ? presetLabelOf(p) : "Off";
+        String s = p.on ? presetLabelOf(p) : "Off";
+        if (p.on && p.hp != null) s += " · " + p.hpName;
+        return s;
     }
 
     /** Edits another device's profile (it is heard when that device plays). */
@@ -317,6 +413,45 @@ public final class Eq implements AudioOutputs.Listener {
     public float treble() { return edit().treble; }
     public void setTreble(float db) { Profile p = edit(); db = clampDb(db); if (db != p.treble) { p.treble = db; changed(); } }
 
+    // ---- Headphone correction (of the profile being edited) ----
+
+    /** The chosen headphone model, or "" for none. */
+    public String headphone() { Profile p = edit(); return p.hp == null ? "" : p.hpName; }
+
+    /** Index path of the chosen model ("" for none). */
+    String headphonePath() { Profile p = edit(); return p.hp == null ? "" : p.hpPath; }
+
+    /** Puts a headphone correction under the user's bands (null curve = remove it). */
+    void setHeadphone(String name, String path, AutoEq.Curve c) {
+        Profile p = edit();
+        p.hp = c;
+        p.hpName = c == null ? "" : name;
+        p.hpPath = c == null ? "" : path;
+        changed();
+        Log.i(TAG, "headphone for " + editKey + ": " + (c == null ? "none" : name));
+    }
+
+    /** The correction in dB at a frequency (0 if none), for drawing. */
+    public float headphoneGain(float hz) { Profile p = edit(); return p.hp == null ? 0 : p.hp.at(hz); }
+
+    // ---- Balance and width (of the profile being edited) ----
+
+    public float balance() { return edit().balance; }
+    public void setBalance(float b) { Profile p = edit(); b = clampBalance(b); if (b != p.balance) { p.balance = b; changed(); } }
+
+    public int width() { return edit().width; }
+    public void setWidth(int w) { Profile p = edit(); w = clampWidth(w); if (w != p.width) { p.width = w; changed(); } }
+
+    /** True if the phone can make the sound wider (Virtualizer present). */
+    public boolean widthAvailable() { return virt != null; }
+
+    private static float clampBalance(float b) {
+        if (Float.isNaN(b)) return 0;
+        return Math.max(-1f, Math.min(1f, Math.round(b * 100f) / 100f));
+    }
+
+    private static int clampWidth(int w) { return Math.max(100, Math.min(200, w)); }
+
     /** Sets every value at once (used by animations). */
     public void setAll(float[] b, float pre, float bs, float tr) {
         Profile p = edit();
@@ -364,7 +499,11 @@ public final class Eq implements AudioOutputs.Listener {
     }
 
     private static float fxGain(Profile p, int k) {
-        return Math.round(response(p.bands, p.bass, p.treble, CENTER[k]) * 100f) / 100f;
+        if (!p.on) return 0;
+        float g = response(p.bands, p.bass, p.treble, CENTER[k]);
+        if (p.hp != null) g += p.hp.at(CENTER[k]);
+        g = Math.max(-30f, Math.min(24f, g));
+        return Math.round(g * 100f) / 100f;
     }
 
     // ---- Presets ----
@@ -480,9 +619,10 @@ public final class Eq implements AudioOutputs.Listener {
 
     private void forcePush() {
         for (int k = 0; k < FX_BANDS; k++) sent[k] = Float.NaN;
-        sentPreamp = Float.NaN;
+        sentIn[0] = sentIn[1] = Float.NaN;
         sentLimiter = -1;
         sentEnabled = -1;
+        sentWidth = -1;
         h.removeCallbacks(push);
         pushPending = false;
         push.run();
@@ -492,8 +632,9 @@ public final class Eq implements AudioOutputs.Listener {
 
     private final Runnable push = () -> {
         pushPending = false;
-        if (dp == null) return;
         Profile p = active();
+        applyWidth(p);
+        if (dp == null) return;
         try {
             for (int k = 0; k < FX_BANDS; k++) {
                 float g = fxGain(p, k);
@@ -501,9 +642,13 @@ public final class Eq implements AudioOutputs.Listener {
                 dp.setPreEqBandAllChannelsTo(k, new DynamicsProcessing.EqBand(true, CUTOFF[k], g));
                 sent[k] = g;
             }
-            if (p.preamp != sentPreamp) { dp.setInputGainAllChannelsTo(p.preamp); sentPreamp = p.preamp; }
-            if ((p.limiter ? 1 : 0) != sentLimiter) { dp.setLimiterAllChannelsTo(limiterFx(p.limiter)); sentLimiter = p.limiter ? 1 : 0; }
-            if ((p.on ? 1 : 0) != sentEnabled) { dp.setEnabled(p.on); sentEnabled = p.on ? 1 : 0; }
+            for (int ch = 0; ch < 2; ch++) {
+                float g = inputGain(p, ch);
+                if (g != sentIn[ch]) { dp.setInputGainbyChannel(ch, g); sentIn[ch] = g; }
+            }
+            int lim = limiterOn(p) ? 1 : 0, run = running(p) ? 1 : 0;
+            if (lim != sentLimiter) { dp.setLimiterAllChannelsTo(limiterFx(lim == 1)); sentLimiter = lim; }
+            if (run != sentEnabled) { dp.setEnabled(run == 1); sentEnabled = run; }
         } catch (RuntimeException e) {
             Log.w(TAG, "effect lost, making it again", e);
             create();
@@ -552,10 +697,16 @@ public final class Eq implements AudioOutputs.Listener {
                     .append(" profile=").append(activeKey)
                     .append(" enabled=").append(dp.getEnabled())
                     .append(" control=").append(dp.hasControl())
-                    .append(" preamp=").append(dp.getInputGainByChannelIndex(0))
+                    .append(" eqOn=").append(active().on)
+                    .append(" headphone=").append(active().hp == null ? "none" : active().hpName)
+                    .append(String.format(Locale.US, " inGain L=%.2f R=%.2f", dp.getInputGainByChannelIndex(0),
+                            dp.getInputGainByChannelIndex(1)))
+                    .append(" headroom=").append(headroom)
                     .append(" limiter=").append(dp.getLimiterByChannelIndex(0).isEnabled())
-                    .append(" eq[");
-            for (int k = 0; k < FX_BANDS; k += 3) {
+                    .append(" width=").append(active().width);
+            if (virt != null) b.append(" virt=").append(virt.getEnabled()).append("/").append(virt.getRoundedStrength());
+            b.append(" eq[");
+            for (int k = 0; k < FX_BANDS; k += 6) {
                 DynamicsProcessing.EqBand e = dp.getPreEqBandByChannelIndex(0, k);
                 b.append(String.format(Locale.US, "%s%.0fHz=%.1f", k == 0 ? "" : " ", e.getCutoffFrequency(), e.getGain()));
             }

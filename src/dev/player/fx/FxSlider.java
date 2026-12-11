@@ -13,8 +13,9 @@ import android.view.ViewConfiguration;
 import dev.player.ui.Ui;
 
 /**
- * A horizontal -15..+15 dB slider with 0 in the middle (used for the preamp). Shows its name on the
- * left and the value on the right, above the track. Drag anywhere on it; double-tap for 0.
+ * A horizontal slider, by default -15..+15 dB with 0 in the middle (used for the preamp). Shows its
+ * name on the left and the value on the right, above the track. Drag anywhere on it; double-tap
+ * resets. Other ranges (balance, width) pass their own min, max, rest value and label.
  */
 final class FxSlider extends View {
     interface Listener {
@@ -22,7 +23,8 @@ final class FxSlider extends View {
         void onSliderReset();
     }
 
-    private static final float MAX = Eq.MAX_DB;
+    private final float min, max, zero, snap, step;
+    private final java.util.function.Function<Float, String> label;
     private final String name;
     private float val;
     private boolean on = true, active, dragging;
@@ -35,8 +37,16 @@ final class FxSlider extends View {
     private final int slop;
 
     FxSlider(Context c, String name) {
+        this(c, name, -Eq.MAX_DB, Eq.MAX_DB, 0, 0.35f, 0.1f, v -> FxStyle.db(v) + " dB");
+    }
+
+    /** zero = rest value (the tick, and where double-tap goes); snap = pull to it; step = rounding. */
+    FxSlider(Context c, String name, float min, float max, float zero, float snap, float step,
+             java.util.function.Function<Float, String> label) {
         super(c);
         this.name = name;
+        this.min = min; this.max = max; this.zero = zero; this.snap = snap; this.step = step; this.label = label;
+        val = zero;
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
         trackP.setStrokeWidth(Ui.dp(4));
         trackP.setStrokeCap(Paint.Cap.ROUND);
@@ -61,19 +71,19 @@ final class FxSlider extends View {
     private float left() { return Ui.dp(18); }
     private float right() { return getWidth() - Ui.dp(18); }
     private float trackY() { return getHeight() - Ui.dp(18); }
-    private float xOf(float v) { return left() + (v + MAX) / (2 * MAX) * (right() - left()); }
+    private float xOf(float v) { return left() + (v - min) / (max - min) * (right() - left()); }
 
     @Override protected void onDraw(Canvas c) {
         int acc = on ? FxStyle.ACCENT : FxStyle.ACCENT_DIM;
         float ty = trackY();
         c.drawText(name, left(), Ui.dp(22), textP);
-        valueP.setColor(val == 0 ? Ui.TEXT_SECONDARY : acc);
-        c.drawText(FxStyle.db(val) + " dB", right(), Ui.dp(22), valueP);
+        valueP.setColor(val == zero ? Ui.TEXT_SECONDARY : acc);
+        c.drawText(label.apply(val), right(), Ui.dp(22), valueP);
         c.drawLine(left(), ty, right(), ty, trackP);
-        float zx = xOf(0);
+        float zx = xOf(zero);
         c.drawLine(zx, ty - Ui.dp(7), zx, ty + Ui.dp(7), tickP);
         float vx = xOf(val);
-        if (val != 0) {
+        if (val != zero) {
             fillP.setColor(acc);
             c.drawLine(zx, ty, vx, ty, fillP);
         }
@@ -113,12 +123,12 @@ final class FxSlider extends View {
                     downX = e.getX();
                     dx = 0;
                 }
-                float v = downVal + dx / (right() - left()) * 2 * MAX;
-                v = Math.max(-MAX, Math.min(MAX, v));
-                if (Math.abs(v) < 0.35f) v = 0;
-                v = Math.round(v * 10f) / 10f;
+                float v = downVal + dx / (right() - left()) * (max - min);
+                v = Math.max(min, Math.min(max, v));
+                if (Math.abs(v - zero) < snap) v = zero;
+                v = Math.round(v / step) * step;
                 if (v != val) {
-                    if ((val != 0 && v == 0) || (val < 0 && v > 0) || (val > 0 && v < 0)) {
+                    if ((val != zero && v == zero) || (val < zero && v > zero) || (val > zero && v < zero)) {
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     }
                     val = v;
