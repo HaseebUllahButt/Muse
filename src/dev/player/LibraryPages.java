@@ -817,7 +817,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         if (!Library.hasPermission(c)) {
             h.setSubtitle(null);
             h.setMessage(Icons.LIBRARY, "Allow access to your music",
-                    "Echo needs permission to find the songs on this phone.", "Allow access", actions::askPermission);
+                    "Crate needs permission to find the songs on this phone.", "Allow access", actions::askPermission);
             return;
         }
         if (!MusicFolders.isChosen(c)) {
