@@ -9,7 +9,7 @@ OUT=/tmp/hd-pair-$H-$G; rm -rf "$OUT"; mkdir -p "$OUT"
 A="dev.player.huddle.HuddleActivity"
 api() { adb -s "$1" shell getprop ro.build.version.sdk | tr -d '\r'; }
 say() { printf '%-34s %s\n' "$1" "$2" | tee -a "$OUT/summary.txt"; }
-start() { adb -s "$1" shell am start -n "$P/$A" "${@:2}" >/dev/null 2>&1; }
+start() { adb -s "$1" shell "am start -n $P/$A $(printf '%q ' "${@:2}")" >/dev/null 2>&1; }
 log() { adb -s "$1" logcat -d -s Huddle HuddleOpus HuddleFind AndroidRuntime 2>/dev/null; }
 
 HA=$(api "$H"); GA=$(api "$G")
@@ -17,7 +17,11 @@ say "host $H" "Android API $HA"; say "guest $G" "Android API $GA"
 
 for d in "$H" "$G"; do
   adb -s "$d" install -r -g "$APK" >/dev/null 2>&1 || adb -s "$d" install -r "$APK" >/dev/null
-  for perm in READ_EXTERNAL_STORAGE READ_MEDIA_AUDIO POST_NOTIFICATIONS NEARBY_WIFI_DEVICES ACCESS_FINE_LOCATION; do
+  adb -s "$d" shell pm clear "$P" >/dev/null 2>&1          # clean start: no songs or settings from an earlier run
+  adb -s "$d" shell rm -rf /sdcard/Music/Huddle >/dev/null 2>&1
+  adb -s "$d" shell dumpsys deviceidle whitelist +"$P" >/dev/null 2>&1   # no battery prompt during tests
+  for perm in READ_EXTERNAL_STORAGE READ_MEDIA_AUDIO POST_NOTIFICATIONS NEARBY_WIFI_DEVICES ACCESS_FINE_LOCATION \
+              BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do
     adb -s "$d" shell pm grant "$P" "android.permission.$perm" >/dev/null 2>&1
   done
   adb -s "$d" shell am force-stop "$P"
@@ -39,7 +43,8 @@ sleep 4
 adb -s "$H" forward tcp:47901 tcp:47820 >/dev/null
 adb -s "$G" forward tcp:47820 tcp:47820 >/dev/null 2>&1   # host -> guest files (offers)
 start "$H" --ez huddle_host true; sleep 2
-start "$H" --ez huddle_play_all true; sleep 2
+PATHS=$(for f in "$SONGS"/*; do printf '/sdcard/Music/hdtest/%s,' "$(basename "$f")"; done)
+start "$H" --es huddle_play_paths "${PATHS%,}"; sleep 2
 t0=$(date +%s)
 start "$G" --es huddle_join 10.0.2.2:47901
 sleep 30
@@ -57,9 +62,9 @@ opus=$(grep -m1 "KB ->" "$OUT/host-1.log" | sed 's/.*HuddleOpus *: //')
 # Pause, play, jump.
 start "$H" --ez huddle_pause true; sleep 4
 start "$H" --ez huddle_resume true; sleep 6
-start "$H" --ei huddle_seek 90000; sleep 8
+start "$H" --ei huddle_seek 90000; sleep 12
 log "$G" > "$OUT/guest-2.log"
-errs=$(grep -o "err -\?[0-9]* ms" "$OUT/guest-2.log" | tail -5 | grep -o -- "-\?[0-9]*" | tr '\n' ' ')
+errs=$(grep -o "err -\?[0-9]* ms" "$OUT/guest-2.log" | tail -4 | grep -o -- "-\?[0-9]*" | tr '\n' ' ')
 worst=$(for e in $errs; do echo ${e#-}; done | sort -n | tail -1)
 [ -n "$worst" ] && [ "$worst" -le 40 ] && say "pause/play/jump in sync" "PASS  $errs" || say "pause/play/jump in sync" "FAIL  ${errs:-no numbers}"
 

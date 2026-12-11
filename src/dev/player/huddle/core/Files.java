@@ -46,8 +46,21 @@ public final class Files {
     public static boolean fetch(Link.Dialer dialer, String token, String key, String what, File dest, Progress p) {
         File part = new File(dest.getPath() + ".part");
         Link l = null;
+        final long[] lastByte = { System.currentTimeMillis() };
+        final boolean[] over = { false };
+        Thread watch = null;
         try {
             l = dialer.dial();
+            // Watchdog: a link with no new bytes for 30 s is cut, so a retry can start (Bluetooth has no read timeout).
+            final Link wl = l;
+            watch = new Thread(() -> {
+                while (!over[0]) {
+                    try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    if (!over[0] && System.currentTimeMillis() - lastByte[0] > 30_000) { wl.close(); return; }
+                }
+            }, "huddle-fetch-watch");
+            watch.setDaemon(true);
+            watch.start();
             if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(l.slow() ? 60000 : 15000);
             Conn c = new Conn(l, false);
             c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
@@ -61,6 +74,7 @@ public final class Files {
                 while (done < size && (n = in.read(buf, 0, (int) Math.min(buf.length, size - done))) > 0) {
                     out.write(buf, 0, n);
                     done += n;
+                    lastByte[0] = System.currentTimeMillis();
                     if (p != null && done - lastTell > 256 * 1024) { p.on(done, size); lastTell = done; }
                 }
             }
@@ -71,6 +85,8 @@ public final class Files {
             System.err.println("huddle fetch: " + e);
             return false;
         } finally {
+            over[0] = true;
+            if (watch != null) watch.interrupt();
             if (l != null) l.close();
             part.delete();
         }
