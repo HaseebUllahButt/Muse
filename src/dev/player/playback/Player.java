@@ -509,6 +509,13 @@ public final class Player implements Engine.Callback {
     /** Small speed change (for example 0.98 to 1.02) to stay in time with other phones. */
     public void syncSpeed(float s) { engine.setSyncSpeed(s); }
 
+    /** Listening together: play through the exact player (knows which sample is heard when). */
+    public void setExact(boolean on) {
+        if (on == engine.exact()) return;
+        engine.setExact(on);
+        updateNext();
+    }
+
     /** Exact playback clock (media time anchored to System.nanoTime), or null. */
     public android.media.MediaTimestamp getTimestamp() { return engine.timestamp(); }
 

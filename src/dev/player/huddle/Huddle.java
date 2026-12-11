@@ -227,6 +227,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 HostCore h = host;
                 if (h != null) h.acceptLink(link); else link.close();
             });
+            player.setExact(true);                    // exact timing: everyone follows what this phone really plays
             player.addListener(this);
             announceTrack();
             main.post(hostTick);
@@ -361,6 +362,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (role == HOSTING) {
             main.removeCallbacks(hostTick);
             player.removeListener(this);
+            player.setExact(false);
             host.close();
             host = null;
             discovery.stopAdvertise();
@@ -383,6 +385,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         main.removeCallbacks(guestTick);
         player.setRemote(null);
         player.syncSpeed(1f);
+        player.setExact(false);
         speed = 1f;
         if (guestFiles != null) { guestFiles.close(); guestFiles = null; }
         discovery.disconnectDirect();
@@ -692,6 +695,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 lastMessage = "";
                 room = r;
                 player.setRemote(Huddle.this);
+                player.setExact(true);
                 main.post(guestTick);
                 HuddleService.start(app);
                 buildLibraryIndex();
@@ -806,6 +810,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
     };
 
     /** Brings this phone in line with the host: right song, play state and position. */
+    private final int[] errs = new int[3];
+    private int errN;
+
+    private static int median(int[] v, int n) {
+        int[] c = java.util.Arrays.copyOf(v, n);
+        java.util.Arrays.sort(c);
+        return c[n / 2];
+    }
+
     private void follow() {
         if (role != JOINED || !haveState || guest == null) return;
         long now = System.nanoTime();
@@ -828,7 +841,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             player.syncOpen(list, 0, Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)), stPlay);
             // Opening jumps only to a rough point in the file; jump to the exact spot at once.
             player.syncSeek(Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)));
-            settleUntil = now + 700_000_000L;
+            settleUntil = now + 700_000_000L; errN = 0;
             judgeJump = stPlay;
             inSync = false;
             return;
@@ -852,13 +865,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
             player.syncSeek(Math.max(0, targetMs + seekLeadMs));
             player.syncPlay(true);
             speed = 1f;
-            settleUntil = now + 700_000_000L;
+            settleUntil = now + 700_000_000L; errN = 0;
             judgeJump = true;
             return;
         }
         if (now < settleUntil) return;
 
-        int err = (int) ((mediaPosUs(now) / 1000) - targetMs);   // positive = this phone is ahead
+        errs[errN++ % errs.length] = (int) ((mediaPosUs(now) / 1000) - targetMs);   // positive = this phone is ahead
+        int err = median(errs, Math.min(errN, errs.length));      // one odd reading must not start a correction
         errMs = err;
         int a = Math.abs(err);
         if (judgeJump) {                     // learn from the last jump: aim further or closer next time
@@ -872,14 +886,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
             player.syncSpeed(1f);
             speed = 1f;
             player.syncSeek(Math.max(0, targetMs + seekLeadMs));
-            settleUntil = now + 700_000_000L;
+            settleUntil = now + 700_000_000L; errN = 0;
             judgeJump = true;
             inSync = false;
         } else {
-            float step = a <= 6 ? 0f : a <= 25 ? 0.005f : a <= 70 ? 0.015f : 0.03f;
+            // Tiny stretches: 0.2 % moves the sound 2 ms per second and nobody hears it as a pitch change.
+            float step = a <= 2 ? 0f : a <= 8 ? 0.002f : a <= 25 ? 0.006f : 0.015f;
             float sp = err > 0 ? 1f - step : 1f + step;
             if (Math.abs(sp - speed) > 0.0001f) { player.syncSpeed(sp); speed = sp; }
-            if (a <= 20) inSync = true; else if (a > 40) inSync = false;
+            if (a <= 8) inSync = true; else if (a > 20) inSync = false;
         }
         report(inSync ? "sync" : "catch");
     }

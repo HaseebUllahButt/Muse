@@ -73,6 +73,7 @@ final class BleLink {
         List<String> lan = new ArrayList<>();
         int port, psm;
         String ssid, pass;
+        int freq;
     }
 
     interface Found { void on(String rid, String name, int port, BluetoothDevice dev); }
@@ -286,7 +287,7 @@ final class BleLink {
             j.put("lan", new JSONArray(info.lan));
             j.put("port", info.port);
             j.put("psm", info.psm);
-            if (info.ssid != null) { j.put("ssid", info.ssid); j.put("pass", info.pass); }
+            if (info.ssid != null) { j.put("ssid", info.ssid); j.put("pass", info.pass); j.put("freq", info.freq); }
             byte[] nonce = new byte[12];
             new SecureRandom().nextBytes(nonce);
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
@@ -321,6 +322,7 @@ final class BleLink {
             info.psm = j.optInt("psm");
             info.ssid = j.optString("ssid", null);
             info.pass = j.optString("pass", null);
+            info.freq = j.optInt("freq");
             return info;
         } catch (Exception e) {
             Log.w(TAG, "open", e);

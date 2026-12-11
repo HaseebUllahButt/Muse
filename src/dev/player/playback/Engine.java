@@ -112,8 +112,40 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     int sessionId() { return session; }
 
+    /** While phones listen together, every call goes to this exact player instead of MediaPlayer. */
+    private PcmEngine pcm;
+
+    /** Turns the exact player on or off, keeping the song, the position and play/pause. */
+    void setExact(boolean on) {
+        if (on == (pcm != null)) return;
+        Song s = song();
+        int pos = position();
+        boolean play = isPlaying();
+        if (on) {
+            release();
+            pcm = new PcmEngine(ctx, cb, session);
+            pcm.setVolume(base);
+            pcm.setMaster(master);
+            if (s != null && pcm.load(s)) {
+                if (pos > 0) pcm.seekExact(pos);
+                if (play) pcm.start(false);
+            }
+        } else {
+            PcmEngine p = pcm;
+            pcm = null;
+            p.release();
+            if (s != null && load(s)) {
+                if (pos > 0) seekExact(pos);
+                if (play) start(false);
+            }
+        }
+    }
+
+    boolean exact() { return pcm != null; }
+
     /** Opens a song (paused) on the calling thread; blocks for tens of ms. Returns false if it cannot be played. */
     boolean load(Song s) {
+        if (pcm != null) return pcm.load(s);
         release();
         MediaPlayer mp = create();
         try {
@@ -137,6 +169,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
      * (done is then never called).
      */
     void loadAsync(Song s, Consumer<Boolean> done) {
+        if (pcm != null) { pcm.loadAsync(s, done); return; }
         release();
         final int gen = loadGen;
         IO.execute(() -> {
@@ -178,6 +211,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     /** Prepares the song that follows, or clears it when s is null. Opening the file runs in the background. */
     void setNext(Song s) {
+        if (pcm != null) { pcm.setNext(s); return; }
         if (cur == null) return;
         if (s != null && next != null && s == next.song && !looping) {
             chainIfReady();
@@ -280,6 +314,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     /** Stops and drops all players (released in the background) and cancels a background open. */
     void release() {
+        if (pcm != null) { pcm.release(); return; }
         loadGen++;
         dropNext(false);
         dropFading();
@@ -290,11 +325,12 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         h.removeCallbacks(watcher);
     }
 
-    boolean hasSong() { return cur != null; }
-    Song song() { return cur == null ? null : cur.song; }
-    boolean isPlaying() { return cur != null && wantPlay; }
+    boolean hasSong() { return pcm != null ? pcm.hasSong() : cur != null; }
+    Song song() { return pcm != null ? pcm.song() : cur == null ? null : cur.song; }
+    boolean isPlaying() { return pcm != null ? pcm.isPlaying() : cur != null && wantPlay; }
     /** Position in ms. While a slow call on the player runs in the background, an estimate (never waits). */
     int position() {
+        if (pcm != null) return pcm.position();
         Track t = cur;
         if (t == null) return 0;
         long now = SystemClock.uptimeMillis();
@@ -306,6 +342,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         } catch (IllegalStateException e) { return 0; }
     }
     int duration() {
+        if (pcm != null) return pcm.duration();
         Track t = cur;
         if (t == null) return 0;
         if (t.durMs > 0 || t.io > 0) return t.durMs;
@@ -314,6 +351,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     /** Starts playing; fade = short volume ramp up from silence. */
     void start(boolean fade) {
+        if (pcm != null) { pcm.start(fade); return; }
         if (cur == null) return;
         wantPlay = true;
         boolean wasRunning = !cur.fresh && cur.mp.isPlaying();
@@ -346,6 +384,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     /** Pauses; fade = short volume ramp down first. */
     void pause(boolean fade) {
+        if (pcm != null) { pcm.pause(fade); return; }
         if (cur == null) return;
         wantPlay = false;
         dropFading();                     // a running crossfade ends at once on pause
@@ -369,6 +408,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     }
 
     void seekTo(int ms) {
+        if (pcm != null) { pcm.seekTo(ms); return; }
         if (cur == null) return;
         dropFading();
         if (cur.gain < 1f && wantPlay && cur.done == null) { cur.ramp(1f, FADE_IN_MS, false, null); kick(); }
@@ -378,16 +418,18 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     }
 
     void setLooping(boolean on) {
+        if (pcm != null) { looping = on; return; }
         looping = on;
         if (cur != null) cur.mp.setLooping(on);
         if (on) dropNext();
     }
 
     /** Base volume: 0 in silent test mode, lower when ducked. */
-    void setVolume(float v) { base = v; applyAll(); }
+    void setVolume(float v) { base = v; if (pcm != null) pcm.setVolume(v); else applyAll(); }
 
     /** Reads the ReplayGain factor of every open song again (after a setting change or a late tag read). */
     void refreshGains() {
+        if (pcm != null) pcm.refreshGains();
         for (Track t : new Track[] {cur, next, fading}) if (t != null) t.rgSong = null;
         applyAll();
     }
@@ -400,7 +442,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     }
 
     /** Extra volume factor, used by the sleep timer fade. */
-    void setMaster(float v) { master = Math.max(0f, Math.min(1f, v)); applyAll(); }
+    void setMaster(float v) { master = Math.max(0f, Math.min(1f, v)); if (pcm != null) pcm.setMaster(master); else applyAll(); }
 
     void setCrossfade(int ms) {
         crossfadeMs = Math.max(0, ms);
@@ -417,6 +459,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     void setSyncSpeed(float s) { syncSpeed = s; updateSpeed(); }
 
     private void updateSpeed() {
+        if (pcm != null) { pcm.setSyncSpeed(syncSpeed); return; }
         speed = (cb.syncActive() ? 1f : userSpeed) * syncSpeed;
         if (cur != null && wantPlay) applySpeed(cur);
         if (fading != null) applySpeed(fading);
@@ -433,11 +476,13 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     /** Exact media time of the player heard now, anchored to System.nanoTime, or null. */
     MediaTimestamp timestamp() {
+        if (pcm != null) return pcm.timestamp();
         try { return cur == null ? null : cur.mp.getTimestamp(); } catch (Exception e) { return null; }
     }
 
     /** Seeks to the exact position, not the nearest key frame. */
     void seekExact(int ms) {
+        if (pcm != null) { pcm.seekExact(ms); return; }
         if (cur == null) return;
         dropFading();
         cur.lastPos = ms;

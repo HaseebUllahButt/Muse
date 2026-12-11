@@ -38,6 +38,7 @@ public final class Discovery {
     public static final class Room {
         public final String rid;
         public String name, host, ssid, pass;
+        int freq;                          // Wi-Fi Direct channel of the host, MHz
         public int port;
         long seen;
         /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
@@ -65,7 +66,8 @@ public final class Discovery {
     private WifiP2pDnsSdServiceInfo p2pService;
     private String ownRid;
     final BleLink ble;
-    private String groupSsid, groupPass;     // our Wi-Fi Direct group, shared only in private
+    private String groupSsid, groupPass;
+    private int groupFreq;     // our Wi-Fi Direct group, shared only in private
 
     private String advName;
     private int advPort;
@@ -290,6 +292,7 @@ public final class Discovery {
                 i.port = port;
                 i.ssid = groupSsid;
                 i.pass = groupPass;
+                i.freq = groupFreq;
                 i.psm = btListener == null ? 0 : btListener.psm;
                 return i;
             });
@@ -300,21 +303,28 @@ public final class Discovery {
         if (channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
+        // 2.4 GHz first: every phone can find a group there. On 5 GHz the host may land on a channel that
+        // phones may only listen on (campus Wi-Fi uses those), and then nobody can join.
         WifiP2pConfig cfg = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
+                .enablePersistentMode(false).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ).build();
+        WifiP2pConfig any = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
                 .enablePersistentMode(false).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build();
         p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {     // drop a stale group first
-            @Override public void onSuccess() { createGroup(cfg, name, rid, port, ssid, pass); }
-            @Override public void onFailure(int r) { createGroup(cfg, name, rid, port, ssid, pass); }
+            @Override public void onSuccess() { createGroup(cfg, any, name, rid, port, ssid, pass); }
+            @Override public void onFailure(int r) { createGroup(cfg, any, name, rid, port, ssid, pass); }
         });
     }
 
     @SuppressLint("MissingPermission")
-    private void createGroup(WifiP2pConfig cfg, String name, String rid, int port, String ssid, String pass) {
+    private void createGroup(WifiP2pConfig cfg, WifiP2pConfig fallback, String name, String rid, int port, String ssid, String pass) {
         p2p.createGroup(ch, cfg, new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
-                Log.i(TAG, "direct group " + ssid);
                 groupSsid = ssid;
                 groupPass = pass;
+                main.postDelayed(() -> p2p.requestGroupInfo(ch, g -> {
+                    groupFreq = g == null ? 0 : g.getFrequency();
+                    Log.i(TAG, "direct group " + ssid + " on " + groupFreq + " MHz");
+                }), 1000);
                 HashMap<String, String> txt = new HashMap<>();
                 txt.put("rid", rid);
                 txt.put("n", name);
@@ -323,7 +333,10 @@ public final class Discovery {
                 p2p.addLocalService(ch, p2pService, null);
                 main.post(stayVisible);
             }
-            @Override public void onFailure(int r) { Log.w(TAG, "direct group failed " + r); }
+            @Override public void onFailure(int r) {
+                Log.w(TAG, "direct group failed " + r + (fallback != null ? ", trying any band" : ""));
+                if (fallback != null) createGroup(fallback, null, name, rid, port, ssid, pass);
+            }
         });
     }
 
@@ -341,6 +354,7 @@ public final class Discovery {
         ownRid = null;
         advOnBtLink = null;
         groupSsid = groupPass = null;
+        groupFreq = 0;
         ble.stopAdvertise();
         if (btListener != null) { btListener.close(); btListener = null; }
         main.removeCallbacks(stayVisible);
@@ -376,6 +390,7 @@ public final class Discovery {
                 r.lan = info.lan;
                 if (info.port > 0) r.port = info.port;
                 r.ssid = info.ssid;
+                r.freq = info.freq;
                 r.pass = info.pass;
                 r.psm = info.psm;
             }
@@ -386,7 +401,10 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     void connectDirect(Room r, Joined cb) {
         if (channel() == null || !directAllowed() || r.ssid == null || r.pass == null) { cb.done(null, false); return; }
-        WifiP2pConfig cfg = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass).build();
+        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
+        if (r.freq > 0) b.setGroupOperatingFrequency(r.freq);       // look on the host's channel at once
+        Log.i(TAG, "joining direct group " + r.ssid + " on " + r.freq + " MHz");
+        WifiP2pConfig cfg = b.build();
         p2p.connect(ch, cfg, new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() { directJoined = true; waitForLink(cb, 0); }
             @Override public void onFailure(int reason) { Log.w(TAG, "direct connect failed " + reason); cb.done(null, false); }
