@@ -22,6 +22,10 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
+
 import dev.player.Prefs;
 
 import dev.player.R;
@@ -31,6 +35,9 @@ import dev.player.library.Song;
 /**
  * Keeps playback alive in the background: foreground notification, lock screen and
  * headset/Bluetooth buttons (MediaSession), and pause when headphones are unplugged.
+ * Building the notification and sending it and the session data (with the art bitmap) to the system
+ * takes 5-35 ms, so that runs on a background thread ({@link #BG}); a song change or play/pause
+ * never freezes the screen.
  */
 public class PlaybackService extends Service implements Player.Listener {
     private static final String CHANNEL = "playback";
@@ -58,8 +65,30 @@ public class PlaybackService extends Service implements Player.Listener {
         if (player.isPlaying() || !foreground) return;
         stopForeground(false);
         foreground = false;
-        nm.notify(NOTIFICATION_ID, buildNotification());
+        push();
     };
+
+    /** What the notification and session show; made on the main thread, sent on BG. */
+    private static final class Snap {
+        Song song;
+        Bitmap art;
+        boolean playing;
+        int position, duration;
+        float speed;
+        long at;
+    }
+
+    private static final ExecutorService BG = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "media-notify");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicReference<Snap> pending = new AtomicReference<>();
+    private volatile boolean destroyed;
+    // BG thread only: what was last sent as metadata.
+    private Song sentSong;
+    private Bitmap sentArt;
+    private int sentDuration = -1;
 
     private int presses;
     private final Runnable pressDone = () -> {
@@ -103,9 +132,9 @@ public class PlaybackService extends Service implements Player.Listener {
         player.attach(this);
 
         // Started with startForegroundService, so go foreground right away.
-        startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        loadArt();
+        startForeground(NOTIFICATION_ID, buildNotification(snap()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         foreground = true;
-        updateMetadata();
         updateState();
     }
 
@@ -119,14 +148,18 @@ public class PlaybackService extends Service implements Player.Listener {
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
         handler.removeCallbacks(leaveForeground);
         handler.removeCallbacks(pressDone);
         player.removeListener(this);
         player.detach(this);
         unregisterReceiver(noisy);
-        session.release();
         stopForeground(true);
-        nm.cancel(NOTIFICATION_ID);
+        final MediaSession s = session;
+        BG.execute(() -> {           // after any update still queued, so the notification stays gone
+            s.release();
+            nm.cancel(NOTIFICATION_ID);
+        });
         super.onDestroy();
     }
 
@@ -150,67 +183,101 @@ public class PlaybackService extends Service implements Player.Listener {
 
     @Override public void onTrackChanged(Song song, int direction) {
         if (song == null) { stopSelf(); return; }
-        updateMetadata();
+        loadArt();
         updateState();
     }
 
     @Override public void onPlayStateChanged(boolean playing) { updateState(); }
 
-    /** Refreshes the session state and the notification. */
+    /** Refreshes the session state and the notification (sent in the background). */
     void updateState() {
+        if (player.isPlaying()) {
+            handler.removeCallbacks(leaveForeground);
+            if (!foreground) {      // rare (first play, or long after a pause): must happen here
+                startForeground(NOTIFICATION_ID, buildNotification(snap()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                foreground = true;
+            }
+        } else if (foreground && !handler.hasCallbacks(leaveForeground)) {
+            handler.postDelayed(leaveForeground, PAUSED_FOREGROUND_MS);
+        }
+        push();
+    }
+
+    /** Picks up the art for the current song (loaded in the background if needed). */
+    private void loadArt() {
         Song s = player.getCurrent();
-        int state = s == null ? PlaybackState.STATE_NONE
-                : player.isPlaying() ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+        if (s == null || s == artSong) return;
+        artSong = s;
+        ArtLoader loader = ArtLoader.get(this);
+        art = loader.getCached(s, ART_SIZE);
+        if (art == null && !loader.knownMissing(s, ART_SIZE)) {
+            loader.load(s, ART_SIZE, b -> {
+                if (s != artSong || destroyed) return;
+                art = b;
+                push();
+            });
+        }
+    }
+
+    private Snap snap() {
+        Snap n = new Snap();
+        n.song = player.getCurrent();
+        n.art = n.song == artSong ? art : null;
+        n.playing = player.isPlaying();
+        n.position = player.getPosition();
+        n.duration = player.getDuration();
+        n.speed = player.getSpeed();
+        n.at = SystemClock.elapsedRealtime();
+        return n;
+    }
+
+    /** Sends the newest state on BG; states not sent yet are replaced, not queued. */
+    private void push() {
+        if (pending.getAndSet(snap()) != null) return;
+        BG.execute(() -> {
+            Snap n = pending.getAndSet(null);
+            if (n == null || destroyed) return;
+            try {
+                send(n);
+            } catch (RuntimeException e) {
+                android.util.Log.w("PlaybackService", "update failed", e);
+            }
+        });
+    }
+
+    /** BG thread: session state, metadata (when changed) and the notification. */
+    private void send(Snap n) {
+        Song s = n.song;
+        int state = s == null ? PlaybackState.STATE_NONE : n.playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         session.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
-                .setState(state, player.getPosition(), player.isPlaying() ? player.getSpeed() : 0f, SystemClock.elapsedRealtime())
+                .setState(state, n.position, n.playing ? n.speed : 0f, n.at)
                 .build());
-        Notification n = buildNotification();
-        if (player.isPlaying()) {
-            handler.removeCallbacks(leaveForeground);
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-            foreground = true;
-        } else {
-            nm.notify(NOTIFICATION_ID, n);
-            if (foreground && !handler.hasCallbacks(leaveForeground)) {
-                handler.postDelayed(leaveForeground, PAUSED_FOREGROUND_MS);
-            }
+        if (s != null && (s != sentSong || n.art != sentArt || n.duration != sentDuration)) {
+            sentSong = s;
+            sentArt = n.art;
+            sentDuration = n.duration;
+            MediaMetadata.Builder m = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, s.title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, s.artist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, s.album)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, s.albumArtist)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, n.duration);
+            if (n.art != null) m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, n.art);
+            session.setMetadata(m.build());
         }
-    }
-
-    private void updateMetadata() {
-        Song s = player.getCurrent();
-        if (s == null) return;
-        if (s != artSong) {
-            artSong = s;
-            ArtLoader loader = ArtLoader.get(this);
-            art = loader.getCached(s, ART_SIZE);
-            if (art == null && !loader.knownMissing(s, ART_SIZE)) {
-                loader.load(s, ART_SIZE, b -> {
-                    if (s != artSong || session == null) return;
-                    art = b;
-                    updateMetadata();
-                    updateState();
-                });
-            }
-        }
-        MediaMetadata.Builder m = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, s.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, s.artist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, s.album)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, s.albumArtist)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, player.getDuration());
-        if (art != null) m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
-        session.setMetadata(m.build());
+        // Also updates the foreground notification while the service is foreground.
+        nm.notify(NOTIFICATION_ID, buildNotification(n));
     }
 
     // ---- Notification ----
 
-    private Notification buildNotification() {
-        Song s = player.getCurrent();
-        boolean playing = player.isPlaying();
+    private Notification buildNotification(Snap n) {
+        Song s = n.song;
+        Bitmap art = n.art;
+        boolean playing = n.playing;
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_note)
                 .setContentTitle(s == null ? "" : s.title)

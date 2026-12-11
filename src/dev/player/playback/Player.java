@@ -67,6 +67,16 @@ public final class Player implements Engine.Callback {
     private boolean playing, restored, resumeOnFocus, ducked, debugMute;
     private int category = CATEGORY_ALBUM;
     private int pendingSeek;          // position to apply when the engine opens a restored song
+    private boolean pendingExact;     // pendingSeek must land exactly (listen-together)
+    /** A song is opening in the background: openPlay = start it when ready. openGen cancels older opens. */
+    private boolean opening, openPlay;
+    private int openGen;
+    /** Saves run in order on one background thread (building the id lists costs time on long queues). */
+    private static final java.util.concurrent.ExecutorService SAVE = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "player-save");
+        t.setDaemon(true);
+        return t;
+    });
     private int errorsInRow;
     private int seekDir, seekTicks;
     private AudioFocusRequest focus;
@@ -143,6 +153,7 @@ public final class Player implements Engine.Callback {
     public void resume() {
         if (remote("play", 0)) return;
         if (q.current() == null) return;
+        if (opening) { openPlay = true; return; }   // starts when it is ready
         if (!engine.hasSong()) { open(true, pendingSeek, 0); return; }
         if (!requestFocus()) return;
         engine.start(fadeOnPause());
@@ -157,6 +168,7 @@ public final class Player implements Engine.Callback {
     }
 
     private void pauseInternal() {
+        openPlay = false;
         engine.pause(fadeOnPause() && playing);
         setPlaying(false);
         savePosition();
@@ -208,7 +220,7 @@ public final class Player implements Engine.Callback {
     /** Seeks within the current song. */
     public void seekTo(int ms) {
         if (remote("seek", ms)) return;
-        if (!engine.hasSong()) { pendingSeek = Math.max(0, ms); return; }
+        if (!engine.hasSong()) { pendingSeek = Math.max(0, ms); pendingExact = false; return; }
         engine.seekTo(Math.max(0, Math.min(ms, Math.max(0, engine.duration() - 500))));
         if (service != null) service.updateState();
         for (Listener l : new ArrayList<>(listeners)) l.onSeeked(ms);
@@ -435,7 +447,7 @@ public final class Player implements Engine.Callback {
         restored = true;
         fireQueue();
         fireModes();
-        open(play, posMs, 0);
+        openNow(play, posMs, 0);         // at once (not in the background): the clock sync expects it
     }
 
     /** Adds a song after the current one without the hook, so it plays gaplessly next. */
@@ -447,6 +459,7 @@ public final class Player implements Engine.Callback {
 
     /** Plays or pauses without the hook. */
     public void syncPlay(boolean on) {
+        if (opening) { openPlay = on; if (!on && playing) pauseInternal(); return; }
         if (on == playing) return;
         if (!on) { pauseInternal(); return; }
         if (q.current() == null || !engine.hasSong() || !requestFocus()) return;
@@ -456,6 +469,7 @@ public final class Player implements Engine.Callback {
 
     /** Seeks to the exact position without the hook. */
     public void syncSeek(int ms) {
+        if (opening) { pendingSeek = Math.max(0, ms); pendingExact = true; return; }
         if (!engine.hasSong()) return;
         engine.seekExact(Math.max(0, Math.min(ms, Math.max(0, engine.duration() - 50))));
     }
@@ -482,10 +496,37 @@ public final class Player implements Engine.Callback {
 
     // ---- Internals ----
 
-    /** Opens the current queue item, optionally playing, and tells listeners. */
+    /**
+     * Opens the current queue item in the background, optionally playing, and tells listeners when it is
+     * ready (the main thread never waits for the file). A newer open or a sync open cancels it.
+     */
     private void open(boolean play, int posMs, int direction) {
         Song s = q.current();
+        if (s == null) { openNow(play, posMs, direction); return; }
+        final int gen = ++openGen;
+        opening = true;
+        openPlay = play;
+        pendingSeek = Math.max(0, posMs);
+        pendingExact = false;
+        engine.loadAsync(s, ok -> {
+            if (gen != openGen) return;
+            opening = false;
+            if (!ok) { skipBroken(openPlay, direction, s); return; }
+            int pos = pendingSeek;
+            boolean exact = pendingExact;
+            pendingSeek = 0;
+            pendingExact = false;
+            opened(s, openPlay, pos, exact, direction);
+        });
+    }
+
+    /** Opens the current queue item on this thread (blocks while the file opens), optionally playing. */
+    private void openNow(boolean play, int posMs, int direction) {
+        openGen++;
+        opening = false;
+        Song s = q.current();
         pendingSeek = 0;
+        pendingExact = false;
         if (s == null) {
             engine.release();
             setPlaying(false);
@@ -494,10 +535,14 @@ public final class Player implements Engine.Callback {
             return;
         }
         if (!engine.load(s)) { skipBroken(play, direction, s); return; }
+        opened(s, play, posMs, false, direction);
+    }
+
+    private void opened(Song s, boolean play, int posMs, boolean exact, int direction) {
         errorsInRow = 0;
         engine.setLooping(q.repeat == REPEAT_ONE);
         applyVolume();
-        if (posMs > 0) engine.seekTo(posMs);
+        if (posMs > 0) { if (exact) engine.seekExact(posMs); else engine.seekTo(posMs); }
         fireTrack(s, direction);
         if (play && requestFocus()) {
             engine.start(false);
@@ -686,19 +731,24 @@ public final class Player implements Engine.Callback {
 
     /** Saves queue, index and position now (also done automatically). */
     public void save() {
-        prefs.edit()
-                .putString("original", ids(q.original))
-                .putString("order", q.shuffle ? ids(q.order) : "")
-                .putInt("index", q.index)
-                .putInt("pos", getPosition())
-                .putBoolean("shuffle", q.shuffle)
-                .putInt("repeat", q.repeat)
-                .putInt("category", category)
-                .apply();
+        final ArrayList<Song> original = new ArrayList<>(q.original);
+        final ArrayList<Song> order = q.shuffle ? new ArrayList<>(q.order) : null;
+        final int index = q.index, pos = getPosition(), repeat = q.repeat, cat = category;
+        final boolean shuffle = q.shuffle;
+        SAVE.execute(() -> prefs.edit()
+                .putString("original", ids(original))
+                .putString("order", order != null ? ids(order) : "")
+                .putInt("index", index)
+                .putInt("pos", pos)
+                .putBoolean("shuffle", shuffle)
+                .putInt("repeat", repeat)
+                .putInt("category", cat)
+                .apply());
     }
 
     private void savePosition() {
-        prefs.edit().putInt("index", q.index).putInt("pos", getPosition()).apply();
+        final int index = q.index, pos = getPosition();
+        SAVE.execute(() -> prefs.edit().putInt("index", index).putInt("pos", pos).apply());
     }
 
     /** Called after each library load; restores the last session once, paused. */
