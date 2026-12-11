@@ -28,6 +28,8 @@ public final class Prefs {
     public static final String SLEEP_FADE = "sleep_fade";              // bool, true
     /** Fetch missing lyrics from the internet (LRCLIB). */
     public static final String LYRICS_ONLINE = "lyrics_online";        // bool, true
+    /** Download covers for songs that have none (iTunes, then Deezer). */
+    public static final String ART_ONLINE = "art_online";              // bool, true
     /** Show prev/next and rewind/fast-forward buttons around play (spec 1.4 "more buttons"). */
     public static final String EXTRA_BUTTONS = "extra_buttons";        // bool, false
     /** Keep the screen on while the player screen is open. */
