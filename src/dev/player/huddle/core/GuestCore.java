@@ -38,9 +38,12 @@ public final class GuestCore implements Conn.Handler {
     }
 
     /** Connects and says hello. Blocking: call off the main thread. */
-    public void connect(String name, String id, int filePort) throws IOException {
+    public void connect(String name, String id, int filePort) throws IOException { connect(name, id, filePort, 6000); }
+
+    /** Same, with a connect time limit in ms. */
+    public void connect(String name, String id, int filePort, int timeoutMs) throws IOException {
         Socket s = new Socket();
-        s.connect(new InetSocketAddress(host, port), 6000);
+        s.connect(new InetSocketAddress(host, port), timeoutMs);
         conn = new Conn(s, false);
         conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort));
         conn.start(this);

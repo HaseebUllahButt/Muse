@@ -98,6 +98,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private int seekLeadMs;
     private boolean judgeJump;
     private int waitCode = -1;
+    private volatile int connectTimeoutMs = 6000;
     // rejoin after a short link loss
     private String lastIp;
     private int lastPort;
@@ -229,7 +230,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
     }
 
-    /** Joins a room found nearby. */
+    /** Joins a room found nearby: same Wi-Fi first, then addresses shared over Bluetooth, then Wi-Fi Direct. */
     public void join(Discovery.Room r) {
         if (role != IDLE) return;
         role = JOINING;
@@ -237,15 +238,34 @@ public final class Huddle implements Player.Listener, Player.Remote {
         lastMessage = "";
         fire();
         discovery.stopScan();
-        Runnable direct = () -> discovery.connectDirect(r, (ip, ok) -> {
+        String fail = "Could not reach " + r.name + ". Move closer and try again.";
+        Runnable direct = () -> {
             if (role != JOINING) return;
-            if (ok) connect(ip, r.port, () -> failJoin("Could not reach " + r.name + ". Move closer and try again."));
-            else failJoin("Could not reach " + r.name + ". Move closer and try again.");
+            if (r.pass == null) { failJoin("Turn on Bluetooth on both phones to join without shared Wi-Fi."); return; }
+            if (!discovery.directAllowed()) { failJoin(fail); return; }
+            discovery.connectDirect(r, (ip, ok) -> {
+                if (role != JOINING) return;
+                if (ok) connect(ip, r.port, () -> failJoin(fail));
+                else failJoin(fail);
+            });
+        };
+        // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
+        Runnable viaBluetooth = () -> discovery.prepare(r, () -> {
+            if (role != JOINING) return;
+            tryEach(r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan), r.port, direct);
         });
-        // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links: then use Wi-Fi Direct.
-        if (r.host != null) connect(r.host, r.port, r.ssid != null && discovery.directAllowed() ? direct
-                : () -> failJoin("This Wi-Fi blocks phone-to-phone links. Allow Nearby devices to use a direct link."));
-        else direct.run();
+        // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links.
+        if (r.host != null) connect(r.host, r.port, viaBluetooth);
+        else viaBluetooth.run();
+    }
+
+    /** Tries each address in turn (2 s each), then runs onFail. */
+    private void tryEach(List<String> ips, int port, Runnable onFail) {
+        if (role != JOINING) return;
+        if (ips.isEmpty()) { onFail.run(); return; }
+        String ip = ips.remove(0);
+        connectTimeoutMs = 2000;
+        connect(ip, port, () -> tryEach(ips, port, onFail));
     }
 
     /** Joins by address, for tests: "192.168.1.5:47820". */
@@ -268,7 +288,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
             try {
                 if (guestFiles == null) guestFiles = new dev.player.huddle.core.Server(this::findFile,
                         tok -> { GuestCore x = guest; return x != null && x.isHost(tok); }, null);
-                g.connect(myName(), deviceId(), guestFiles.port());
+                int timeout = connectTimeoutMs;
+                connectTimeoutMs = 6000;
+                g.connect(myName(), deviceId(), guestFiles.port(), timeout);
             } catch (Exception e) {
                 Log.w(TAG, "connect failed", e);
                 main.post(() -> {
@@ -365,6 +387,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         want.add(Library.permission());
         if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
         want.add(Discovery.directPermission());
+        want.addAll(Arrays.asList(BleLink.permissions()));
         ArrayList<String> out = new ArrayList<>();
         for (String p : want) if (a.checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) out.add(p);
         return out.toArray(new String[0]);
@@ -662,6 +685,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (g == null) return;
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
+        long t0 = System.currentTimeMillis();
         work.execute(() -> {
             boolean ok = false;
             for (int attempt = 0; attempt < 3 && !ok && guest == g; attempt++) {   // bad networks: try again
@@ -673,6 +697,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             }
             if (ok && t.hasLrc) g.fetch(t.key, "lrc", cacheFile(t, "lrc"), null);
             boolean got = ok;
+            Log.i(TAG, (ok ? "got " : "FAILED ") + t.title + " (" + t.ext + ", " + f.length() / 1024 + " KB) in "
+                    + (System.currentTimeMillis() - t0) + " ms");
             main.post(() -> {
                 loading.remove(t.key);
                 if (got) markReady(t, external(t, f));
@@ -908,6 +934,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (i.getBooleanExtra("huddle_host", false)) host();
         if (i.getBooleanExtra("huddle_leave", false)) leave();
         if (i.getBooleanExtra("huddle_save", false)) saveCurrent();
+        if (i.hasExtra("huddle_seek")) player.seekTo(i.getIntExtra("huddle_seek", 0));
+        if (i.getBooleanExtra("huddle_pause", false)) player.pause();
+        if (i.getBooleanExtra("huddle_resume", false)) player.resume();
+        if (i.getBooleanExtra("huddle_next", false)) player.next();
         String opus = i.getStringExtra("huddle_opus");
         if (opus != null) work.execute(() -> dev.player.huddle.opus.Transcode.toOpus(new File(opus),
                 new File(app.getExternalCacheDir(), "test.opus")));

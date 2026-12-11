@@ -1,0 +1,341 @@
+package dev.player.huddle;
+
+import android.annotation.SuppressLint;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattServer;
+import android.bluetooth.BluetoothGattServerCallback;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.AdvertiseCallback;
+import android.bluetooth.le.AdvertiseData;
+import android.bluetooth.le.AdvertiseSettings;
+import android.bluetooth.le.BluetoothLeAdvertiser;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelUuid;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyAgreement;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * Bluetooth Low Energy: phones find a session with no shared Wi-Fi, then swap the link details
+ * in private. The host's signal holds only the room id, port and name. A guest connects,
+ * both sides agree on a key (EC P-256), and the host sends its Wi-Fi addresses and the
+ * Wi-Fi Direct password sealed with AES-GCM. Nothing secret goes out in the open.
+ */
+final class BleLink {
+    private static final String TAG = "HuddleBle";
+    static final UUID SERVICE = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a001");
+    private static final UUID KEY_CHAR = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a002");
+    private static final UUID INFO_CHAR = UUID.fromString("6c2f1a40-7b1e-4d5a-9a35-48d2b1f0a003");
+    private static final int MAKER = 0xFFFF;       // "no company" id, used for tests and private signals
+
+    /** What the host shares after the private exchange. */
+    static final class Info {
+        List<String> lan = new ArrayList<>();
+        int port;
+        String ssid, pass;
+    }
+
+    interface Found { void on(String rid, String name, int port, BluetoothDevice dev); }
+    interface Got { void on(Info info); }   // null = failed
+    interface HostInfo { Info now(); }
+
+    private final Context app;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final BluetoothAdapter adapter;
+    private BluetoothLeScanner scanner;
+    private ScanCallback scanCb;
+    private BluetoothLeAdvertiser advertiser;
+    private AdvertiseCallback advCb;
+    private BluetoothGattServer server;
+    private final Map<String, byte[]> replies = Collections.synchronizedMap(new HashMap<>());
+
+    BleLink(Context c) {
+        app = c.getApplicationContext();
+        BluetoothManager bm = app.getSystemService(BluetoothManager.class);
+        adapter = bm == null ? null : bm.getAdapter();
+    }
+
+    /** True if Bluetooth is on and the app may use it. */
+    boolean usable() {
+        if (adapter == null || !adapter.isEnabled()) return false;
+        if (!app.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return false;
+        if (Build.VERSION.SDK_INT >= 31) {
+            for (String p : new String[] { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT",
+                    "android.permission.BLUETOOTH_ADVERTISE" })
+                if (app.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
+            return true;
+        }
+        return app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Bluetooth permissions this Android version needs (empty on Android 11: location covers it). */
+    static String[] permissions() {
+        if (Build.VERSION.SDK_INT < 31) return new String[0];
+        return new String[] { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT",
+                "android.permission.BLUETOOTH_ADVERTISE" };
+    }
+
+    // ---- Guest: look for hosts ----
+
+    @SuppressLint("MissingPermission")
+    void startScan(Found found) {
+        if (!usable() || scanCb != null) return;
+        scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null) return;
+        scanCb = new ScanCallback() {
+            @Override public void onScanResult(int type, ScanResult r) {
+                if (r.getScanRecord() == null) return;
+                byte[] d = r.getScanRecord().getManufacturerSpecificData(MAKER);
+                if (d == null || d.length < 10) return;
+                String rid = new String(d, 0, 8, StandardCharsets.US_ASCII);
+                int port = (d[8] & 0xff) << 8 | (d[9] & 0xff);
+                String name = new String(d, 10, d.length - 10, StandardCharsets.UTF_8);
+                main.post(() -> found.on(rid, name, port, r.getDevice()));
+            }
+            @Override public void onScanFailed(int code) { Log.w(TAG, "scan failed " + code); }
+        };
+        // A filter on our service keeps the scan cheap and lets it run with the screen off.
+        ScanFilter f = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE)).build();
+        ScanSettings s = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build();
+        try { scanner.startScan(Collections.singletonList(f), s, scanCb); }
+        catch (Exception e) { Log.w(TAG, "scan", e); scanCb = null; }
+    }
+
+    @SuppressLint("MissingPermission")
+    void stopScan() {
+        if (scanCb == null) return;
+        try { scanner.stopScan(scanCb); } catch (Exception ignored) { }
+        scanCb = null;
+    }
+
+    /** Connects to the host over Bluetooth and gets its link details in private. */
+    @SuppressLint("MissingPermission")
+    void fetch(BluetoothDevice dev, Got got) {
+        if (!usable()) { got.on(null); return; }
+        final KeyPair kp;
+        try { kp = newKeys(); } catch (Exception e) { got.on(null); return; }
+        final boolean[] done = { false };
+        final BluetoothGatt[] g = new BluetoothGatt[1];
+        Runnable fail = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            if (g[0] != null) { try { g[0].disconnect(); g[0].close(); } catch (Exception ignored) { } }
+            got.on(null);
+        };
+        main.postDelayed(fail, 15_000);
+        g[0] = dev.connectGatt(app, false, new BluetoothGattCallback() {
+            @Override public void onConnectionStateChange(BluetoothGatt gatt, int status, int state) {
+                if (state == BluetoothProfile.STATE_CONNECTED) gatt.requestMtu(247);
+                else if (state == BluetoothProfile.STATE_DISCONNECTED) main.post(fail);
+            }
+            @Override public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) { gatt.discoverServices(); }
+            @Override public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+                BluetoothGattService s = gatt.getService(SERVICE);
+                BluetoothGattCharacteristic k = s == null ? null : s.getCharacteristic(KEY_CHAR);
+                if (k == null) { main.post(fail); return; }
+                k.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                k.setValue(kp.getPublic().getEncoded());
+                if (!gatt.writeCharacteristic(k)) main.post(fail);
+            }
+            @Override public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic c, int status) {
+                BluetoothGattCharacteristic i = gatt.getService(SERVICE).getCharacteristic(INFO_CHAR);
+                if (status != BluetoothGatt.GATT_SUCCESS || i == null || !gatt.readCharacteristic(i)) main.post(fail);
+            }
+            @Override public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic c, int status) {
+                byte[] v = c.getValue();
+                Info info = status == BluetoothGatt.GATT_SUCCESS ? open(kp, v) : null;
+                main.post(() -> {
+                    if (done[0]) return;
+                    done[0] = true;
+                    main.removeCallbacks(fail);
+                    try { gatt.disconnect(); gatt.close(); } catch (Exception ignored) { }
+                    got.on(info);
+                });
+            }
+        }, BluetoothDevice.TRANSPORT_LE);
+    }
+
+    // ---- Host: be found, answer guests ----
+
+    @SuppressLint("MissingPermission")
+    void advertise(String rid, int port, String name, HostInfo info) {
+        if (!usable() || advCb != null) return;
+        advertiser = adapter.getBluetoothLeAdvertiser();
+        if (advertiser == null) { Log.i(TAG, "this phone cannot send Bluetooth signals"); return; }
+        server = app.getSystemService(BluetoothManager.class).openGattServer(app, new BluetoothGattServerCallback() {
+            @Override public void onCharacteristicWriteRequest(BluetoothDevice d, int req, BluetoothGattCharacteristic c,
+                                                               boolean prepared, boolean needReply, int off, byte[] v) {
+                byte[] reply = KEY_CHAR.equals(c.getUuid()) ? seal(v, info.now()) : null;
+                if (reply != null) replies.put(d.getAddress(), reply);
+                if (needReply) server.sendResponse(d, req, reply != null ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
+            }
+            @Override public void onCharacteristicReadRequest(BluetoothDevice d, int req, int off, BluetoothGattCharacteristic c) {
+                byte[] all = replies.get(d.getAddress());
+                if (all == null || off > all.length) { server.sendResponse(d, req, BluetoothGatt.GATT_FAILURE, off, null); return; }
+                server.sendResponse(d, req, BluetoothGatt.GATT_SUCCESS, off, Arrays.copyOfRange(all, off, all.length));
+            }
+            @Override public void onConnectionStateChange(BluetoothDevice d, int status, int state) {
+                if (state == BluetoothProfile.STATE_DISCONNECTED) replies.remove(d.getAddress());
+            }
+        });
+        if (server == null) return;
+        BluetoothGattService s = new BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+        s.addCharacteristic(new BluetoothGattCharacteristic(KEY_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE,
+                BluetoothGattCharacteristic.PERMISSION_WRITE));
+        s.addCharacteristic(new BluetoothGattCharacteristic(INFO_CHAR, BluetoothGattCharacteristic.PROPERTY_READ,
+                BluetoothGattCharacteristic.PERMISSION_READ));
+        server.addService(s);
+
+        byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+        int n = Math.min(nameBytes.length, 17);        // the whole signal must fit in 31 bytes
+        while (n > 0 && (nameBytes[n] & 0xC0) == 0x80) n--;   // do not cut a letter in half
+        byte[] d = new byte[10 + n];
+        System.arraycopy(rid.getBytes(StandardCharsets.US_ASCII), 0, d, 0, 8);
+        d[8] = (byte) (port >> 8);
+        d[9] = (byte) port;
+        System.arraycopy(nameBytes, 0, d, 10, n);
+        AdvertiseSettings set = new AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                .setConnectable(true).setTimeout(0).build();
+        AdvertiseData data = new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(SERVICE)).build();
+        AdvertiseData resp = new AdvertiseData.Builder().addManufacturerData(MAKER, d).build();
+        advCb = new AdvertiseCallback() {
+            @Override public void onStartSuccess(AdvertiseSettings s) { Log.i(TAG, "sending Bluetooth signal"); }
+            @Override public void onStartFailure(int code) { Log.w(TAG, "Bluetooth signal failed " + code); }
+        };
+        try { advertiser.startAdvertising(set, data, resp, advCb); } catch (Exception e) { Log.w(TAG, "advertise", e); advCb = null; }
+    }
+
+    @SuppressLint("MissingPermission")
+    void stopAdvertise() {
+        if (advCb != null) { try { advertiser.stopAdvertising(advCb); } catch (Exception ignored) { } advCb = null; }
+        if (server != null) { try { server.close(); } catch (Exception ignored) { } server = null; }
+        replies.clear();
+    }
+
+    // ---- Private exchange ----
+
+    private static KeyPair newKeys() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(256);
+        return g.generateKeyPair();
+    }
+
+    /** Host: guest key in, sealed reply out: [len][host key][12-byte nonce][sealed JSON]. */
+    private static byte[] seal(byte[] guestKey, Info info) {
+        try {
+            if (guestKey == null || guestKey.length < 32 || guestKey.length > 200 || info == null) return null;
+            KeyPair kp = newKeys();
+            byte[] mine = kp.getPublic().getEncoded();
+            byte[] key = agree(kp, guestKey);
+            JSONObject j = new JSONObject();
+            j.put("lan", new JSONArray(info.lan));
+            j.put("port", info.port);
+            if (info.ssid != null) { j.put("ssid", info.ssid); j.put("pass", info.pass); }
+            byte[] nonce = new byte[12];
+            new SecureRandom().nextBytes(nonce);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+            byte[] ct = c.doFinal(j.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] out = new byte[1 + mine.length + 12 + ct.length];
+            out[0] = (byte) mine.length;
+            System.arraycopy(mine, 0, out, 1, mine.length);
+            System.arraycopy(nonce, 0, out, 1 + mine.length, 12);
+            System.arraycopy(ct, 0, out, 13 + mine.length, ct.length);
+            return out;
+        } catch (Exception e) {
+            Log.w(TAG, "seal", e);
+            return null;
+        }
+    }
+
+    /** Guest: opens the host's reply. */
+    private static Info open(KeyPair kp, byte[] v) {
+        try {
+            int kl = v[0] & 0xff;
+            byte[] hostKey = Arrays.copyOfRange(v, 1, 1 + kl);
+            byte[] nonce = Arrays.copyOfRange(v, 1 + kl, 13 + kl);
+            byte[] ct = Arrays.copyOfRange(v, 13 + kl, v.length);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(agree(kp, hostKey), "AES"), new GCMParameterSpec(128, nonce));
+            JSONObject j = new JSONObject(new String(c.doFinal(ct), StandardCharsets.UTF_8));
+            Info info = new Info();
+            JSONArray lan = j.optJSONArray("lan");
+            for (int i = 0; lan != null && i < lan.length(); i++) info.lan.add(lan.getString(i));
+            info.port = j.optInt("port");
+            info.ssid = j.optString("ssid", null);
+            info.pass = j.optString("pass", null);
+            return info;
+        } catch (Exception e) {
+            Log.w(TAG, "open", e);
+            return null;
+        }
+    }
+
+    private static byte[] agree(KeyPair mine, byte[] theirs) throws Exception {
+        PublicKey pk = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(theirs));
+        KeyAgreement ka = KeyAgreement.getInstance("ECDH");
+        ka.init(mine.getPrivate());
+        ka.doPhase(pk, true);
+        MessageDigest d = MessageDigest.getInstance("SHA-256");
+        d.update(ka.generateSecret());
+        d.update("huddle-ble-1".getBytes(StandardCharsets.US_ASCII));
+        return d.digest();
+    }
+
+    /** This phone's local IPv4 addresses (Wi-Fi, hotspot, Wi-Fi Direct); not mobile data or VPN. */
+    static List<String> localAddresses() {
+        ArrayList<String> out = new ArrayList<>();
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                String n = ni.getName();
+                if (!ni.isUp() || ni.isLoopback() || n.startsWith("rmnet") || n.startsWith("ccmni")
+                        || n.startsWith("tun") || n.startsWith("ppp") || n.startsWith("dummy")) continue;
+                for (InetAddress a : Collections.list(ni.getInetAddresses()))
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) out.add(a.getHostAddress());
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+}

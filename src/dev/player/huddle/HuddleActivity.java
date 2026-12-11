@@ -63,6 +63,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(px(20), px(28), px(20), px(32));
         scroll.addView(root);
+        // Android 15+ draws apps under the status and button bars: keep the content clear of them.
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout());
+            root.setPadding(px(20) + bars.left, px(28) + bars.top, px(20) + bars.right, px(32) + bars.bottom);
+            return insets;
+        });
 
         LinearLayout head = row();
         android.widget.ImageView mark = new android.widget.ImageView(this);
@@ -159,7 +166,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         StringBuilder b = new StringBuilder().append(huddle.role()).append('|').append(huddle.roomName());
         if (huddle.role() == Huddle.IDLE) {
             for (Discovery.Room r : huddle.discovery.rooms()) b.append('|').append(r.rid).append(r.name).append(r.how());
-            b.append(huddle.myName()).append(huddle.discovery.directAllowed()).append(locationOn());
+            b.append(huddle.myName()).append(huddle.discovery.directAllowed()).append(locationOn())
+                    .append(huddle.discovery.bluetoothOn());
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
@@ -217,6 +225,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             body.addView(c, matchWrap(0, 0, 0, 10));
         }
 
+        if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
+            hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Bluetooth settings",
+                    () -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+        }
         if (!huddle.discovery.directAllowed()) {
             hint("Allow “Nearby devices” to find phones that are not on your Wi‑Fi.", "Allow",
                     () -> requestPermissions(new String[] { Discovery.directPermission() }, REQ));
