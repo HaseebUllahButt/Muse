@@ -71,6 +71,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = this::onPrefChanged;
+    private final dev.player.fx.SleepTimer.Listener sleepListener = this::updateSleepChip;
 
     private final BlurBackgroundView blur;
     private final View libraryShade, statusScrim;
@@ -91,7 +92,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final ArrayList<View> panels = new ArrayList<>();
     private DarkMenu menu;
     private View permissionView;
-    private boolean folderStep;
+    private boolean folderStep, lyricsOk;
 
     private float scene;
     private ValueAnimator sceneAnim, playStateAnim;
@@ -230,6 +231,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         player.addListener(this);
         Library.get().addListener(this::onLibraryLoaded);
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
+        dev.player.fx.SleepTimer.get(c).addListener(sleepListener);
         wave.getControlsView().setExtraButtons(prefs.getBoolean(Prefs.EXTRA_BUTTONS, false), false);
         applyScene(0);
         onTrackChanged(player.getCurrent(), 0);
@@ -243,6 +245,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         handler.removeCallbacksAndMessages(null);
         player.removeListener(this);
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
+        dev.player.fx.SleepTimer.get(getContext()).removeListener(sleepListener);
         player.stopSeek();
         waves.shutdown();
         colors.shutdown();
@@ -251,7 +254,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     /** Handles the system back button; returns false when the app should close. */
     public boolean onBack() {
         if (menu != null && menu.isShowing()) { menu.dismiss(); return true; }
-        if (!panels.isEmpty()) { closePanel(); return true; }
+        if (!panels.isEmpty()) {
+            View top = panels.get(panels.size() - 1);
+            if (top instanceof dev.player.fx.EqScreen && ((dev.player.fx.EqScreen) top).onBack()) return true;
+            closePanel();
+            return true;
+        }
         if (permissionView != null) return false;
         if (scene > 0.5f) {
             if (!library.back()) animateScene(0);
@@ -270,20 +278,20 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // Hooks for features on other branches. The lead swaps the bodies at merge.
     // =====================================================================================
 
-    /** Opens the equalizer. Merge: showPanel(new dev.player.fx.EqScreen(getContext(), this::closePanel)). */
+    /** Opens the equalizer panel. */
     public void openEq() {
-        showPanel(Panels.comingSoon(getContext(), "Equalizer", Icons.EQ,
-                "The equalizer arrives with the next update.", this::closePanel));
+        showPanel(new dev.player.fx.EqScreen(getContext(), this::closePanel));
     }
 
-    /** Opens the sleep timer. Merge: dev.player.fx.SleepTimerDialog.show(getContext()). */
+    /** Opens the sleep timer dialog. */
     public void openSleepTimer() {
-        hint("Sleep timer arrives with the next update", Icons.SLEEP);
+        dev.player.fx.SleepTimerDialog.show(getContext());
     }
 
-    /** Time left on the sleep timer in ms, or -1 when off. Merge: ask the fx sleep timer. */
+    /** Time left on the sleep timer in ms, or -1 when off. */
     public long sleepTimerRemainingMs() {
-        return -1;
+        dev.player.fx.SleepTimer t = dev.player.fx.SleepTimer.get(getContext());
+        return t.isActive() ? t.remainingMs() : -1;
     }
 
     /** Opens the lyrics for the current song (lyrics branch, already merged). */
@@ -683,8 +691,13 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             setPill(meta, basicMetaLine(song));
             metaLineFor(song, line -> { if (song == player.getCurrent() && !fileMissing) setPill(meta, line); });
         }
+        lyricsOk = false;
         cover.setLyricsAvailable(false);
-        hasLyrics(song, yes -> { if (song == player.getCurrent()) cover.setLyricsAvailable(yes); });
+        hasLyrics(song, yes -> {
+            if (song != player.getCurrent()) return;
+            lyricsOk = yes;
+            cover.setLyricsAvailable(yes);
+        });
         updateLike(song);
         applyPlayFraction(playFrac);
 
@@ -784,12 +797,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     }
 
     private void updateSleepChip() {
-        long ms = sleepTimerRemainingMs();
-        if (ms > 0) {
-            long s = (ms + 999) / 1000;
+        dev.player.fx.SleepTimer t = dev.player.fx.SleepTimer.get(getContext());
+        if (t.isActive()) {
             sleepBtn.setOn(true);
-            sleepBtn.setLabel(s >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-                    : String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60));
+            sleepBtn.setLabel(t.remainingText());
         } else {
             sleepBtn.setOn(false);
             sleepBtn.setLabel(null);
@@ -884,7 +895,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             art.load(s, sizePx, cb::accept);
         }
         @Override public String categoryName(int direction) { return MainScreen.this.categoryName(direction); }
-        @Override public boolean hasLyrics() { return player.getCurrent() != null; } // swipe up opens lyrics
+        @Override public boolean hasLyrics() { return lyricsOk; } // swipe up opens lyrics when there are some
     }
 
     private Song at(int i) {

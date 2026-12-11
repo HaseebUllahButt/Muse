@@ -327,7 +327,7 @@ public class CoverPagerView extends View {
         invalidate();
     }
 
-    /** Small dot on the lyrics button when the current track has lyrics. */
+    /** Full-strength lyrics button when the current track has lyrics; dimmed otherwise. */
     public void setLyricsAvailable(boolean has) {
         if (lyricsDot == has) return;
         lyricsDot = has;
@@ -765,23 +765,20 @@ public class CoverPagerView extends View {
             RectF r = btnRects[i];
             float rr = r.height() / 2f;
             boolean down = btnDown == i;
+            float ia = i == BTN_LYRICS && !lyricsDot ? 0.4f : 1f; // no lyrics found: quieter button
             btnPaint.setColor(down ? 0xE0303030 : Ui.TEXT_PILL);
             btnPaint.setAlpha((int) ((down ? 0xE0 : alphaOf(Ui.TEXT_PILL)) * oa));
             if (down) {
                 int sv = c.save();
                 c.scale(0.92f, 0.92f, r.centerX(), r.centerY());
                 c.drawRoundRect(r, rr, rr, btnPaint);
-                btnIcons[i].setAlpha((int) (255f * oa));
+                btnIcons[i].setAlpha((int) (255f * oa * ia));
                 btnIcons[i].draw(c);
                 c.restoreToCount(sv);
             } else {
                 c.drawRoundRect(r, rr, rr, btnPaint);
-                btnIcons[i].setAlpha((int) (255f * oa));
+                btnIcons[i].setAlpha((int) (255f * oa * ia));
                 btnIcons[i].draw(c);
-            }
-            if (i == BTN_LYRICS && lyricsDot) {
-                btnDotPaint.setAlpha((int) (255f * oa));
-                c.drawCircle(r.right - r.width() * 0.22f, r.top + r.height() * 0.22f, Ui.dp(2.5f), btnDotPaint);
             }
         }
     }
