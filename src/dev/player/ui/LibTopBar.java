@@ -35,7 +35,7 @@ public final class LibTopBar extends FrameLayout {
     public LibTopBar(Context c) {
         super(c);
         setWillNotDraw(false);
-        bg.setColor(0xF2101010);
+        bg.setColor(0xFF0A0A0A);
         line.setColor(Ui.SEPARATOR);
         back = button(c, Icons.BACK, "Back");
         back.setVisibility(GONE);
@@ -141,7 +141,7 @@ public final class LibTopBar extends FrameLayout {
     @Override protected void onDraw(Canvas c) {
         float t = titleAlways ? 1f : scrolled;
         if (t <= 0.001f) return;
-        bg.setAlpha(Math.round(0xF2 * t));
+        bg.setAlpha(Math.round(0xFF * t));
         c.drawRect(0, 0, getWidth(), getHeight(), bg);
         line.setAlpha(Math.round(255 * Ease.clamp(t * 2 - 1, 0, 1)));
         c.drawRect(0, getHeight() - Math.max(1, Ui.dp(0.5f)), getWidth(), getHeight(), line);

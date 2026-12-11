@@ -169,18 +169,18 @@ public final class LibHomeHeader extends LinearLayout {
     /** Removes all tiles. */
     public void clearTiles() { tiles.removeAllViews(); tileRow = null; }
 
-    /** Adds a tile; tiles fill two columns. */
+    /** Adds a tile (icon on top, name and count below); tiles fill two columns. */
     public void addTile(int iconType, String name, String count, Runnable click) {
         Context c = getContext();
         if (tileRow == null || tileRow.getChildCount() == 2) {
             tileRow = new LinearLayout(c);
-            LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(68));
+            LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(96));
             if (tiles.getChildCount() > 0) lp.topMargin = Ui.dpi(10);
             tiles.addView(tileRow, lp);
         }
         LinearLayout t = new LinearLayout(c);
-        t.setGravity(Gravity.CENTER_VERTICAL);
-        t.setPadding(Ui.dpi(16), 0, Ui.dpi(12), 0);
+        t.setOrientation(VERTICAL);
+        t.setPadding(Ui.dpi(16), Ui.dpi(16), Ui.dpi(12), Ui.dpi(14));
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(Ui.dp(20));
         bg.setColor(0xFF171717);
@@ -191,14 +191,17 @@ public final class LibHomeHeader extends LinearLayout {
         ImageView i = new ImageView(c);
         i.setImageDrawable(LibIcons.make(c, iconType, Ui.TEXT_PRIMARY, 24));
         t.addView(i, new LayoutParams(Ui.dpi(24), Ui.dpi(24)));
-        LinearLayout texts = new LinearLayout(c);
-        texts.setOrientation(VERTICAL);
-        texts.setPadding(Ui.dpi(14), 0, 0, 0);
-        texts.addView(LibSheet.text(c, name, 14.5f, Ui.TEXT_PRIMARY, true, 1));
+        View gap = new View(c);
+        t.addView(gap, new LayoutParams(1, 0, 1f));
+        LinearLayout line = new LinearLayout(c);
+        line.setGravity(Gravity.BOTTOM);
+        TextView nm = LibSheet.text(c, name, 15, Ui.TEXT_PRIMARY, true, 1);
+        line.addView(nm, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
         TextView cnt = LibSheet.text(c, count, 12.5f, Ui.TEXT_META, false, 1);
+        cnt.setPadding(Ui.dpi(6), 0, 0, Ui.dpi(1));
         cnt.setVisibility(count == null || count.isEmpty() ? GONE : VISIBLE);
-        texts.addView(cnt);
-        t.addView(texts, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        line.addView(cnt);
+        t.addView(line, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         t.setOnClickListener(v -> click.run());
         LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
         if (tileRow.getChildCount() == 1) lp.leftMargin = Ui.dpi(10);

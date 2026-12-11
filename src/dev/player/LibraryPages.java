@@ -169,6 +169,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         Page home = newPage(HOME, null);
         stack.add(home);
         host.addView(home.view);
+        configureBar(home);
     }
 
     /**
@@ -449,7 +450,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
                 break;
             case PLAYLISTS:
                 bar.addAction(LibIcons.IMPORT, "Import M3U file", actions::importM3u);
-                bar.addAction(LibIcons.PLUS, "New playlist", () -> actions.newPlaylist(null, this::openPlaylist));
                 break;
             case PLAYLIST: {
                 Playlist pl = playlistOf(p);
@@ -920,20 +920,20 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         h.setStrip(cards, (key, size, cb) -> art.load((Song) key, size, cb::accept));
 
         Stats st = actions.stats();
-        h.addTile(LibIcons.RECENT_ADDED, "Recently added", count(recent.size()), () -> push(newPage(RECENT, null)));
-        h.addTile(Icons.SONG, "All songs", count(lib.songs().size()), () -> push(newPage(ALL_SONGS, null)));
+        h.addTile(LibIcons.RECENT_ADDED, "Recently added", String.valueOf(recent.size()), () -> push(newPage(RECENT, null)));
+        h.addTile(Icons.SONG, "All songs", String.valueOf(lib.songs().size()), () -> push(newPage(ALL_SONGS, null)));
         int lists = PlaylistStore.get(c).all().size();
-        h.addTile(Icons.PLAYLIST, "Playlists", lists == 0 ? "" : PlaylistStore.count(lists), () -> push(newPage(PLAYLISTS, null)));
+        h.addTile(Icons.PLAYLIST, "Playlists", lists == 0 ? "" : String.valueOf(lists), () -> push(newPage(PLAYLISTS, null)));
         int liked = lib.songs(st.liked()).size();
-        h.addTile(LibIcons.HEART, "Liked songs", liked == 0 ? "" : count(liked), () -> push(newPage(LIKED, null)));
+        h.addTile(LibIcons.HEART, "Liked songs", liked == 0 ? "" : String.valueOf(liked), () -> push(newPage(LIKED, null)));
         FolderNode root = lib.folderRoot();
         int folders = lib.folders().size();
-        if (root != null) h.addTile(Icons.FOLDER, "Folders", folders + (folders == 1 ? " folder" : " folders"),
+        if (root != null) h.addTile(Icons.FOLDER, "Folders", String.valueOf(folders),
                 () -> push(newPage(FOLDER, null)));
         h.addTile(LibIcons.MOST_PLAYED, "Most played", "", () -> push(newPage(MOST, null)));
         h.addTile(LibIcons.HISTORY, "Recently played", "", () -> push(newPage(RECENT_PLAYED, null)));
         int q = Player.get().getQueue().size();
-        h.addTile(Icons.QUEUE, "Queue", q == 0 ? "" : count(q), () -> push(newPage(QUEUE, null)));
+        h.addTile(Icons.QUEUE, "Queue", q == 0 ? "" : String.valueOf(q), () -> push(newPage(QUEUE, null)));
         h.finishTiles();
     }
 
@@ -1309,7 +1309,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         LinearLayout bar = new LinearLayout(c);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(Ui.dpi(8), topInset + Ui.dpi(8), Ui.dpi(12), Ui.dpi(8));
-        bar.setBackgroundColor(0xF2101010);
+        bar.setBackgroundColor(0xFF0A0A0A);
         ImageView backB = iconButton(c, Icons.BACK, "Back");
         backB.setOnClickListener(v -> back());
         bar.addView(backB, new LinearLayout.LayoutParams(Ui.dpi(48), Ui.dpi(48)));

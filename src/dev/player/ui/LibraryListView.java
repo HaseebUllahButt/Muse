@@ -399,7 +399,7 @@ public class LibraryListView extends FrameLayout {
     }
 
     private void updateBar() {
-        if (!barVisible) return;
+        if (!barVisible || bar == null) return; // the scroll listener fires once before the bar exists
         float t = 1f;
         if (list.getFirstVisiblePosition() == 0 && list.getChildCount() > 0) {
             View c0 = list.getChildAt(0);

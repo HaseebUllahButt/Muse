@@ -95,6 +95,11 @@ public final class LibSheet extends Dialog {
             w.setDecorFitsSystemWindows(false);
             w.setStatusBarColor(0);
             w.setNavigationBarColor(0);
+            w.setNavigationBarContrastEnforced(false);
+            w.setStatusBarContrastEnforced(false);
+            android.view.WindowInsetsController ic = w.getInsetsController();
+            if (ic != null) ic.setSystemBarsAppearance(0, android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setDimAmount(0.6f);
             w.setWindowAnimations(0);
