@@ -32,8 +32,27 @@ public final class Song {
         int slash = this.path.lastIndexOf('/');
         this.folder = slash > 0 ? this.path.substring(0, slash) : "/";
         String file = slash >= 0 ? this.path.substring(slash + 1) : this.path;
-        this.title = blank(title) ? file : title;
-        this.artist = unknown(artist) ? "Unknown artist" : artist;
+        String base = file.lastIndexOf('.') > 0 ? file.substring(0, file.lastIndexOf('.')) : file;
+        String t = blank(title) ? base : title;
+        String a = artist;
+        if (t.equals(base) || (t.indexOf('_') >= 0 && t.indexOf(' ') < 0)) {
+            // Untagged file: make the file name readable ("Some_Song___Singer(256k)" -> "Some Song", "Singer").
+            t = t.replaceAll("_{2,}", " - ").replace('_', ' ')
+                 .replaceAll("[(\\[]\\s*\\d{2,4}\\s*k(bps)?\\s*[)\\]]", "")
+                 .replaceAll("^\\d{1,3}\\s*[-.]\\s+", "")
+                 .replaceAll("\\s{2,}", " ").trim();
+            int dash = t.indexOf(" - ");
+            if (unknown(a) && dash > 0 && dash < t.length() - 3) {
+                String left = t.substring(0, dash).trim(), right = t.substring(dash + 3).trim();
+                // Pick the side that looks like the artist: the shorter one when the name had "___" (title first).
+                boolean titleFirst = (title == null || title.equals(base)) && base.contains("___");
+                t = titleFirst ? left : right;
+                a = titleFirst ? right : left;
+            }
+            if (t.isEmpty()) t = base;
+        }
+        this.title = t;
+        this.artist = unknown(a) ? "Unknown artist" : a;
         this.album = unknown(album) ? "Unknown album" : album;
         this.albumArtist = unknown(albumArtist) ? this.artist : albumArtist;
         this.genre = blank(genre) ? "" : genre;

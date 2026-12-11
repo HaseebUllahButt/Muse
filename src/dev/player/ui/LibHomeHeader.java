@@ -39,7 +39,6 @@ public final class LibHomeHeader extends LinearLayout {
     private final LinearLayout strip, tiles;
     private final LibEmptyView message;
     private final TextView footer;
-    private LinearLayout tileRow;
 
     public LibHomeHeader(Context c) {
         super(c);
@@ -190,54 +189,32 @@ public final class LibHomeHeader extends LinearLayout {
     }
 
     /** Removes all tiles. */
-    public void clearTiles() { tiles.removeAllViews(); tileRow = null; }
+    public void clearTiles() { tiles.removeAllViews(); }
 
-    /** Adds a tile (icon on top, name and count below); tiles fill two columns. */
+    /** Adds one row to the section list: icon, name and count on the right (Poweramp-style list, no grid). */
     public void addTile(int iconType, String name, String count, Runnable click) {
         Context c = getContext();
-        if (tileRow == null || tileRow.getChildCount() == 2) {
-            tileRow = new LinearLayout(c);
-            LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(96));
-            if (tiles.getChildCount() > 0) lp.topMargin = Ui.dpi(10);
-            tiles.addView(tileRow, lp);
-        }
         LinearLayout t = new LinearLayout(c);
-        t.setOrientation(VERTICAL);
-        t.setPadding(Ui.dpi(16), Ui.dpi(16), Ui.dpi(12), Ui.dpi(14));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(20));
-        bg.setColor(0xFF171717);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(Ui.dpi(14), 0, Ui.dpi(16), 0);
         GradientDrawable mask = new GradientDrawable();
-        mask.setCornerRadius(Ui.dp(20));
+        mask.setCornerRadius(Ui.dp(16));
         mask.setColor(0xFFFFFFFF);
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), bg, mask));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), null, mask));
         ImageView i = new ImageView(c);
-        i.setImageDrawable(LibIcons.make(c, iconType, Ui.TEXT_PRIMARY, 24));
+        i.setImageDrawable(LibIcons.make(c, iconType, Ui.TEXT_SECONDARY, 24));
         t.addView(i, new LayoutParams(Ui.dpi(24), Ui.dpi(24)));
-        View gap = new View(c);
-        t.addView(gap, new LayoutParams(1, 0, 1f));
-        LinearLayout line = new LinearLayout(c);
-        line.setGravity(Gravity.BOTTOM);
-        TextView nm = LibSheet.text(c, name, 15, Ui.TEXT_PRIMARY, true, 1);
-        line.addView(nm, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-        TextView cnt = LibSheet.text(c, count, 12.5f, Ui.TEXT_META, false, 1);
-        cnt.setPadding(Ui.dpi(6), 0, 0, Ui.dpi(1));
+        TextView nm = LibSheet.text(c, name, 16, Ui.TEXT_PRIMARY, false, 1);
+        LayoutParams nlp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        nlp.leftMargin = Ui.dpi(20);
+        t.addView(nm, nlp);
+        TextView cnt = LibSheet.text(c, count, 13, Ui.TEXT_META, false, 1);
         cnt.setVisibility(count == null || count.isEmpty() ? GONE : VISIBLE);
-        line.addView(cnt);
-        t.addView(line, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        t.addView(cnt);
         t.setOnClickListener(v -> click.run());
-        LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
-        if (tileRow.getChildCount() == 1) lp.leftMargin = Ui.dpi(10);
-        tileRow.addView(t, lp);
+        tiles.addView(t, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(56)));
     }
 
-    /** Keeps an odd last tile at half width. */
-    public void finishTiles() {
-        if (tileRow != null && tileRow.getChildCount() == 1) {
-            View spacer = new View(getContext());
-            LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
-            lp.leftMargin = Ui.dpi(10);
-            tileRow.addView(spacer, lp);
-        }
-    }
+    /** Nothing to finish for the list layout; kept for callers. */
+    public void finishTiles() { }
 }
