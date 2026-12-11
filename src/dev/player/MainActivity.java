@@ -121,7 +121,7 @@ public class MainActivity extends Activity {
     private void handleDebugIntent(Intent i) {
         // Debug only (test copies): set the music folder without the system picker.
         // adb: am start -n <pkg>/dev.player.MainActivity --es debug_music_folder /storage/XXXX-XXXX/Music
-        if (i != null && i.hasExtra("debug_music_folder") && player != null && player.isDebugMute()) {
+        if (i != null && i.hasExtra("debug_music_folder") && player != null && i.getBooleanExtra("debug_mute", player.isDebugMute())) {
             java.util.HashSet<String> set = new java.util.HashSet<>(dev.player.library.MusicFolders.get(this));
             set.add(i.getStringExtra("debug_music_folder"));
             Prefs.get(this).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
