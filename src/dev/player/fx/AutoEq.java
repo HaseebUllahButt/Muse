@@ -39,7 +39,7 @@ final class AutoEq {
     private static final String USER_AGENT = "Player/1.0";
     private static final long INDEX_MAX_AGE_MS = 14L * 24 * 3600 * 1000;
     private static final int MAX_BYTES = 4 << 20;
-    private static final Pattern ROW = Pattern.compile("^\\s*[-*]\\s*\\[(.+?)\\]\\((.+?)\\)\\s*(.*)$");
+    private static final Pattern ROW = Pattern.compile("^\\s*[-*]\\s*\\[(.+?)\\]\\((\\S+?)\\)(?:\\s+(.*))?$");
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService NET = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "autoeq");
@@ -133,7 +133,7 @@ final class AutoEq {
             if (href.startsWith("./")) href = href.substring(2);
             if (href.startsWith("results/")) href = href.substring(8);
             while (href.endsWith("/")) href = href.substring(0, href.length() - 1);
-            String src = mt.group(3).trim();
+            String src = mt.group(3) == null ? "" : mt.group(3).trim();
             if (src.startsWith("by ")) src = src.substring(3);
             l.add(new Model(name, href, src));
         }
