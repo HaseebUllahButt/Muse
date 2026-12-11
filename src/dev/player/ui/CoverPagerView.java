@@ -74,6 +74,10 @@ public class CoverPagerView extends View {
         void onPageOffset(float offset);
         /** Vertical drag progress -1..1 (down positive); runs to +-1 on commit, back to 0 on cancel. */
         void onVerticalProgress(float progress);
+        /** Tap on the lyrics button (bottom-right of the cover). */
+        default void onLyricsButton() { }
+        /** Tap on the three-dot button (bottom-right of the cover); same menu as a long press. */
+        default void onMenuButton() { }
     }
 
     private static final int SLOTS = 6;
@@ -96,6 +100,21 @@ public class CoverPagerView extends View {
     private final float catPadH = Ui.dp(20f), catPadV = Ui.dp(8f), catEdge = Ui.dp(8f);
     private final float shadowDy = Ui.dp(1.5f), shadowBlur = Ui.dp(6f);
     private float endInset = Ui.dp(18f);
+    // Cover buttons (spec 1.2): 40 dp round pills drawn at 0.9 scale, 18 dp from the right and bottom.
+    private final float btnSize = Ui.dp(40f), btnScale = 0.9f, btnGap = Ui.dp(6f), btnIcon = Ui.dp(22f);
+    private static final int BTN_NONE = -1, BTN_LYRICS = 0, BTN_MENU = 1;
+    private final RectF[] btnRects = {new RectF(), new RectF()};
+    private final Icons.IconDrawable[] btnIcons = new Icons.IconDrawable[2];
+    private final Paint btnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint btnDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int btnDown = BTN_NONE;
+    private boolean buttonsOn = true, lyricsDot;
+    private float overlayFade = 1f;
+    // Title marquee (spec 1.3): long titles scroll instead of being cut, while playing.
+    private static final float MARQUEE_DP_S = 32f;
+    private static final long MARQUEE_PAUSE_MS = 1800;
+    private boolean marqueeOn;
+    private long marqueeStart;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Camera camera = new Camera();
@@ -194,6 +213,11 @@ public class CoverPagerView extends View {
         catPaint.setColor(Ui.TEXT_PRIMARY);
         catPaint.setTextSize(Ui.dp(13f));
         catPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        btnPaint.setColor(Ui.TEXT_PILL);
+        btnDotPaint.setColor(0xFFFFFFFF);
+        btnIcons[BTN_LYRICS] = Icons.make(c, Icons.LYRICS, Ui.TEXT_PRIMARY, 22);
+        btnIcons[BTN_MENU] = Icons.make(c, Icons.MORE, Ui.TEXT_PRIMARY, 22);
+        endInset = Ui.dp(18f) + 2f * btnSize * btnScale + btnGap + Ui.dp(8f);
         titlePaint.getFontMetrics(titleFm);
         subPaint.getFontMetrics(subFm);
         catPaint.getFontMetrics(catFm);
@@ -296,8 +320,35 @@ public class CoverPagerView extends View {
         }
     }
 
+    /** Shows or hides the lyrics and menu buttons on the cover (hidden when there is no track). */
+    public void setButtonsVisible(boolean on) {
+        if (buttonsOn == on) return;
+        buttonsOn = on;
+        invalidate();
+    }
+
+    /** Full-strength lyrics button when the current track has lyrics; dimmed otherwise. */
+    public void setLyricsAvailable(boolean has) {
+        if (lyricsDot == has) return;
+        lyricsDot = has;
+        invalidate();
+    }
+
+    /** Fades the text pills and buttons (1 = shown); used while the cover flies to the mini player. */
+    public void setOverlayFade(float f) {
+        f = Ease.clamp(f, 0f, 1f);
+        if (f == overlayFade) return;
+        overlayFade = f;
+        invalidate();
+    }
+
     /** Paused = 0.975 scale, playing = 1.0; animate uses 320 ms DECEL2. */
     public void setPlaying(boolean playing, boolean animate) {
+        if (playing != marqueeOn) {
+            marqueeOn = playing;
+            marqueeStart = AnimationUtils.currentAnimationTimeMillis();
+            invalidate();
+        }
         float target = playing ? 1f : PAUSED_SCALE;
         playAnim.cancel();
         if (!animate || !isAttachedToWindow()) {
@@ -340,6 +391,15 @@ public class CoverPagerView extends View {
         sqT = getPaddingTop() + (ah - size) * 0.5f;
         page = CoverMath.PAGE * size;
         imgRect.set(sqL + inset, sqT + inset, sqL + size - inset, sqT + size - inset);
+        float bs = btnSize * btnScale, br = sqL + size - textMargin, bb = sqT + size - textMargin;
+        btnRects[BTN_MENU].set(br - bs, bb - bs, br, bb);
+        btnRects[BTN_LYRICS].set(br - 2f * bs - btnGap, bb - bs, br - bs - btnGap, bb);
+        for (int i = 0; i < 2; i++) {
+            RectF r = btnRects[i];
+            int half = Math.round(btnIcon * btnScale / 2f);
+            int ix = Math.round(r.centerX()), iy = Math.round(r.centerY());
+            btnIcons[i].setBounds(ix - half, iy - half, ix + half, iy + half);
+        }
         buildShadow();
         notePaint.setTextSize(Math.max(1f, imgRect.width() * 0.3f));
         notePaint.getFontMetrics(noteFm);
@@ -378,8 +438,8 @@ public class CoverPagerView extends View {
     private static final class Slot {
         int index = -1, gen;
         boolean bound;
-        String title = "", subtitle = "", titleText = "", subText = "";
-        float titleW, subW;
+        String title = "", subtitle = "", titleText = "", subText = "", titleFull = "";
+        float titleW, subW, titleFullW;
         Bitmap bmp, oldBmp;
         boolean known; // art result received (bmp may be null = placeholder)
         long fadeStart, fadeMs;
@@ -422,7 +482,7 @@ public class CoverPagerView extends View {
         void copyFrom(Slot o) {
             index = -2;
             title = o.title; subtitle = o.subtitle; titleText = o.titleText; subText = o.subText;
-            titleW = o.titleW; subW = o.subW;
+            titleW = o.titleW; subW = o.subW; titleFull = o.titleFull; titleFullW = o.titleFullW;
             bmp = o.bmp; oldBmp = o.oldBmp; known = o.known;
             fadeStart = o.fadeStart; fadeMs = o.fadeMs; fadeWhole = o.fadeWhole;
             paint.setShader(o.paint.getShader());
@@ -536,6 +596,8 @@ public class CoverPagerView extends View {
 
     private void ellipsize(Slot s) {
         float max = Math.max(0f, size - textMargin - endInset - 2f * pillPadH);
+        s.titleFull = s.title;
+        s.titleFullW = titlePaint.measureText(s.title);
         s.titleText = TextUtils.ellipsize(s.title, titlePaint, max, TextUtils.TruncateAt.END).toString();
         s.subText = TextUtils.ellipsize(s.subtitle, subPaint, max, TextUtils.TruncateAt.END).toString();
         s.titleW = titlePaint.measureText(s.titleText);
@@ -633,8 +695,8 @@ public class CoverPagerView extends View {
             drawArt(c, s.bmp, s.paint, (int) (255f * alpha * f));
         }
 
-        float oa = alpha * CoverMath.overlayAlpha(p);
-        if (oa > 0.004f) drawOverlay(c, s, oa);
+        float oa = alpha * CoverMath.overlayAlpha(p) * overlayFade;
+        if (oa > 0.004f && drawOverlay(c, s, oa, ap < 1e-4f)) fading = true;
         c.restore();
         return fading;
     }
@@ -652,8 +714,9 @@ public class CoverPagerView extends View {
         c.drawText(NOTE, imgRect.centerX(), imgRect.centerY() - (noteFm.ascent + noteFm.descent) * 0.5f, notePaint);
     }
 
-    /** Title and subtitle pills, bottom-left of the cover square (spec 1.3). */
-    private void drawOverlay(Canvas c, Slot s, float oa) {
+    /** Title and subtitle pills, bottom-left of the cover square (spec 1.3); returns true while the title scrolls. */
+    private boolean drawOverlay(Canvas c, Slot s, float oa, boolean centred) {
+        boolean more = false;
         float left = sqL + textMargin;
         float bottom = sqT + size - textMargin;
         int pillA = (int) (alphaOf(Ui.TEXT_PILL) * oa);
@@ -670,11 +733,64 @@ public class CoverPagerView extends View {
         if (!s.titleText.isEmpty()) {
             float h = titleFm.bottom - titleFm.top + 2f * pillPadV;
             float top = bottom - h;
+            float maxW = Math.max(0f, size - textMargin - endInset - 2f * pillPadH);
+            boolean scroll = centred && marqueeOn && s.titleFullW > maxW + 1f && dragMode == DRAG_NONE && rubber == 0f;
             pillPaint.setAlpha(pillA);
-            c.drawRoundRect(left, top, left + s.titleW + 2f * pillPadH, bottom, pillRadius, pillRadius, pillPaint);
             titlePaint.setAlpha(textA);
-            c.drawText(s.titleText, left + pillPadH, top + pillPadV - titleFm.top, titlePaint);
+            if (!scroll) {
+                c.drawRoundRect(left, top, left + s.titleW + 2f * pillPadH, bottom, pillRadius, pillRadius, pillPaint);
+                c.drawText(s.titleText, left + pillPadH, top + pillPadV - titleFm.top, titlePaint);
+            } else {
+                // Marquee: pause, scroll the whole title plus a gap, repeat.
+                float gap = Ui.dp(40f), loop = s.titleFullW + gap;
+                long scrollMs = (long) (loop / Ui.dp(MARQUEE_DP_S) * 1000f);
+                long t = (AnimationUtils.currentAnimationTimeMillis() - marqueeStart) % (MARQUEE_PAUSE_MS + scrollMs);
+                float off = t < MARQUEE_PAUSE_MS ? 0f : (t - MARQUEE_PAUSE_MS) / (float) scrollMs * loop;
+                c.drawRoundRect(left, top, left + maxW + 2f * pillPadH, bottom, pillRadius, pillRadius, pillPaint);
+                int sv = c.save();
+                c.clipRect(left + pillPadH * 0.5f, top, left + maxW + pillPadH * 1.5f, bottom);
+                float base = top + pillPadV - titleFm.top;
+                c.drawText(s.titleFull, left + pillPadH - off, base, titlePaint);
+                if (off > 0f) c.drawText(s.titleFull, left + pillPadH - off + loop, base, titlePaint);
+                c.restoreToCount(sv);
+                more = true;
+            }
         }
+        if (buttonsOn && centred) drawButtons(c, oa);
+        return more;
+    }
+
+    private void drawButtons(Canvas c, float oa) {
+        for (int i = 0; i < 2; i++) {
+            RectF r = btnRects[i];
+            float rr = r.height() / 2f;
+            boolean down = btnDown == i;
+            float ia = i == BTN_LYRICS && !lyricsDot ? 0.4f : 1f; // no lyrics found: quieter button
+            btnPaint.setColor(down ? 0xE0303030 : Ui.TEXT_PILL);
+            btnPaint.setAlpha((int) ((down ? 0xE0 : alphaOf(Ui.TEXT_PILL)) * oa));
+            if (down) {
+                int sv = c.save();
+                c.scale(0.92f, 0.92f, r.centerX(), r.centerY());
+                c.drawRoundRect(r, rr, rr, btnPaint);
+                btnIcons[i].setAlpha((int) (255f * oa * ia));
+                btnIcons[i].draw(c);
+                c.restoreToCount(sv);
+            } else {
+                c.drawRoundRect(r, rr, rr, btnPaint);
+                btnIcons[i].setAlpha((int) (255f * oa * ia));
+                btnIcons[i].draw(c);
+            }
+        }
+    }
+
+    private int buttonAt(float x, float y) {
+        if (!buttonsOn || count == 0 || overlayFade < 0.5f) return BTN_NONE;
+        float slack = Ui.dp(4f);
+        for (int i = 0; i < 2; i++) {
+            RectF r = btnRects[i];
+            if (x >= r.left - slack && x <= r.right + slack && y >= r.top - slack && y <= r.bottom + slack) return i;
+        }
+        return BTN_NONE;
     }
 
     private static int alphaOf(int color) { return color >>> 24; }
@@ -953,7 +1069,9 @@ public class CoverPagerView extends View {
                         disallowIntercept();
                     }
                 } else {
-                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    btnDown = buttonAt(e.getX(), e.getY());
+                    if (btnDown != BTN_NONE) invalidate();
+                    else postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                 }
                 return true;
             }
@@ -965,6 +1083,7 @@ public class CoverPagerView extends View {
                     float dx = x - downX, dy = y - downY;
                     if (dx * dx + dy * dy > (float) touchSlop * touchSlop) {
                         removeCallbacks(longPress);
+                        if (btnDown != BTN_NONE) { btnDown = BTN_NONE; invalidate(); }
                         if (longFired) {
                             dragMode = DRAG_IGNORE;
                         } else if (Math.abs(dy) > Math.abs(dx)) {
@@ -1008,6 +1127,7 @@ public class CoverPagerView extends View {
                 float vx = tracker.getXVelocity(activeId), vy = tracker.getYVelocity(activeId);
                 if (dragMode == DRAG_H) releaseHorizontal(vx);
                 else if (dragMode == DRAG_V) releaseVertical(vy);
+                else if (dragMode == DRAG_NONE && btnDown != BTN_NONE) fireButton(btnDown);
                 else if (dragMode == DRAG_NONE && !longFired && !caught) performClick();
                 endTouch();
                 return true;
@@ -1024,7 +1144,14 @@ public class CoverPagerView extends View {
         }
     }
 
+    private void fireButton(int b) {
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (listener == null) return;
+        if (b == BTN_LYRICS) listener.onLyricsButton(); else listener.onMenuButton();
+    }
+
     private void endTouch() {
+        if (btnDown != BTN_NONE) { btnDown = BTN_NONE; invalidate(); }
         dragMode = DRAG_NONE;
         if (tracker != null) { tracker.recycle(); tracker = null; }
     }

@@ -36,6 +36,8 @@ public final class Prefs {
     public static final String ALBUM_GRID = "album_grid";              // bool, true
     /** Hide songs shorter than this many ms from the library. */
     public static final String MIN_SONG_MS = "min_song_ms";            // int, 30000
+    /** Music folders chosen by the user (string set of absolute paths). Only songs inside them are shown. Empty = not chosen yet. */
+    public static final String MUSIC_FOLDERS = "music_folders";        // Set<String>, empty
     /** Folders hidden from the library (string set of paths). */
     public static final String EXCLUDED_FOLDERS = "excluded_folders";  // Set<String>, empty
 
