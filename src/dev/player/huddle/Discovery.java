@@ -356,7 +356,21 @@ public final class Discovery {
 
     /** Gets the host's addresses and Wi-Fi Direct password over Bluetooth, if it was found that way. */
     void prepare(Room r, Runnable done) {
-        if (r.dev == null || r.lan != null) { done.run(); return; }
+        if (r.lan != null) { done.run(); return; }
+        if (r.dev == null) {
+            if (!ble.usable()) { done.run(); return; }
+            // Found over Wi-Fi only, and that link failed: look for the same room over Bluetooth for a few seconds.
+            boolean[] over = { false };
+            Runnable finish = () -> {
+                if (over[0]) return;
+                over[0] = true;
+                if (!scanning) ble.stopScan();
+                if (r.dev != null) prepare(r, done); else done.run();
+            };
+            ble.startScan((rid, name, port, dev) -> { if (rid.equals(r.rid)) { r.dev = dev; finish.run(); } });
+            main.postDelayed(finish, 8000);
+            return;
+        }
         ble.fetch(r.dev, info -> {
             if (info != null) {
                 r.lan = info.lan;
@@ -386,6 +400,7 @@ public final class Discovery {
             } else if (tries < 40) {
                 main.postDelayed(() -> waitForLink(cb, tries + 1), 500);
             } else {
+                Log.w(TAG, "direct link did not form in 20 s");
                 disconnectDirect();
                 cb.done(GO_IP, false);
             }

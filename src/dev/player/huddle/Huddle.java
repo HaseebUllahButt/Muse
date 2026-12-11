@@ -103,7 +103,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Next option to try if the link drops before the host answers (null = none). */
     private Runnable pendingFail;
     /** Test switch: join over the Bluetooth channel only. */
-    private boolean onlyBluetooth;
+    private boolean onlyBluetooth, onlyDirect;
     // rejoin after a short link loss
     private String lastIp;
     private dev.player.huddle.core.Link.Dialer lastDialer;
@@ -257,7 +257,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             }
             lastMessage = "No Wi-Fi link. Using Bluetooth: songs take about a minute to arrive.";
             fire();
-            connect("Bluetooth", r.psm, BtLink.to(r.dev, r.psm), () -> failJoin(fail));
+            connect("Bluetooth", r.psm, BtLink.to(app, r.dev, r.psm), () -> failJoin(fail));
         };
         Runnable direct = () -> {
             if (role != JOINING) return;
@@ -272,9 +272,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Runnable viaBluetooth = () -> discovery.prepare(r, () -> {
             if (role != JOINING) return;
             if (onlyBluetooth) { bluetooth.run(); return; }               // test: skip every Wi-Fi path
+            if (onlyDirect) { direct.run(); return; }                     // test: skip shared Wi-Fi
             tryEach(r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan), r.port, direct);
         });
-        if (onlyBluetooth) { viaBluetooth.run(); return; }
+        if (onlyBluetooth || onlyDirect) { viaBluetooth.run(); return; }
         // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links.
         if (r.host != null) connect(r.host, r.port, viaBluetooth);
         else viaBluetooth.run();
@@ -378,6 +379,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void endGuest() {
+        BtLink.unboost();
         main.removeCallbacks(guestTick);
         player.setRemote(null);
         player.syncSpeed(1f);
@@ -587,12 +589,19 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private final Object smallLock = new Object();
+    /** Bluetooth guests: the next song, fetched once the current one is here. */
+    private TrackInfo laterNext;
 
     /**
      * The small Opus copy of a song, made now if needed (blocks; call off the main thread).
      * Lossless songs get 160 kbps, others 128 kbps. Falls back to the original file.
      */
-    private File smallCopy(String key) {
+    private File smallCopy(String key) { return opusCopy(key, false); }
+
+    /** Bluetooth guests: a 64 kbps copy, about half the size, so a song crosses in about a minute. */
+    private File btCopy(String key) { return opusCopy(key, true); }
+
+    private File opusCopy(String key, boolean bt) {
         Song s = served.get(key);
         if (s == null) return null;
         File src = new File(s.path);
@@ -600,11 +609,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (n.endsWith(".opus")) return src;
         TrackInfo t = info(s);
         if (t == null) return null;
-        File o = small(t);
+        File o = bt ? cacheFile(t, "btopus") : small(t);
         synchronized (smallLock) {
             if (o.isFile() && o.length() > 0) return o;
             boolean lossless = dev.player.huddle.opus.Transcode.worthIt(src);
-            if (dev.player.huddle.opus.Transcode.toOpus(src, o, lossless ? 160_000 : 128_000)) return o;
+            int rate = bt ? 64_000 : lossless ? 160_000 : 128_000;
+            if (dev.player.huddle.opus.Transcode.toOpus(src, o, rate)) return o;
         }
         return src;
     }
@@ -648,7 +658,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Files other phones may ask for: the songs we announced, and their lyrics files. */
     private File findFile(String key, String what) {
-        if ("small".equals(what)) return smallCopy(key);
+        if ("small".equals(what)) return btCopy(key);
         if ("file".equals(what) && sendFile.containsKey(key)) return sendFile.get(key);
         Song s = served.get(key);
         if (s == null) s = ready.get(key);
@@ -748,6 +758,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         File f = small ? cacheFile(t, "opus") : cacheFile(t, t.ext);
         if (f.isFile() && (small ? f.length() > 0 : f.length() == t.size)) { markReady(t, external(t, f)); return; }
         if (g == null) return;
+        if (small && !current && !loading.isEmpty()) { laterNext = t; return; }   // Bluetooth: one song at a time
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
         long t0 = System.currentTimeMillis();
@@ -766,8 +777,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     + (System.currentTimeMillis() - t0) + " ms");
             main.post(() -> {
                 loading.remove(t.key);
+                TrackInfo n = laterNext;
+                if (n != null && loading.isEmpty()) { laterNext = null; main.post(() -> ensure(n, false)); }
                 if (got) markReady(t, external(t, f));
-                else if (want == t) { lastMessage = "Could not get " + t.title + ". The Wi-Fi is too weak or blocks big transfers."; fire(); }
+                else if (want == t) {
+                    lastMessage = "Could not get " + t.title + (small ? ". The Bluetooth link is too weak. Move the phones closer."
+                            : ". The Wi-Fi is too weak or blocks big transfers.");
+                    fire();
+                }
             });
         });
         trimCache();
@@ -1020,6 +1037,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (i.getBooleanExtra("huddle_kick_all", false)) for (Person p : people()) if (!p.me) remove(p);
         if (i.getBooleanExtra("huddle_deny_all", false)) for (HostCore.Member m : requests()) deny(m);
         if (i.getBooleanExtra("huddle_allow_all", false)) for (HostCore.Member m : requests()) allow(m);
+        if (i.hasExtra("huddle_only_direct")) onlyDirect = i.getBooleanExtra("huddle_only_direct", false);
         if (i.hasExtra("huddle_only_bt")) onlyBluetooth = i.getBooleanExtra("huddle_only_bt", false);
         if (i.getBooleanExtra("huddle_join_any", false)) joinFirstFound(30);
         if (i.getBooleanExtra("huddle_save", false)) saveCurrent();

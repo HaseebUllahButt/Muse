@@ -21,11 +21,17 @@ public final class Files {
             if (f == null || !f.isFile()) { c.sendNow(new Msg("nofile")); return; }
             long size = f.length();
             c.sendNow(new Msg("file").put("size", size));
+            if (c.link.slow()) System.err.println("huddle serve: head sent, " + size + " bytes to go");
             OutputStream out = c.output();
             byte[] buf = new byte[64 * 1024];
+            long sent = 0, told = 0;
             try (InputStream in = new FileInputStream(f)) {
                 int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    sent += n;
+                    if (c.link.slow() && sent - told >= 512 * 1024) { System.err.println("huddle serve: " + sent / 1024 + " KB written"); told = sent; }
+                }
             }
             out.flush();
             c.link.endOutput();
@@ -51,6 +57,7 @@ public final class Files {
         Thread watch = null;
         try {
             l = dialer.dial();
+            if (l.slow()) lastByte[0] += 90_000;       // the host may first need up to a minute to make the small copy
             // Watchdog: a link with no new bytes for 30 s is cut, so a retry can start (Bluetooth has no read timeout).
             final Link wl = l;
             watch = new Thread(() -> {
@@ -65,6 +72,7 @@ public final class Files {
             Conn c = new Conn(l, false);
             c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
+            if (l.slow()) System.err.println("huddle fetch: head " + head);
             if (!"file".equals(head.type)) return false;
             long size = head.lng("size"), done = 0, lastTell = 0;
             InputStream in = c.input();
