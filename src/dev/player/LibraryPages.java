@@ -890,11 +890,22 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
                     "The player needs permission to find the songs on this phone.", "Allow access", actions::askPermission);
             return;
         }
+        if (!MusicFolders.isChosen(c)) {
+            h.setSubtitle(null);
+            h.setFooter(null, null);
+            h.setMessage(Icons.FOLDER, "Choose your music folder",
+                    "Pick the folder that holds your songs. Only songs inside it show up here.", "Choose folder",
+                    actions::pickMusicFolder);
+            return;
+        }
         if (!lib.isLoaded()) {
             h.setSubtitle(null);
             h.setMessage(-1, "Finding your music…", null, null, null);
             return;
         }
+        ArrayList<String> labels = new ArrayList<>();
+        for (String f : MusicFolders.get(c)) labels.add(MusicFolders.label(f));
+        h.setFooter("Music folders · " + android.text.TextUtils.join(", ", labels), () -> push(newPage(SETTINGS, null)));
         if (lib.songs().isEmpty()) {
             h.setSubtitle(null);
             String msg = lib.hiddenCount() > 0
