@@ -98,13 +98,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         root.addView(footer);
         setContentView(scroll);
 
-        huddle.handleDebugIntent(getIntent());
+        if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(getIntent());
         Huddle.setUp(this, REQ);
     }
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
-        huddle.handleDebugIntent(i);
+        if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(i);
     }
 
     @Override protected void onStart() {

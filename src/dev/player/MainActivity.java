@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
 
     /** Debug only. adb: am start -n dev.player/.MainActivity --ez debug_mute true */
     private void handleDebugIntent(Intent i) {
+        if (!TestMode.allowed(this)) return;
         // Debug only (test copies): set the music folder without the system picker.
         // adb: am start -n <pkg>/dev.player.MainActivity --es debug_music_folder /storage/XXXX-XXXX/Music
         if (i != null && i.hasExtra("debug_music_folder") && player != null && i.getBooleanExtra("debug_mute", player.isDebugMute())) {
