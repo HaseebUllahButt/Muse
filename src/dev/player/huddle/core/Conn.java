@@ -1,0 +1,128 @@
+package dev.player.huddle.core;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.Socket;
+
+/** A control link to one phone. Messages arrive on the link's own thread. */
+public final class Conn {
+    public interface Handler {
+        void onMsg(Conn c, Msg m);
+        void onClosed(Conn c);
+    }
+
+    public final Socket socket;
+    private final DataInputStream in;
+    private final DataOutputStream out;
+    private volatile Handler handler;
+    private volatile boolean closed;
+    /** Free slot for the owner (for example the member record). */
+    public volatile Object tag;
+
+    /** The same 4 digits show on both phones when the link is safe. */
+    public final int code;
+
+    /** Opens a locked link. server = this side accepted the link. */
+    public Conn(Socket s, boolean server) throws IOException {
+        socket = s;
+        s.setTcpNoDelay(true);
+        s.setKeepAlive(true);
+        Secure sec = Secure.handshake(new BufferedInputStream(s.getInputStream(), 128 * 1024),
+                new BufferedOutputStream(s.getOutputStream(), 128 * 1024), server);
+        code = sec.code;
+        in = new DataInputStream(sec.in);
+        out = new DataOutputStream(sec.out);
+    }
+
+    /** The input, for file bytes after a header message. */
+    java.io.InputStream input() { return in; }
+
+    /** The output, for file bytes after a header message. Flush when done. */
+    java.io.OutputStream output() { return out; }
+
+    /** Reads the first message before the reader thread starts. */
+    Msg readOne() throws IOException { return Msg.read(in); }
+
+    public void start(Handler h) {
+        handler = h;
+        Thread t = new Thread(() -> {
+            try {
+                while (!closed) handler.onMsg(this, Msg.read(in));
+            } catch (IOException e) {
+                // link ended
+            } finally {
+                close();
+            }
+        }, "huddle-conn");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private final java.util.concurrent.LinkedBlockingQueue<Msg> queue = new java.util.concurrent.LinkedBlockingQueue<>();
+    private static final Msg STOP = new Msg(""), CLOSE = new Msg("");
+    private Thread writer;
+
+    /** Queues a message; never blocks, safe on any thread. False if the link is gone. */
+    public boolean send(Msg m) {
+        if (closed) return false;
+        synchronized (queue) {
+            if (writer == null) {
+                writer = new Thread(this::writeLoop, "huddle-send");
+                writer.setDaemon(true);
+                writer.start();
+            }
+        }
+        queue.add(m);
+        return true;
+    }
+
+    /** Sends a last message, then closes the link. */
+    public void sendAndClose(Msg m) {
+        if (!send(m)) return;
+        queue.add(CLOSE);
+    }
+
+    /** Sends now on this thread (not the main thread). Used before raw file bytes. */
+    boolean sendNow(Msg m) {
+        if (closed) return false;
+        try {
+            synchronized (out) { m.write(out); out.flush(); }
+            return true;
+        } catch (IOException e) {
+            close();
+            return false;
+        }
+    }
+
+    private void writeLoop() {
+        try {
+            while (!closed) {
+                Msg m = queue.take();
+                if (m == STOP) break;
+                if (m == CLOSE) { synchronized (out) { out.flush(); } close(); break; }
+                synchronized (out) {
+                    m.write(out);
+                    if (queue.isEmpty()) out.flush();
+                }
+            }
+        } catch (InterruptedException | IOException e) {
+            close();
+        }
+    }
+
+    public String remoteIp() { return socket.getInetAddress().getHostAddress(); }
+
+    public boolean isClosed() { return closed; }
+
+    public void close() {
+        if (closed) return;
+        closed = true;
+        queue.add(STOP);
+        try { socket.close(); } catch (IOException ignored) { }
+        Handler h = handler;
+        if (h != null) h.onClosed(this);
+    }
+}
