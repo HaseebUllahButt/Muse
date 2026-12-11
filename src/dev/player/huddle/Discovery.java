@@ -67,12 +67,36 @@ public final class Discovery {
     final BleLink ble;
     private String groupSsid, groupPass;     // our Wi-Fi Direct group, shared only in private
 
+    private String advName;
+    private int advPort;
+    private java.util.function.Consumer<dev.player.huddle.core.Link> advOnBtLink;
+
     Discovery(Context c, Runnable changed) {
         app = c.getApplicationContext();
         this.changed = changed;
         nsd = app.getSystemService(NsdManager.class);
         p2p = app.getSystemService(WifiP2pManager.class);
         ble = new BleLink(app);
+        // Bluetooth turned on or off while the screen is open: start or stop the Bluetooth part at once.
+        android.content.IntentFilter f = new android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
+        android.content.BroadcastReceiver r = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context x, android.content.Intent i) {
+                int st = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1);
+                if (st == android.bluetooth.BluetoothAdapter.STATE_ON) main.postDelayed(Discovery.this::bluetoothCameOn, 500);
+                if (st == android.bluetooth.BluetoothAdapter.STATE_ON || st == android.bluetooth.BluetoothAdapter.STATE_OFF) changed.run();
+            }
+        };
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
+        else app.registerReceiver(r, f);
+    }
+
+    private void bluetoothCameOn() {
+        Log.i(TAG, "Bluetooth came on");
+        if (ownRid != null) {
+            if (btListener == null && advOnBtLink != null) btListener = ble.listen(advOnBtLink);
+            startBleAdvert();
+        }
+        if (scanning) startBleScan();
     }
 
     /** True if Bluetooth is on and allowed, so phones off this Wi-Fi can be found. */
@@ -122,15 +146,20 @@ public final class Discovery {
         try { nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, nsdFind); }
         catch (Exception e) { Log.w(TAG, "nsd", e); nsdFind = null; }
         startDirectScan();
+        startBleScan();
+        main.post(rescan);
+    }
+
+    private void startBleScan() {
         ble.startScan((rid, name, port, dev) -> {
             if (rid.equals(ownRid)) return;
             Room r = room(rid);
+            if (r.dev == null) Log.i(TAG, "found " + name + " over Bluetooth");
             if (r.name == null) r.name = name;
             if (r.port == 0) r.port = port;
             r.dev = dev;
             changed.run();
         });
-        main.post(rescan);
     }
 
     public void stopScan() {
@@ -192,6 +221,7 @@ public final class Discovery {
                     String rid = txt.get("rid");
                     if (rid == null || !domain.contains("_huddle")) return;
                     Room r = room(rid);
+                    if (r.name == null) Log.i(TAG, "found " + txt.get("n") + " over Wi-Fi Direct");
                     if (r.name == null) r.name = txt.get("n");
                     try { r.port = r.host == null ? Integer.parseInt(txt.get("p")) : r.port; } catch (Exception ignored) { }
                     changed.run();
@@ -202,7 +232,13 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     private void discoverDirect() {
         if (channel() == null || !directAllowed()) return;
-        try { p2p.discoverServices(ch, null); } catch (Exception e) { Log.w(TAG, "p2p find", e); }
+        try {
+            p2p.discoverPeers(ch, null);                 // some phones answer room searches only while searching for phones
+            p2p.discoverServices(ch, new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() { }
+                @Override public void onFailure(int r) { Log.w(TAG, "direct search failed " + r); }
+            });
+        } catch (Exception e) { Log.w(TAG, "p2p find", e); }
     }
 
     private Room room(String rid) {
@@ -220,6 +256,9 @@ public final class Discovery {
     void advertise(String name, String rid, int port, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
         btListener = ble.listen(onBtLink);
         ownRid = rid;
+        advName = name;
+        advPort = port;
+        advOnBtLink = onBtLink;
         NsdServiceInfo si = new NsdServiceInfo();
         si.setServiceName(name);
         si.setServiceType(TYPE);
@@ -233,6 +272,14 @@ public final class Discovery {
             @Override public void onServiceUnregistered(NsdServiceInfo s) { }
         };
         try { nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, nsdReg); } catch (Exception e) { Log.w(TAG, "nsd reg", e); }
+        startBleAdvert();
+        startDirectGroup(name, rid, port);
+    }
+
+    private void startBleAdvert() {
+        String rid = ownRid, name = advName;
+        int port = advPort;
+        if (rid == null) return;
         try {                                          // Bluetooth is extra: a failure must not stop the Huddle
             ble.advertise(rid, port, name, () -> {
                 BleLink.Info i = new BleLink.Info();
@@ -244,7 +291,9 @@ public final class Discovery {
                 return i;
             });
         } catch (RuntimeException e) { Log.w(TAG, "no Bluetooth signal", e); }
+    }
 
+    private void startDirectGroup(String name, String rid, int port) {
         if (channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
@@ -287,6 +336,7 @@ public final class Discovery {
 
     void stopAdvertise() {
         ownRid = null;
+        advOnBtLink = null;
         groupSsid = groupPass = null;
         ble.stopAdvertise();
         if (btListener != null) { btListener.close(); btListener = null; }

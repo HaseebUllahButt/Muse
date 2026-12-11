@@ -172,7 +172,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
             b.append(huddle.askFirst()).append(huddle.waitCode());
-            b.append(huddle.syncText()).append(huddle.guestsCanControl()).append(huddle.clockText());
+            b.append(huddle.syncText()).append(huddle.guestsCanControl()).append(huddle.clockText())
+                    .append(huddle.discovery.bluetoothOn());
             b.append(huddle.syncErrorMs() / 5);
             Song s = Player.get().getCurrent();
             b.append(s == null ? "" : s.title).append(huddle.canSaveCurrent());
@@ -226,8 +227,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
 
         if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
-            hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Bluetooth settings",
-                    () -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+            hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Turn on", this::askBluetooth);
         }
         if (!huddle.discovery.directAllowed()) {
             hint("Allow “Nearby devices” to find phones that are not on your Wi‑Fi.", "Allow",
@@ -274,6 +274,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         c.addView(t);
         nowPlaying(c);
         body.addView(c, matchWrap(0, 0, 0, 22));
+        if (!huddle.discovery.bluetoothOn()) {
+            hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
+        }
 
         for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) {
             LinearLayout r = card(WHITE);
@@ -522,6 +525,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView t = text(s, 17, WHITE, true);
         t.setPadding(px(2), 0, 0, px(10));
         body.addView(t);
+    }
+
+    /** Android's own "Turn on Bluetooth?" box: one tap, no trip to Settings. */
+    private void askBluetooth() {
+        try { startActivity(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)); }
+        catch (Exception e) { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
     }
 
     private void hint(String s, String action, Runnable r) {
