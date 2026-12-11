@@ -95,6 +95,14 @@ final class BleLink {
         adapter = bm == null ? null : bm.getAdapter();
     }
 
+    /** Why Bluetooth cannot be used now, or null if it can. */
+    String whyNot() {
+        if (adapter == null) return "no Bluetooth on this phone";
+        if (!adapter.isEnabled()) return "Bluetooth is off";
+        if (!app.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return "no Bluetooth Low Energy";
+        return usable() ? null : "permission missing";
+    }
+
     /** True if Bluetooth is on and the app may use it. */
     boolean usable() {
         if (adapter == null || !adapter.isEnabled()) return false;
@@ -119,7 +127,8 @@ final class BleLink {
 
     @SuppressLint("MissingPermission")
     void startScan(Found found) {
-        if (!usable() || scanCb != null) return;
+        if (scanCb != null) return;
+        if (!usable()) { Log.i(TAG, "not looking over Bluetooth: " + whyNot()); return; }
         scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) return;
         scanCb = new ScanCallback() {
@@ -199,7 +208,8 @@ final class BleLink {
 
     @SuppressLint("MissingPermission")
     void advertise(String rid, int port, String name, HostInfo info) {
-        if (!usable() || advCb != null) return;
+        if (advCb != null) return;
+        if (!usable()) { Log.i(TAG, "no Bluetooth signal: " + whyNot()); return; }
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) { Log.i(TAG, "this phone cannot send Bluetooth signals"); return; }
         server = app.getSystemService(BluetoothManager.class).openGattServer(app, new BluetoothGattServerCallback() {

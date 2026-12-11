@@ -100,6 +100,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private boolean judgeJump;
     private int waitCode = -1;
     private volatile int connectTimeoutMs = 6000;
+    /** Next option to try if the link drops before the host answers (null = none). */
+    private Runnable pendingFail;
+    /** Test switch: join over the Bluetooth channel only. */
+    private boolean onlyBluetooth;
     // rejoin after a short link loss
     private String lastIp;
     private dev.player.huddle.core.Link.Dialer lastDialer;
@@ -267,8 +271,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
         Runnable viaBluetooth = () -> discovery.prepare(r, () -> {
             if (role != JOINING) return;
+            if (onlyBluetooth) { bluetooth.run(); return; }               // test: skip every Wi-Fi path
             tryEach(r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan), r.port, direct);
         });
+        if (onlyBluetooth) { viaBluetooth.run(); return; }
         // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links.
         if (r.host != null) connect(r.host, r.port, viaBluetooth);
         else viaBluetooth.run();
@@ -277,6 +283,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Tries each address in turn (2 s each), then runs onFail. */
     private void tryEach(List<String> ips, int port, Runnable onFail) {
         if (role != JOINING) return;
+        ips.removeAll(BleLink.localAddresses());      // another network can use the same address as ours
         if (ips.isEmpty()) { onFail.run(); return; }
         String ip = ips.remove(0);
         connectTimeoutMs = 2000;
@@ -299,7 +306,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Connects through dialer (null = Wi-Fi to ip:port). */
     private void connect(String ip, int port, dev.player.huddle.core.Link.Dialer dialer, Runnable onFail) {
         GuestCore g = new GuestCore(ip, port, dialer, guestEvents);
+        Log.i(TAG, "trying " + (dialer != null ? "Bluetooth channel " + port : ip + ":" + port));
         guest = g;
+        pendingFail = onFail;
         lastDialer = dialer;
         lastIp = ip;
         lastPort = port;
@@ -315,6 +324,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 main.post(() -> {
                     if (guest != g) return;
                     guest = null;
+                    pendingFail = null;
                     if (System.currentTimeMillis() < retryUntil) { retrySoon(); return; }
                     if (onFail != null) onFail.run(); else failJoin("Could not reach the host.");
                 });
@@ -658,13 +668,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private final GuestCore.Events guestEvents = new GuestCore.Events() {
         @Override public void onWaiting(int code) {
-            main.post(() -> { if (role == JOINING) { waitCode = code; fire(); } });
+            main.post(() -> { if (role == JOINING) { pendingFail = null; waitCode = code; fire(); } });
         }
 
         @Override public void onJoined(String r) {
             main.post(() -> {
                 if (role != JOINING) return;
                 role = JOINED;
+                pendingFail = null;
                 retryUntil = 0;
                 waitCode = -1;
                 lastMessage = "";
@@ -681,6 +692,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 if (role != JOINED && role != JOINING) return;
                 guest = null;
+                if (role == JOINING && "lost".equals(why) && pendingFail != null) {   // not a host there: next option
+                    Runnable next = pendingFail;
+                    pendingFail = null;
+                    next.run();
+                    return;
+                }
                 if (role == JOINED && "lost".equals(why)) {     // short drop: keep the music going, rejoin
                     role = JOINING;
                     retryUntil = System.currentTimeMillis() + 30_000;
@@ -790,6 +807,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (n != null && n != s) list.add(n);
             speed = 1f;
             player.syncOpen(list, 0, Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)), stPlay);
+            // Opening jumps only to a rough point in the file; jump to the exact spot at once.
+            player.syncSeek(Math.max(0, targetMs + (stPlay ? seekLeadMs : 0)));
             settleUntil = now + 700_000_000L;
             judgeJump = stPlay;
             inSync = false;
@@ -830,7 +849,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 prefs.edit().putInt("seek_lead", seekLeadMs).apply();
             }
         }
-        if (a > 80) {
+        if (a > 60) {
             player.syncSpeed(1f);
             speed = 1f;
             player.syncSeek(Math.max(0, targetMs + seekLeadMs));
@@ -975,7 +994,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return id;
     }
 
-    void fire() { for (Listener l : new ArrayList<>(listeners)) l.onHuddleChanged(); }
+    private int loggedRole = -1;
+    private String loggedMsg = "";
+
+    void fire() {
+        if (role != loggedRole || !lastMessage.equals(loggedMsg)) {      // one log line per state change (tests)
+            loggedRole = role;
+            loggedMsg = lastMessage;
+            Log.i(TAG, "state " + new String[] { "IDLE", "HOSTING", "JOINING", "JOINED" }[role]
+                    + (lastMessage.isEmpty() ? "" : " | " + lastMessage));
+        }
+        for (Listener l : new ArrayList<>(listeners)) l.onHuddleChanged();
+    }
 
     /** For tests over adb: am start -n dev.player/.huddle.HuddleActivity --es huddle_join IP:PORT */
     public void handleDebugIntent(Intent i) {
@@ -984,16 +1014,62 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (j != null) joinAddress(j);
         if (i.getBooleanExtra("huddle_host", false)) host();
         if (i.getBooleanExtra("huddle_leave", false)) leave();
+        if (i.hasExtra("huddle_ask_first")) setAskFirst(i.getBooleanExtra("huddle_ask_first", false));
+        if (i.getBooleanExtra("huddle_kick_all", false)) for (Person p : people()) if (!p.me) remove(p);
+        if (i.getBooleanExtra("huddle_deny_all", false)) for (HostCore.Member m : requests()) deny(m);
+        if (i.getBooleanExtra("huddle_allow_all", false)) for (HostCore.Member m : requests()) allow(m);
+        if (i.hasExtra("huddle_only_bt")) onlyBluetooth = i.getBooleanExtra("huddle_only_bt", false);
+        if (i.getBooleanExtra("huddle_join_any", false)) joinFirstFound(30);
         if (i.getBooleanExtra("huddle_save", false)) saveCurrent();
         if (i.hasExtra("huddle_seek")) player.seekTo(i.getIntExtra("huddle_seek", 0));
         if (i.getBooleanExtra("huddle_pause", false)) player.pause();
         if (i.getBooleanExtra("huddle_resume", false)) player.resume();
         if (i.getBooleanExtra("huddle_next", false)) player.next();
+        String paths = i.getStringExtra("huddle_play_paths");      // test: play these files in this order
+        if (paths != null) {
+            ArrayList<Song> list = new ArrayList<>();
+            for (String p : paths.split(",")) {
+                Song hit = null;
+                for (Song s : Library.get().songs()) if (s.path.endsWith(p.trim())) { hit = s; break; }
+                if (hit == null) hit = fileSong(new File(p.trim()));     // not in the library (folder filter): play the file
+                if (hit != null) list.add(hit);
+            }
+            if (!list.isEmpty()) player.play(list, 0);
+        }
         String opus = i.getStringExtra("huddle_opus");
         if (opus != null) work.execute(() -> dev.player.huddle.opus.Transcode.toOpus(new File(opus),
                 new File(app.getExternalCacheDir(), "test.opus")));
         if (i.getBooleanExtra("huddle_play_all", false) && !Library.get().songs().isEmpty())
             player.play(Library.get().songs(), 0);
+    }
+
+    /** Test: joins the first room found nearby, waiting up to secs seconds. */
+    private void joinFirstFound(int secs) {
+        if (role != IDLE) return;
+        if (!discovery.isScanning()) discovery.startScan();
+        List<Discovery.Room> r = discovery.rooms();
+        if (!r.isEmpty()) { Log.i(TAG, "joining " + r.get(0).name + " (" + r.get(0).how() + ")"); join(r.get(0)); return; }
+        if (secs > 0) main.postDelayed(() -> joinFirstFound(secs - 1), 1000);
+        else Log.i(TAG, "no room found");
+    }
+
+    /** A song straight from a file path, with tags read from the file (tests). */
+    private Song fileSong(File f) {
+        if (!f.isFile()) return null;
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(f.getPath());
+            String d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return Song.external(-1 - (f.getPath().hashCode() & 0x7fffffffL), f,
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE),
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                    d == null ? 0 : Integer.parseInt(d));
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { r.release(); } catch (Exception ignored) { }
+        }
     }
 
     /** Logs sync numbers once a second while joined (adb logcat -s Huddle). */

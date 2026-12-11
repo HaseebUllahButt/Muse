@@ -62,7 +62,7 @@ public class HuddleTest {
 
     static void guest(String hp, int secs) throws Exception {
         String[] p = hp.split(":");
-        final TrackInfo[] cur = new TrackInfo[1];
+        final TrackInfo[] cur = new TrackInfo[1], nxt = new TrackInfo[1];
         final long[] st = new long[3];
         GuestCore[] g = new GuestCore[1];
         g[0] = new GuestCore(p[0], Integer.parseInt(p[1]), new GuestCore.Events() {
@@ -70,7 +70,7 @@ public class HuddleTest {
             public void onJoined(String room) { System.out.println("joined " + room); }
             public void onLeft(String why) { System.out.println("left: " + why); }
             public void onTrack(TrackInfo t) { System.out.println("track " + t); cur[0] = t; }
-            public void onNext(TrackInfo t) { System.out.println("next " + t); }
+            public void onNext(TrackInfo t) { System.out.println("next " + t + (t == null ? "" : " (" + t.ext + ", " + t.size / 1024 + " KB)")); nxt[0] = t; }
             public void onState(String key, boolean play, long pos, long at) { st[0] = play ? 1 : 0; st[1] = pos; st[2] = at; }
             public void onMembers(List<String> n) { System.out.println("members " + n); }
         });
@@ -80,11 +80,20 @@ public class HuddleTest {
         while ((now() - start) / 1e9 < secs) {
             if (!fetched && cur[0] != null && g[0].clock.samples() > 5) {
                 fetched = true;
-                File out = new File("/tmp/huddle-got." + cur[0].ext);
+                boolean small = System.getenv("SMALL") != null;      // ask for the small Opus copy (slow links)
+                File out = new File("/tmp/huddle-got." + (small ? "opus" : cur[0].ext));
                 long t0 = now();
-                boolean ok = g[0].fetch(cur[0].key, "file", out, null);
+                boolean ok = g[0].fetch(cur[0].key, small ? "small" : "file", out, null);
                 System.out.printf("download %s: %s, %.1f MB in %.2f s%n", cur[0].title, ok, out.length() / 1e6, (now() - t0) / 1e9);
                 g[0].sendStatus("sync", -1, 0);
+            }
+            if (nxt[0] != null) {
+                TrackInfo n = nxt[0];
+                nxt[0] = null;
+                File out = new File("/tmp/huddle-next." + n.ext);
+                long t0 = now();
+                boolean ok = g[0].fetch(n.key, "file", out, null);
+                System.out.printf("download next %s: %s, %s %.1f MB in %.2f s%n", n.title, ok, n.ext, out.length() / 1e6, (now() - t0) / 1e9);
             }
             long hostNow = now() + g[0].clock.offsetNs();
             double hostPos = (st[1] + (st[0] == 1 ? (hostNow - st[2]) / 1000 : 0)) / 1e6;
