@@ -73,7 +73,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = this::onPrefChanged;
 
     private final BlurBackgroundView blur;
-    private final View libraryShade;
+    private final View libraryShade, statusScrim;
     private final LinearLayout playerLayer;
     private final View coverSpace;
     private final CoverPagerView cover;
@@ -178,6 +178,13 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library.setVisibility(GONE);
         library.showHome();
         addView(library, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // Status bar scrim over the library lists (spec 1.2: a soft dark band under the status bar).
+        statusScrim = new View(c);
+        statusScrim.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xCC000000, 0x00000000}));
+        statusScrim.setAlpha(0f);
+        addView(statusScrim, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(40)));
 
         // ---- nav card ----
         nav = new NavCardView(c);
@@ -484,6 +491,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         hint.setLayoutParams(hl);
         library.setInsets(statusTop, navBottom, Ui.dpi(100 + 8));
         nav.setExpandDistance(h > 0 ? h / 2 : Ui.dpi(400));
+        statusScrim.getLayoutParams().height = Math.round(statusTop * 1.6f);
+        statusScrim.requestLayout();
         if (w <= 0 || h <= 0) return;
         // Cover square (spec 1.2): min(width, room left after the controls); shrink on short screens so
         // the buttons row, counter, wave with its play button, and meta line always fit. Never below 130 dp.
@@ -539,6 +548,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library.setAlpha(Ease.clamp(t * 1.4f - 0.2f, 0, 1));
         library.setTranslationY(Ui.dp(60) * inv);
         libraryShade.setAlpha(t);
+        statusScrim.setAlpha(library.getAlpha());
         nav.setMiniVisible(t);
         empty.setAlpha(Ease.clamp(1 - t * 2.2f, 0, 1));
         empty.setVisibility(empty.active && t < 1f ? VISIBLE : GONE);
@@ -584,7 +594,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         float t = scene;
         float fa = Ease.clamp(1 - t * 2.2f, 0, 1), fs = 1 - 0.25f * t, ps = fs * (0.95f + 0.05f * playFrac);
         boolean none = player.getCurrent() == null;
-        buttons.setAlpha(fa);
+        buttons.setAlpha(fa * (none ? 0.35f : 1f));
         buttons.setScaleX(fs);
         buttons.setScaleY(fs);
         wave.setAlpha(fa * (none ? 0.35f : 1f));
