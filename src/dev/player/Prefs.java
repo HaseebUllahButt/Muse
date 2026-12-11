@@ -20,6 +20,8 @@ public final class Prefs {
     public static final String FADE_ON_PAUSE = "fade_on_pause";        // bool, true
     /** ReplayGain: 0 off, 1 track, 2 album. */
     public static final String REPLAY_GAIN = "replay_gain";            // int, 0
+    /** ReplayGain: gain in dB for files without ReplayGain tags (used while ReplayGain is on). */
+    public static final String REPLAY_GAIN_PREAMP = "replay_gain_preamp"; // float, 0
     /** Resume playback when headphones connect. */
     public static final String RESUME_ON_HEADSET = "resume_on_headset"; // bool, false
     /** Headset button: double press = next, triple press = previous. */
