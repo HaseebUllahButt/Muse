@@ -238,7 +238,7 @@ final class BleLink {
 
         byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
         int n = Math.min(nameBytes.length, 17);        // the whole signal must fit in 31 bytes
-        while (n > 0 && (nameBytes[n] & 0xC0) == 0x80) n--;   // do not cut a letter in half
+        while (n > 0 && n < nameBytes.length && (nameBytes[n] & 0xC0) == 0x80) n--;   // do not cut a letter in half
         byte[] d = new byte[10 + n];
         System.arraycopy(rid.getBytes(StandardCharsets.US_ASCII), 0, d, 0, 8);
         d[8] = (byte) (port >> 8);

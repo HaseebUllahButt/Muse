@@ -233,15 +233,17 @@ public final class Discovery {
             @Override public void onServiceUnregistered(NsdServiceInfo s) { }
         };
         try { nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, nsdReg); } catch (Exception e) { Log.w(TAG, "nsd reg", e); }
-        ble.advertise(rid, port, name, () -> {
-            BleLink.Info i = new BleLink.Info();
-            i.lan = BleLink.localAddresses();
-            i.port = port;
-            i.ssid = groupSsid;
-            i.pass = groupPass;
-            i.psm = btListener == null ? 0 : btListener.psm;
-            return i;
-        });
+        try {                                          // Bluetooth is extra: a failure must not stop the Huddle
+            ble.advertise(rid, port, name, () -> {
+                BleLink.Info i = new BleLink.Info();
+                i.lan = BleLink.localAddresses();
+                i.port = port;
+                i.ssid = groupSsid;
+                i.pass = groupPass;
+                i.psm = btListener == null ? 0 : btListener.psm;
+                return i;
+            });
+        } catch (RuntimeException e) { Log.w(TAG, "no Bluetooth signal", e); }
 
         if (channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
