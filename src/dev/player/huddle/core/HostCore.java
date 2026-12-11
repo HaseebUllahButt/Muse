@@ -12,6 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public final class HostCore implements Server.Control, Server.Gate, Conn.Handler {
     public static final int VERSION = 2;
+    /** Most phones in one Huddle, and most waiting to be let in. */
+    public static final int MAX_MEMBERS = 15, MAX_WAITING = 8;
 
     public interface Events {
         void onMembersChanged();
@@ -124,6 +126,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             c.sendAndClose(new Msg("bye").put("why", "version"));
             return;
         }
+        if (members.size() >= MAX_MEMBERS || waiting.size() >= MAX_WAITING) {
+            c.sendAndClose(new Msg("bye").put("why", "full"));
+            return;
+        }
         String name = hello.str("name");
         if (name.length() > 40) name = name.substring(0, 40);
         for (Member old : members) if (old.id.equals(hello.str("id"))) old.conn.close();   // same phone again
@@ -131,6 +137,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
         m.slow = hello.bool("slow");
         c.tag = m;
+        c.setIdleLimit(15_000);                            // guests ping every second
         waiting.add(m);
         c.send(new Msg("wait"));
         c.start(this);

@@ -19,6 +19,8 @@ public final class Server {
     private final Control control;
     private final Gate gate;
     private volatile boolean closed;
+    private static final int MAX_OPENING = 128;
+    private final java.util.concurrent.ConcurrentLinkedDeque<Socket> opening = new java.util.concurrent.ConcurrentLinkedDeque<>();
 
     public Server(Files.Source files, Gate gate, Control control) throws IOException {
         this.files = files;
@@ -40,6 +42,10 @@ public final class Server {
         while (!closed) {
             Socket s;
             try { s = ss.accept(); } catch (IOException e) { break; }
+            if (opening.size() >= MAX_OPENING) {           // flood of half-open links: drop the oldest; real phones finish fast
+                Socket old = opening.poll();
+                if (old != null) try { old.close(); } catch (IOException ignored) { }
+            }
             Thread t = new Thread(() -> handle(s), "huddle-link");
             t.setDaemon(true);
             t.start();
@@ -54,26 +60,32 @@ public final class Server {
     }
 
     private void handle(Socket s) {
+        opening.add(s);
         try { s.setSoTimeout(10000); handle(new Link.Tcp(s), s); }
         catch (IOException e) { try { s.close(); } catch (IOException ignored) { } }
+        finally { opening.remove(s); }
     }
 
     private void handle(Link l, Socket s) {
         Conn c;
+        Msg first;
         try {
             c = new Conn(l, true);
-            Msg first = c.readOne();
+            first = c.readOne();
             if (s != null) s.setSoTimeout(0);
-            if ("get".equals(first.type)) {
-                if (gate != null && gate.allows(first.str("tok"))) Files.serve(c, first, files);
-                else { c.sendNow(new Msg("nofile")); c.close(); }
-                return;
-            }
-            if ("hello".equals(first.type) && control != null) { control.onHello(c, first); return; }
-            c.close();
         } catch (IOException e) {
             l.close();
+            return;
+        } finally {
+            if (s != null) opening.remove(s);           // past the lock: no longer a half-open link
         }
+        if ("get".equals(first.type)) {
+            if (gate != null && gate.allows(first.str("tok"))) Files.serve(c, first, files);
+            else { c.sendNow(new Msg("nofile")); c.close(); }
+            return;
+        }
+        if ("hello".equals(first.type) && control != null) { control.onHello(c, first); return; }
+        c.close();
     }
 
     public void close() {
