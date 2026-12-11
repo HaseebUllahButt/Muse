@@ -129,8 +129,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
     };
 
+    /** A room the user tapped before Bluetooth was on: join it once Bluetooth finds it. */
+    private String pendingJoin;
+
     @Override public void onHuddleChanged() {
         if (huddle.role() == Huddle.IDLE && !huddle.discovery.isScanning()) huddle.discovery.startScan();
+        if (pendingJoin != null && huddle.role() == Huddle.IDLE) {
+            for (Discovery.Room r : huddle.discovery.rooms()) {
+                if (r.rid.equals(pendingJoin) && (r.dev != null || r.host != null)) { pendingJoin = null; huddle.join(r); break; }
+            }
+        }
         render(false);
     }
 
@@ -193,7 +201,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView t = text("Phones nearby can join and hear your music in sync.", 14, 0xFF444444, false);
         t.setPadding(0, px(4), 0, 0);
         start.addView(t);
-        tap(start, () -> huddle.host());
+        tap(start, () -> {
+            huddle.host();
+            if (huddle.discovery.bluetoothOff()) askBluetooth();    // phones off this Wi-Fi find the host over Bluetooth
+        });
         body.addView(start, matchWrap(0, 0, 0, 26));
 
         LinearLayout head = row();
@@ -222,7 +233,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             words.addView(text(r.how(), 13, GREY, false));
             c.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             c.addView(pill("Join", WHITE, 0xFF000000));
-            tap(c, () -> huddle.join(r));
+            tap(c, () -> {
+                // Not on the same Wi-Fi and Bluetooth is off: the private join details need Bluetooth.
+                if (r.host == null && r.dev == null && huddle.discovery.bluetoothOff()) {
+                    pendingJoin = r.rid;
+                    askBluetooth();
+                } else huddle.join(r);
+            });
             body.addView(c, matchWrap(0, 0, 0, 10));
         }
 

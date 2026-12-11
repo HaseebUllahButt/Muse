@@ -103,6 +103,9 @@ final class BleLink {
         return usable() ? null : "permission missing";
     }
 
+    /** True if the phone has Bluetooth but it is switched off. */
+    boolean off() { return adapter != null && !adapter.isEnabled(); }
+
     /** True if Bluetooth is on and the app may use it. */
     boolean usable() {
         if (adapter == null || !adapter.isEnabled()) return false;

@@ -102,6 +102,9 @@ public final class Discovery {
     /** True if Bluetooth is on and allowed, so phones off this Wi-Fi can be found. */
     public boolean bluetoothOn() { return ble.usable(); }
 
+    /** True if the phone has Bluetooth but it is switched off. */
+    public boolean bluetoothOff() { return ble.off(); }
+
     /** True if the phone allows Wi-Fi Direct (needs a permission on this Android version). */
     public boolean directAllowed() {
         if (p2p == null) return false;
