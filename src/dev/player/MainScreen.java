@@ -61,7 +61,7 @@ import dev.player.ui.WaveBlockView;
  */
 public class MainScreen extends FrameLayout implements Player.Listener {
     private static final int BG_ART_PX = 256, MINI_ART_PX = 144;
-    private static final long NEIGHBOUR_DELAY_MS = 700;
+    private static final long NEIGHBOUR_DELAY_MS = 700, NEXT_WAVE_DELAY_MS = 4000;
     private static final long SCENE_IN_MS = 500, SCENE_OUT_MS = 250, PANEL_IN_MS = 350, PANEL_OUT_MS = 200;
     private static final String[] REPEAT_HINTS = {"Repeat off", "Repeat all", "Repeat one"};
 
@@ -101,8 +101,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private int statusTop, navBottom, coverH, debugShrink;
     private boolean artTopLight, fileMissing, layersOn;
     private final RectF r0 = new RectF(), r1 = new RectF(), launchRect = new RectF();
-    private boolean launchFromRow;
-    private float pageOffset; // the cover pager's offset from the current song while it moves // the running scene change grows the cover out of a list row
+    private boolean launchFromRow; // the running scene change grows the cover out of a list row
+    private float pageOffset; // the cover pager's offset from the current song while it moves
 
     public MainScreen(Context c) {
         super(c);
@@ -993,8 +993,18 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 // fraction 0 only builds the blurred copy into the view's cache; nothing is drawn
                 if (b != null && player.getCurrent() == cur && pageOffset == 0f) { blur.setPeek(s.id, b, 0f); blur.clearPeek(); }
             });
-            if (!s.isExternal()) waves.request(s.uri(), 100, (src, h) -> { });
         }
+        // The wave means decoding the whole song: only for the next one, and later, so it never competes with
+        // an animation for the processor.
+        handler.removeCallbacks(preloadNextWave);
+        handler.postDelayed(preloadNextWave, NEXT_WAVE_DELAY_MS);
+    }
+
+    private final Runnable preloadNextWave = this::preloadNextWave;
+
+    private void preloadNextWave() {
+        Song s = at(player.getIndex() + 1);
+        if (s != null && !s.isExternal() && (Ui.debugFlags & 16) == 0) waves.request(s.uri(), 100, (src, h) -> { });
     }
 
     @Override public void onPlayStateChanged(boolean playing) { setPlayState(playing, true); }
