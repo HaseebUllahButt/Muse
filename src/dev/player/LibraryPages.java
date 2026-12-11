@@ -677,7 +677,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
                 recordSource(RECENT, null);
             }, () -> songMenu(null, it)));
         }
-        h.setStrip(cards, (key, size, cb) -> art.load((Song) key, size, cb::accept));
+        h.setStrip(new ArrayList<>(), null); // minimal home: no art strip
 
         Stats st = actions.stats();
         h.addTile(LibIcons.RECENT_ADDED, "Recently added", String.valueOf(recent.size()), () -> push(newPage(RECENT, null)));

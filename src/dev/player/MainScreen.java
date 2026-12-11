@@ -550,7 +550,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library.setTranslationY(Ui.dp(60) * inv);
         libraryShade.setAlpha(t);
         statusScrim.setAlpha(library.getAlpha());
-        nav.setMiniVisible(t);
+        nav.setMiniVisible(player.getCurrent() == null ? 0f : t); // no song = no mini player
         empty.setAlpha(Ease.clamp(1 - t * 2.2f, 0, 1));
         empty.setVisibility(empty.active && t < 1f ? VISIBLE : GONE);
         placeCover(t);
@@ -649,6 +649,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     @Override public void onTrackChanged(Song song, int direction) {
+        nav.setMiniVisible(song == null ? 0f : scene);
         trackChangedAt = System.currentTimeMillis();
         if (swipeChange) cover.notifyChanged();
         else if (direction == 0) cover.notifyChanged();
@@ -816,8 +817,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 "Copy songs into the Music or Download folder, then rescan.",
                 "Rescan", this::rescan, null, null);
         else empty.show(Icons.SONG, "Nothing playing",
-                "Pick something from your library, or let it surprise you.",
-                "Shuffle all", this::shuffleAll, "Open library", () -> openLibrary(library::showHome));
+                "Pick something from your library.",
+                "Open library", () -> openLibrary(library::showHome), null, null);
         cover.setButtonsVisible(!none);
         wave.setEnabled(!none);
         applyFades();
