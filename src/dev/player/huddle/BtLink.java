@@ -24,8 +24,32 @@ final class BtLink implements Link {
 
     BtLink(BluetoothSocket s) { this.s = s; }
 
-    @Override public InputStream input() throws IOException { return s.getInputStream(); }
-    @Override public OutputStream output() throws IOException { return s.getOutputStream(); }
+    /**
+     * Bluetooth channels carry separate packets, not one long stream. Read with a buffer that holds a
+     * whole packet, and write no more than one packet at a time, so nothing is cut or lost.
+     */
+    @Override public InputStream input() throws IOException {
+        return new java.io.BufferedInputStream(s.getInputStream(), Math.max(8192, s.getMaxReceivePacketSize()));
+    }
+
+    @Override public OutputStream output() throws IOException {
+        OutputStream raw = s.getOutputStream();
+        int max = s.getMaxTransmitPacketSize();
+        int piece = max > 0 ? Math.min(max, 4096) : 512;
+        return new OutputStream() {
+            @Override public void write(int b) throws IOException { raw.write(new byte[] { (byte) b }, 0, 1); }
+            @Override public void write(byte[] b, int off, int len) throws IOException {
+                while (len > 0) {
+                    int n = Math.min(len, piece);
+                    raw.write(b, off, n);
+                    off += n;
+                    len -= n;
+                }
+            }
+            @Override public void flush() throws IOException { raw.flush(); }
+            @Override public void close() throws IOException { raw.close(); }
+        };
+    }
     @Override public void close() { try { s.close(); } catch (IOException ignored) { } }
     @Override public String peer() { return s.getRemoteDevice().getAddress(); }
     @Override public boolean slow() { return true; }
