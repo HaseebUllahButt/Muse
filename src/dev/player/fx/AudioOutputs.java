@@ -14,7 +14,12 @@ import java.util.ArrayList;
  * Tells listeners when that changes. Main thread only.
  */
 public final class AudioOutputs {
-    public static final String SPEAKER = "speaker", WIRED = "wired", BT_PREFIX = "bt:";
+    public static final String SPEAKER = "speaker", WIRED = "wired", USB = "usb", BT_PREFIX = "bt:";
+    /** Not a real output: the shared profile used when "one profile for all devices" is on. */
+    public static final String ALL = "all";
+    /** Kinds, for icons. */
+    public static final int KIND_SPEAKER = 0, KIND_WIRED = 1, KIND_USB = 2, KIND_BT = 3, KIND_ALL = 4;
+    private static final int TYPE_BLE_HEADSET = 26, TYPE_BLE_SPEAKER = 27;   // API 31+ constants
 
     public interface Listener {
         /** The output changed from oldKey to newKey (see key()). */
@@ -47,7 +52,7 @@ public final class AudioOutputs {
 
     public void removeListener(Listener l) { listeners.remove(l); }
 
-    /** "speaker", "wired" or "bt:<device name>". */
+    /** "speaker", "wired", "usb" or "bt:<device name>". */
     public String key() { return key; }
 
     /** True for wired or Bluetooth headphones. */
@@ -57,11 +62,21 @@ public final class AudioOutputs {
     public static String label(String key) {
         if (key == null || SPEAKER.equals(key)) return "Phone speaker";
         if (WIRED.equals(key)) return "Wired headphones";
+        if (USB.equals(key)) return "USB audio";
+        if (ALL.equals(key)) return "All devices";
         if (key.startsWith(BT_PREFIX)) {
             String n = key.substring(BT_PREFIX.length()).trim();
             return n.isEmpty() ? "Bluetooth" : n;
         }
         return key;
+    }
+
+    public static int kind(String key) {
+        if (key == null || SPEAKER.equals(key)) return KIND_SPEAKER;
+        if (WIRED.equals(key)) return KIND_WIRED;
+        if (USB.equals(key)) return KIND_USB;
+        if (ALL.equals(key)) return KIND_ALL;
+        return KIND_BT;
     }
 
     private final AudioDeviceCallback callback = new AudioDeviceCallback() {
@@ -77,28 +92,35 @@ public final class AudioOutputs {
         for (Listener l : new ArrayList<>(listeners)) l.onOutputChanged(old, k);
     }
 
-    /** Picks the output music would use: Bluetooth beats wired beats speaker. */
+    /** Picks the output music would use: Bluetooth, then USB, then wired, then the speaker. */
     private String compute() {
         AudioDeviceInfo[] devs;
         try { devs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS); }
         catch (RuntimeException e) { return SPEAKER; }
         String bt = null;
-        boolean wired = false;
+        boolean wired = false, usb = false;
         for (AudioDeviceInfo d : devs) {
             switch (d.getType()) {
                 case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                case TYPE_BLE_HEADSET:
+                case TYPE_BLE_SPEAKER:
                     CharSequence n = d.getProductName();
-                    bt = BT_PREFIX + (n == null ? "" : n.toString());
+                    bt = BT_PREFIX + (n == null ? "" : n.toString().trim());
                     break;
                 case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
                 case AudioDeviceInfo.TYPE_WIRED_HEADSET:
-                case AudioDeviceInfo.TYPE_USB_HEADSET:
                     wired = true;
+                    break;
+                case AudioDeviceInfo.TYPE_USB_HEADSET:
+                case AudioDeviceInfo.TYPE_USB_DEVICE:
+                case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+                    usb = true;
                     break;
                 default:
             }
         }
         if (bt != null) return bt;
+        if (usb) return USB;
         return wired ? WIRED : SPEAKER;
     }
 }

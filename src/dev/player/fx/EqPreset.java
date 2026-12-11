@@ -40,10 +40,14 @@ public final class EqPreset {
         List<EqPreset> l = new ArrayList<>();
         //            name               pre    31   62  125  250  500   1k   2k   4k   8k  16k
         l.add(b("Flat",            0,     0,   0,   0,   0,   0,   0,   0,   0,   0,   0));
+        // Vocal set: gentle sub and 250 Hz mud cut, broad presence peak at 2-3 kHz, a dip at 5-8 kHz
+        // (no harshness), a little air at 16 kHz. Preamp keeps the highest point at -0.5 dB.
+        l.add(b("Vocal",          -4.5f, -3,  -2,  -0.5f, -2, -0.5f, 1.5f, 4, 3,  1,   2.5f));
+        l.add(b("Vocal warm",     -3.5f, -2,  -0.5f, 1.5f, 0, 1,   1,   3,   2,   0,   1));
+        l.add(b("Vocal clarity",  -5,    -6,  -5,  -3,  -2.5f, -0.5f, 2, 4.5f, 3.5f, 1, 2));
         l.add(b("Bass boost",     -4,     6,   5.5f, 4.5f, 2.5f, 1, 0,   0,   0,   0,   0));
         l.add(b("Bass reducer",    0,    -6,  -5,  -4,  -2.5f, -1, 0,  0,   0,   0,   0));
         l.add(b("Treble boost",   -4,     0,   0,   0,   0,   0,   0.5f, 2, 4,  5.5f, 6));
-        l.add(b("Vocal",          -2,    -2,  -2,  -1,   0.5f, 2.5f, 3.5f, 3, 2, 0.5f, -1));
         l.add(b("Rock",           -3,     4.5f, 3.5f, 2, -0.5f, -1.5f, -0.5f, 1.5f, 3, 4, 4.5f));
         l.add(b("Pop",            -2,    -1,   0,   1.5f, 3,  3.5f, 3,  1.5f, 0, -0.5f, -1));
         l.add(b("Jazz",           -2,     3,   2,   1,   1.5f, -1, -1,   0,   1,   2,   3));
