@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Laptop tests for the plain-Java parsers (tags + LRC). No Android needed.
+# SAMPLES=/dir/with/real/files tests/run.sh   (default /tmp/ly/samples; skipped if missing)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT=$(mktemp -d)
+javac -nowarn --release 17 -d "$OUT" \
+  src/dev/player/tags/{Tags,Bin,Id3,Vorbis,Mp4,Mpeg,Riff,TagParser}.java \
+  src/dev/player/lyrics/{LyricsDoc,LrcParser}.java \
+  tests/dev/player/tags/TagParserTest.java tests/dev/player/lyrics/LrcParserTest.java
+echo "== LrcParserTest"; java -cp "$OUT" dev.player.lyrics.LrcParserTest
+echo "== TagParserTest"; java -cp "$OUT" dev.player.tags.TagParserTest
+rm -rf "$OUT"
