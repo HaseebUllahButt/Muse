@@ -182,20 +182,40 @@ public class SettingsScreen extends PanelFrame {
         return r;
     }
 
-    private static ColorStateList checkedColors(int on, int off) {
-        return new ColorStateList(new int[][] {{android.R.attr.state_checked}, {}}, new int[] {on, off});
-    }
-
     private Switch makeSwitch() {
         Switch s = new Switch(getContext());
-        s.setThumbTintList(checkedColors(0xFF000000, 0xFF9A9A9A));
-        s.setTrackTintList(checkedColors(0xFFFFFFFF, 0xFF3A3A3A));
-        s.setTrackTintMode(android.graphics.PorterDuff.Mode.SRC_IN);
+        // Our own flat switch: white track with a black knob when on, dark track and grey knob when off.
+        s.setThumbDrawable(switchPart(0xFF000000, 0xFF8A8A8A, 22, true));
+        s.setTrackDrawable(switchPart(0xFFFFFFFF, 0xFF3A3A3A, 22, false));
+        s.setSwitchMinWidth(Ui.dpi(42));
+        s.setShowText(false);
         s.setBackground(null);
         s.setClickable(false);
         s.setFocusable(false);
         s.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         return s;
+    }
+
+    private static android.graphics.drawable.Drawable switchPart(int on, int off, int sizeDp, boolean knob) {
+        android.graphics.drawable.StateListDrawable d = new android.graphics.drawable.StateListDrawable();
+        d.addState(new int[] {android.R.attr.state_checked}, part(on, sizeDp, knob));
+        d.addState(new int[] {}, part(off, sizeDp, knob));
+        d.setEnterFadeDuration(150);
+        d.setExitFadeDuration(150);
+        return d;
+    }
+
+    private static android.graphics.drawable.GradientDrawable pill(int color, int sizeDp, boolean knob) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(Ui.dp(sizeDp));
+        g.setSize(Ui.dpi(sizeDp), Ui.dpi(sizeDp));
+        return g;
+    }
+
+    private static android.graphics.drawable.Drawable part(int color, int sizeDp, boolean knob) {
+        if (!knob) return pill(color, sizeDp, false);
+        return new android.graphics.drawable.InsetDrawable(pill(color, sizeDp - 6, true), Ui.dpi(3));
     }
 
     private View switchRow(LinearLayout card, String title, String summary, String key, boolean def) {
