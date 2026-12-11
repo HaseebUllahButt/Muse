@@ -7,7 +7,6 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
-import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.animation.AnimationUtils;
@@ -344,10 +343,7 @@ public class PlayControlsView extends View {
                 int t = target;
                 boolean fired = longFired;
                 cancelPress(now);
-                if (t == PLAY_PAUSE && !fired) {
-                    playSoundEffect(SoundEffectConstants.CLICK);
-                    if (listener != null) listener.onToggle();
-                }
+                if (t == PLAY_PAUSE && !fired && listener != null) listener.onToggle();
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:

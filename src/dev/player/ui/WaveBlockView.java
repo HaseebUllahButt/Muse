@@ -127,6 +127,12 @@ public class WaveBlockView extends FrameLayout {
         if (listener != null) listener.onSeekingChanged(s);
     }
 
+    /** Disabled (no track): the wave and controls take no touches. */
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (!isEnabled()) return false;
+        return super.dispatchTouchEvent(ev);
+    }
+
     @Override protected void onMeasure(int wSpec, int hSpec) {
         int pt = getPaddingTop(), pb = getPaddingBottom();
         int w = MeasureSpec.getMode(wSpec) == MeasureSpec.UNSPECIFIED
