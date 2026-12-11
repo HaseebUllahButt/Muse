@@ -63,6 +63,11 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         int dur;
         boolean equalPower;   // crossfade curve (sin/cos) instead of linear
         Runnable done;
+        /** Slow calls on mp still running on IO; the main thread must not call mp meanwhile (it would wait). */
+        int io;
+        boolean fresh;        // opened in the background and never started yet
+        int lastPos, durMs;
+        long lastAt;
 
         Track(MediaPlayer mp) { this.mp = mp; }
 
@@ -137,19 +142,24 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         IO.execute(() -> {
             MediaPlayer mp = create();
             boolean ok = true;
+            int d = 0;
             try {
                 mp.setDataSource(ctx, s.uri());
                 mp.prepare();
+                d = mp.getDuration();
             } catch (Exception e) {
                 Log.w(TAG, "cannot open " + s.path + ": " + e);
                 ok = false;
             }
             final boolean fine = ok;
+            final int durMs = Math.max(0, d);
             h.post(() -> {
                 if (gen != loadGen) { releaseLater(mp); return; }
                 if (!fine) { releaseLater(mp); done.accept(false); return; }
                 cur = new Track(mp);
                 cur.song = s;
+                cur.durMs = durMs;
+                cur.fresh = true;
                 mp.setLooping(looping);
                 applyVolume(cur);
                 done.accept(true);
@@ -160,8 +170,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     /** Releases a player on the worker thread (release blocks); silences it first so it stops at once. */
     private static void releaseLater(MediaPlayer mp) {
         if (mp == null) return;
-        try { mp.setVolume(0f, 0f); } catch (Exception ignored) { }
-        IO.execute(() -> { try { mp.release(); } catch (Exception ignored) { } });
+        IO.execute(() -> {
+            try { mp.setVolume(0f, 0f); } catch (Exception ignored) { }
+            try { mp.release(); } catch (Exception ignored) { }
+        });
     }
 
     /** Prepares the song that follows, or clears it when s is null. Opening the file runs in the background. */
@@ -218,17 +230,41 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (cur == null || next == null || !nextReady) return;
         boolean want = cb.syncActive() || (crossfadeMs == 0 && gapless);
         if (want == nextChained) return;
-        try {
-            cur.mp.setNextMediaPlayer(want ? next.mp : null);
-            nextChained = want;
-        } catch (Exception e) { Log.w(TAG, "setNextMediaPlayer failed", e); }
+        nextChained = want;
+        // setNextMediaPlayer blocks for 50-120 ms (the system readies the next player), so not here.
+        final Track ct = cur;
+        final MediaPlayer a = cur.mp, b = want ? next.mp : null;
+        ct.io++;
+        IO.execute(() -> {
+            boolean ok = true;
+            try {
+                a.setNextMediaPlayer(b);
+            } catch (Exception e) {
+                Log.w(TAG, "setNextMediaPlayer failed", e);
+                ok = false;
+            }
+            final boolean fine = ok;
+            h.post(() -> {
+                ct.io--;
+                if (!fine && cur == ct && next != null && b == next.mp) nextChained = false;
+            });
+        });
     }
 
-    private void dropNext() {
+    private void dropNext() { dropNext(true); }
+
+    /** unchain = false when the current player is dropped too (no need to undo the chain first). */
+    private void dropNext(boolean unchain) {
         nextGen++;
         nextLoading = null;
-        if (cur != null && nextChained) {
-            try { cur.mp.setNextMediaPlayer(null); } catch (Exception ignored) { }
+        if (unchain && cur != null && nextChained) {
+            final Track ct = cur;
+            final MediaPlayer a = cur.mp;
+            ct.io++;
+            IO.execute(() -> {
+                try { a.setNextMediaPlayer(null); } catch (Exception ignored) { }
+                h.post(() -> ct.io--);
+            });
         }
         if (next != null) releaseLater(next.mp);
         next = null;
@@ -245,7 +281,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     /** Stops and drops all players (released in the background) and cancels a background open. */
     void release() {
         loadGen++;
-        dropNext();
+        dropNext(false);
         dropFading();
         if (cur != null) releaseLater(cur.mp);
         cur = null;
@@ -257,18 +293,30 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     boolean hasSong() { return cur != null; }
     Song song() { return cur == null ? null : cur.song; }
     boolean isPlaying() { return cur != null && wantPlay; }
+    /** Position in ms. While a slow call on the player runs in the background, an estimate (never waits). */
     int position() {
-        try { return cur == null ? 0 : cur.mp.getCurrentPosition(); } catch (IllegalStateException e) { return 0; }
+        Track t = cur;
+        if (t == null) return 0;
+        long now = SystemClock.uptimeMillis();
+        if (t.io > 0) return t.lastPos + (wantPlay ? (int) ((now - t.lastAt) * speed) : 0);
+        try {
+            t.lastPos = t.mp.getCurrentPosition();
+            t.lastAt = now;
+            return t.lastPos;
+        } catch (IllegalStateException e) { return 0; }
     }
     int duration() {
-        try { return cur == null ? 0 : cur.mp.getDuration(); } catch (IllegalStateException e) { return 0; }
+        Track t = cur;
+        if (t == null) return 0;
+        if (t.durMs > 0 || t.io > 0) return t.durMs;
+        try { return t.durMs = Math.max(0, t.mp.getDuration()); } catch (IllegalStateException e) { return 0; }
     }
 
     /** Starts playing; fade = short volume ramp up from silence. */
     void start(boolean fade) {
         if (cur == null) return;
         wantPlay = true;
-        boolean wasRunning = cur.mp.isPlaying();
+        boolean wasRunning = !cur.fresh && cur.mp.isPlaying();
         if (fade) {
             if (!wasRunning) { cur.gain = 0f; applyVolume(cur); }
             cur.ramp(1f, FADE_IN_MS, false, null);
@@ -276,10 +324,19 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             cur.gain = 1f; cur.to = 1f; cur.done = null;
             applyVolume(cur);
         }
-        if (!wasRunning) {
+        if (!wasRunning && cur.fresh) {
+            // First start of a song opened in the background: start() blocks for a few ms, so on IO too.
+            final Track t = cur;
+            t.fresh = false;
+            t.io++;
+            IO.execute(() -> {
+                try { t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
+                h.post(() -> { t.io--; if (t == cur && wantPlay) applySpeed(t); });
+            });
+        } else if (!wasRunning) {
             try { cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
         }
-        applySpeed(cur);
+        if (cur.io == 0) applySpeed(cur);
         if (fading != null && !fading.mp.isPlaying()) {
             try { fading.mp.start(); } catch (IllegalStateException ignored) { dropFading(); }
         }
@@ -292,6 +349,11 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (cur == null) return;
         wantPlay = false;
         dropFading();                     // a running crossfade ends at once on pause
+        if (cur.io > 0) {                 // a background start may still be running: pause after it, in order
+            final Track t = cur;
+            IO.execute(() -> { try { if (t.mp.isPlaying()) t.mp.pause(); } catch (IllegalStateException ignored) { } });
+            return;
+        }
         if (!cur.mp.isPlaying()) { cur.ramp(cur.gain, 1, false, null); return; }
         if (fade) {
             Track t = cur;
@@ -310,6 +372,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (cur == null) return;
         dropFading();
         if (cur.gain < 1f && wantPlay && cur.done == null) { cur.ramp(1f, FADE_IN_MS, false, null); kick(); }
+        cur.lastPos = ms;
+        cur.lastAt = SystemClock.uptimeMillis();
         try { cur.mp.seekTo(ms, MediaPlayer.SEEK_PREVIOUS_SYNC); } catch (IllegalStateException ignored) { }
     }
 
@@ -376,6 +440,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     void seekExact(int ms) {
         if (cur == null) return;
         dropFading();
+        cur.lastPos = ms;
+        cur.lastAt = SystemClock.uptimeMillis();
         try { cur.mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST); } catch (IllegalStateException ignored) { }
     }
 

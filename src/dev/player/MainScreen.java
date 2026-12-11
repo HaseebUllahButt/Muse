@@ -721,8 +721,15 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             if (song != player.getCurrent()) return;
             boolean late = System.currentTimeMillis() - trackChangedAt > 500;
             blur.setArt(key, b, late);
-            artTopLight = b != null && topIsLight(b);
-            updateWindowState();
+            if (b == null) { artTopLight = false; updateWindowState(); }
+            else android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> { // reading pixels takes a few ms: not on the main thread
+                boolean light = topIsLight(b);
+                handler.post(() -> {
+                    if (song != player.getCurrent()) return;
+                    artTopLight = light;
+                    updateWindowState();
+                });
+            });
             if (b != null) colors.request(String.valueOf(key), b, (id, cs) -> {
                 if (song == player.getCurrent()) wave.setAccent((cs.accent & 0x00FFFFFF) | 0x99000000);
             });

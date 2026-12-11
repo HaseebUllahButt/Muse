@@ -160,6 +160,7 @@ public class CoverPagerView extends View {
     private final Paint prepPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private int prepSize, layoutStamp;
     private Bitmap placeholderPrep;
+    private static boolean warmed;
     // Copies used only on the PREP thread.
     private final TextPaint wTitle, wSub;
     private final Paint wPill;
@@ -652,7 +653,7 @@ public class CoverPagerView extends View {
                 if (s.bmp == b) s.prep = out;
                 else if (s.oldBmp == b) s.oldPrep = out;
                 else return;
-                invalidate();
+                invalidate();  // same look; also lets warmUp run
             });
         });
     }
@@ -758,6 +759,7 @@ public class CoverPagerView extends View {
                 s.ovl = o;
                 s.ovlL = oL;
                 s.ovlT = oT;
+                if (!warmed) invalidate();
             });
         });
     }
@@ -820,7 +822,34 @@ public class CoverPagerView extends View {
             if (pos > hi) drawCategoryPill(c, 1, pos - hi, 1f);
             else if (pos < 0f) drawCategoryPill(c, -1, -pos, 1f);
         }
+        if (!warmed) warmUp(c);
         if (more) postInvalidateOnAnimation();
+    }
+
+    /**
+     * Once per process, as soon as ready-made bitmaps exist: draws a tilted cover at alpha 1/255 (not
+     * visible), so the GPU programs for tilted, faded bitmaps are built now and not on the first swipe.
+     */
+    private void warmUp(Canvas c) {
+        Slot s = findSlot(curIndex);
+        if (s == null || s.prep == null || s.ovl == null || shadowBmp == null) return;
+        warmed = true;
+        float cx = sqL + size * 0.5f, cy = sqT + size * 0.5f;
+        camera.save();
+        camera.rotateX(CoverMath.rotationX(0.5f));
+        camera.rotateY(CoverMath.rotationY(0.5f));
+        camera.getMatrix(matrix);
+        camera.restore();
+        matrix.preTranslate(-cx, -cy);
+        matrix.postTranslate(cx, cy);
+        int sv = c.save();
+        c.concat(matrix);
+        shadowPaint.setAlpha(1);
+        c.drawBitmap(shadowBmp, null, imgRect, shadowPaint);
+        prepPaint.setAlpha(1);
+        c.drawBitmap(s.prep, imgRect.left - PREP_PAD, imgRect.top - PREP_PAD, prepPaint);
+        c.drawBitmap(s.ovl, s.ovlL, s.ovlT, prepPaint);
+        c.restoreToCount(sv);
     }
 
     /** Draws one cover at page offset p; returns true while its art is still fading. */
