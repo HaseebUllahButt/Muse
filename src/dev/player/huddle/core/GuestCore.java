@@ -1,0 +1,104 @@
+package dev.player.huddle.core;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.util.Arrays;
+import java.util.List;
+
+/** A phone that follows a host. */
+public final class GuestCore implements Conn.Handler {
+    public interface Events {
+        void onJoined(String room);
+        /** why: "ended", "removed", "version", "lost" or "left". */
+        void onLeft(String why);
+        void onTrack(TrackInfo t);
+        void onNext(TrackInfo t);
+        /** Song key is heard at posUs when the host clock reads hostNs. */
+        void onState(String key, boolean playing, long posUs, long hostNs);
+        void onMembers(List<String> names);
+    }
+
+    public final String host;
+    public final int port;
+    public final ClockSync clock = new ClockSync();
+    private final Events events;
+    private Conn conn;
+    private volatile boolean leaving;
+    private volatile String why = "lost";
+
+    public GuestCore(String host, int port, Events events) {
+        this.host = host;
+        this.port = port;
+        this.events = events;
+    }
+
+    /** Connects and says hello. Blocking: call off the main thread. */
+    public void connect(String name, String id, int filePort) throws IOException {
+        Socket s = new Socket();
+        s.connect(new InetSocketAddress(host, port), 6000);
+        conn = new Conn(s);
+        conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort));
+        conn.start(this);
+        Thread t = new Thread(this::pingLoop, "huddle-ping");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Converts a host clock time to this phone's System.nanoTime. */
+    public long toLocal(long hostNs) { return hostNs - clock.offsetNs(); }
+
+    public void sendCmd(String cmd, int arg) { send(new Msg("cmd").put("c", cmd).put("arg", arg)); }
+
+    public void sendStatus(String status, int progress, int errMs) {
+        Msg m = new Msg("status").put("s", status).put("err", errMs);
+        if (progress >= 0) m.put("p", progress);
+        send(m);
+    }
+
+    public void offer(TrackInfo t) { send(t.into(new Msg("offer"))); }
+
+    public boolean fetch(String key, String what, File dest, Files.Progress p) {
+        return Files.fetch(host, port, key, what, dest, p);
+    }
+
+    public void leave() {
+        leaving = true;
+        why = "left";
+        send(new Msg("bye"));
+        if (conn != null) conn.close();
+    }
+
+    private void send(Msg m) { if (conn != null) conn.send(m); }
+
+    private void pingLoop() {
+        int n = 0;
+        while (conn != null && !conn.isClosed()) {
+            conn.send(new Msg("ping").put("t0", System.nanoTime()));
+            try { Thread.sleep(n++ < 20 ? 150 : 1000); } catch (InterruptedException e) { return; }
+        }
+    }
+
+    @Override public void onMsg(Conn c, Msg m) {
+        switch (m.type) {
+            case "pong":
+                clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
+                break;
+            case "welcome": events.onJoined(m.str("room")); break;
+            case "track": events.onTrack(TrackInfo.from(m)); break;
+            case "next": events.onNext(TrackInfo.from(m)); break;
+            case "state": events.onState(m.str("key"), m.bool("play"), m.lng("pos"), m.lng("at")); break;
+            case "members":
+                String names = m.str("names");
+                events.onMembers(names.isEmpty() ? List.of() : Arrays.asList(names.split("\n")));
+                break;
+            case "bye":
+                why = m.str("why");
+                c.close();
+                break;
+        }
+    }
+
+    @Override public void onClosed(Conn c) { events.onLeft(leaving ? "left" : why); }
+}

@@ -3,6 +3,8 @@ package dev.player.playback;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
+import android.media.MediaTimestamp;
+import android.media.PlaybackParams;
 import android.os.PowerManager;
 import android.util.Log;
 
@@ -96,6 +98,33 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     int position() { return cur == null ? 0 : cur.getCurrentPosition(); }
     int duration() { return cur == null ? 0 : cur.getDuration(); }
     void seekTo(int ms) { if (cur != null) cur.seekTo(ms, MediaPlayer.SEEK_PREVIOUS_SYNC); }
+
+    // ---- Listen-together (Huddle) helpers ----
+
+    private float speed = 1f;
+
+    /** Exact media time anchored to System.nanoTime, or null. */
+    MediaTimestamp timestamp() {
+        try { return cur == null ? null : cur.getTimestamp(); } catch (Exception e) { return null; }
+    }
+
+    /** Seeks to the exact position, not the nearest key frame. */
+    void seekExact(int ms) { if (cur != null) cur.seekTo(ms, MediaPlayer.SEEK_CLOSEST); }
+
+    /** Small speed change to catch up or fall back. Only acts while playing: on a paused
+     *  MediaPlayer a speed change starts playback. */
+    void setSpeed(float s) {
+        if (cur == null || !cur.isPlaying()) return;
+        if (Math.abs(s - speed) < 0.0005f && Math.abs(currentSpeed() - s) < 0.0005f) return;
+        try {
+            cur.setPlaybackParams(new PlaybackParams().setSpeed(s).setPitch(1f));
+            speed = s;
+        } catch (Exception e) { Log.w(TAG, "speed " + s + " failed", e); }
+    }
+
+    private float currentSpeed() {
+        try { return cur.getPlaybackParams().getSpeed(); } catch (Exception e) { return 1f; }
+    }
 
     void setLooping(boolean on) {
         looping = on;
