@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App icon mark: five rounded wave bars, like the player's wave seek bar. Our own design. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M54,32V76"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M42,40V68M66,40V68"/>
+    <path android:strokeColor="#99FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:pathData="M30,48V60M78,48V60"/>
+</vector>

@@ -20,9 +20,10 @@ public final class Icons {
             LIBRARY = 7, EQ = 8, SEARCH = 9, MENU = 10, MORE = 11, LYRICS = 12, SLEEP = 13, BACK = 14,
             FOLDER = 15, ALBUM = 16, ARTIST = 17, PLAYLIST = 18, QUEUE = 19, SONG = 20, SCROLL_TOP = 21,
             REWIND = 22, FFWD = 23, CAT_PREV = 24, CAT_NEXT = 25, SETTINGS = 26, INFO = 27, CLOSE = 28,
-            REFRESH = 29, TIMER = 30, WARNING = 31, CHECK = 32, CHEVRON = 33;
+            REFRESH = 29, TIMER = 30, WARNING = 31, CHECK = 32, CHEVRON = 33, HEART = 34, HEART_FILLED = 35,
+            PEOPLE = 36;
     /** Number of icon types. */
-    public static final int COUNT = 34;
+    public static final int COUNT = 37;
 
     private static final float STROKE = 2f;
     /** Small stroke on solid shapes so their corners come out rounded. */
@@ -281,6 +282,30 @@ public final class Icons {
                 break;
             case CHECK:
                 poly(s, 5, 12.5f, 9.5f, 17, 19, 7);
+                break;
+            case HEART:
+            case HEART_FILLED: {
+                Path h = type == HEART ? s : f;
+                h.moveTo(12, 20);
+                h.cubicTo(6.5f, 16, 3, 12.8f, 3, 9);
+                h.cubicTo(3, 6.2f, 5.2f, 4, 7.8f, 4);
+                h.cubicTo(9.6f, 4, 11.1f, 5, 12, 6.5f);
+                h.cubicTo(12.9f, 5, 14.4f, 4, 16.2f, 4);
+                h.cubicTo(18.8f, 4, 21, 6.2f, 21, 9);
+                h.cubicTo(21, 12.8f, 17.5f, 16, 12, 20);
+                h.close();
+                break;
+            }
+            case PEOPLE:
+                s.addCircle(9, 8.5f, 3.5f, Path.Direction.CW);
+                s.moveTo(2.5f, 19.5f);
+                s.cubicTo(2.5f, 16, 5.5f, 14, 9, 14);
+                s.cubicTo(12.5f, 14, 15.5f, 16, 15.5f, 19.5f);
+                s.moveTo(15.5f, 5.2f);
+                s.cubicTo(17.5f, 5.6f, 18.5f, 7, 18.5f, 8.5f);
+                s.cubicTo(18.5f, 10, 17.5f, 11.4f, 15.5f, 11.8f);
+                s.moveTo(18, 14.3f);
+                s.cubicTo(20, 15, 21.5f, 16.8f, 21.5f, 19.5f);
                 break;
             case CHEVRON:
                 poly(s, 9, 5.5f, 15.5f, 12, 9, 18.5f);

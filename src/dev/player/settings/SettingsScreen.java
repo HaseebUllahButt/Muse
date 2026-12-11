@@ -53,55 +53,61 @@ public class SettingsScreen extends PanelFrame {
 
         section(b, "Playback");
         LinearLayout card = card(b);
-        sliderRow(card, "Crossfade", "Blend the end of one song into the next",
+        sliderRow(card, "Crossfade", null,
                 Prefs.CROSSFADE_MS, 0, 24, 0, v -> v * 500, ms -> ms / 500,
                 v -> v == 0 ? "Off" : String.format(Locale.ROOT, "%.1f s", v / 2f));
         sep(card);
-        switchRow(card, "Gapless playback", "No silence between songs of an album", Prefs.GAPLESS, true);
+        switchRow(card, "Gapless playback", null, Prefs.GAPLESS, true);
         sep(card);
-        switchRow(card, "Fade on play and pause", "A short, soft volume fade", Prefs.FADE_ON_PAUSE, true);
-        sep(card);
-        switchRow(card, "Resume with headphones", "Start playing when headphones connect", Prefs.RESUME_ON_HEADSET, false);
-        sep(card);
-        switchRow(card, "Headset button presses", "Press twice for next, three times for previous", Prefs.HEADSET_MULTI_PRESS, true);
-        sep(card);
-        switchRow(card, "Sleep timer fade", "Fade out over the last 30 seconds", Prefs.SLEEP_FADE, true);
-
-        section(b, "Audio");
-        card = card(b);
         speedRow(card);
         sep(card);
-        choiceRow(card, "Volume levelling", "Uses ReplayGain tags when songs have them", Prefs.REPLAY_GAIN, 0,
+        choiceRow(card, "Volume levelling", "Uses ReplayGain tags", Prefs.REPLAY_GAIN, 0,
                 new String[] {"Off", "Track", "Album"});
-
-        section(b, "Lyrics");
-        card = card(b);
-        switchRow(card, "Find lyrics online", "Look up missing lyrics on LRCLIB", Prefs.LYRICS_ONLINE, true);
 
         section(b, "Library");
         card = card(b);
-        sliderRow(card, "Skip short files", "Hide songs shorter than this (voice notes, ringtones)",
+        sliderRow(card, "Skip short files", "Hides voice notes and ringtones",
                 Prefs.MIN_SONG_MS, 30000, 24, 0, v -> v * 5000, ms -> ms / 5000,
                 v -> v == 0 ? "Off" : (v * 5) + " s");
         sep(card);
-        switchRow(card, "Albums as a grid", "Show album covers in a grid", Prefs.ALBUM_GRID, true);
-        sep(card);
         foldersRow(card);
         sep(card);
-        actionRow(card, Icons.REFRESH, "Rescan library", "Look for new and removed songs", this::rescan);
+        actionRow(card, Icons.REFRESH, "Rescan library", null, this::rescan);
 
-        section(b, "Look");
+        section(b, "Player");
         card = card(b);
-        switchRow(card, "More player buttons", "Previous and next category, rewind and fast-forward around play",
+        switchRow(card, "More player buttons", "Rewind, fast-forward and category around play",
                 Prefs.EXTRA_BUTTONS, false);
         sep(card);
-        switchRow(card, "Keep screen on", "While the player screen is open", Prefs.KEEP_SCREEN_ON, false);
+        switchRow(card, "Keep screen on", "While the player is open", Prefs.KEEP_SCREEN_ON, false);
 
-        section(b, "About");
+        // Rare options stay folded away.
+        section(b, "More");
         card = card(b);
-        aboutRow(card);
-        sep(card);
-        testModeRow(card);
+        LinearLayout more = new LinearLayout(c);
+        more.setOrientation(LinearLayout.VERTICAL);
+        more.setVisibility(GONE);
+        expandRow(card, "More options", "Fades, headset, lyrics, layout", more);
+        card.addView(more);
+        sep(more);
+        switchRow(more, "Fade on play and pause", null, Prefs.FADE_ON_PAUSE, true);
+        sep(more);
+        switchRow(more, "Resume with headphones", "Play when headphones connect", Prefs.RESUME_ON_HEADSET, false);
+        sep(more);
+        switchRow(more, "Headset button presses", "Twice for next, three times for previous", Prefs.HEADSET_MULTI_PRESS, true);
+        sep(more);
+        switchRow(more, "Sleep timer fade", "Fade out over the last 30 seconds", Prefs.SLEEP_FADE, true);
+        sep(more);
+        switchRow(more, "Find lyrics online", "Look up missing lyrics on LRCLIB", Prefs.LYRICS_ONLINE, true);
+        sep(more);
+        switchRow(more, "Albums as a grid", null, Prefs.ALBUM_GRID, true);
+        sep(more);
+        testModeRow(more);
+
+        LinearLayout about = new LinearLayout(c);
+        about.setPadding(0, Ui.dpi(12), 0, 0);
+        b.addView(about);
+        aboutRow(about);
 
         hint = new HintToast(c);
         LayoutParams hl = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
@@ -383,12 +389,29 @@ public class SettingsScreen extends PanelFrame {
         return r;
     }
 
+    /** A row with a chevron that unfolds the given view. */
+    private void expandRow(LinearLayout card, String title, String summary, View target) {
+        LinearLayout r = row();
+        r.setBackground(Ui.ripple(0, 0));
+        r.addView(textBlock(title, summary), new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        ImageView ch = new ImageView(getContext());
+        ch.setImageDrawable(Icons.make(getContext(), Icons.CHEVRON, Ui.TEXT_META, 18));
+        ch.setRotation(90);
+        r.addView(ch, new LinearLayout.LayoutParams(Ui.dpi(18), Ui.dpi(18)));
+        r.setOnClickListener(v -> {
+            boolean open = target.getVisibility() != VISIBLE;
+            ch.animate().rotation(open ? 270 : 90).setDuration(250).setInterpolator(Ease.DECEL2).start();
+            target.setVisibility(open ? VISIBLE : GONE);
+        });
+        card.addView(r);
+    }
+
     /** "Hidden folders": a row that unfolds into one switch per folder. */
     private void foldersRow(LinearLayout card) {
         LinearLayout r = row();
         r.setBackground(Ui.ripple(0, 0));
         TextView count = valuePill();
-        LinearLayout text = textBlock("Hidden folders", "Songs in hidden folders stay out of the library");
+        LinearLayout text = textBlock("Hidden folders", null);
         r.addView(text, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
         r.addView(count);
         ImageView ch = new ImageView(getContext());
@@ -463,13 +486,14 @@ public class SettingsScreen extends PanelFrame {
         }
     }
 
-    private void aboutRow(LinearLayout card) {
+    /** One quiet line at the bottom: icon, name, version and song count. */
+    private void aboutRow(LinearLayout parent) {
         LinearLayout r = row();
-        r.setPadding(Ui.dpi(20), Ui.dpi(16), Ui.dpi(16), Ui.dpi(16));
+        r.setGravity(Gravity.CENTER);
         ImageView icon = new ImageView(getContext());
         icon.setImageResource(getContext().getApplicationInfo().icon);
-        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(Ui.dpi(48), Ui.dpi(48));
-        il.rightMargin = Ui.dpi(16);
+        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(Ui.dpi(28), Ui.dpi(28));
+        il.rightMargin = Ui.dpi(10);
         r.addView(icon, il);
         String version = "1.0";
         try {
@@ -477,17 +501,19 @@ public class SettingsScreen extends PanelFrame {
             if (pi.versionName != null) version = pi.versionName;
         } catch (Exception ignored) { }
         int songs = Library.get().songs().size();
-        r.addView(textBlock("Player " + version,
-                "A personal music player\n" + songs + (songs == 1 ? " song" : " songs") + " in your library"),
-                new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-        card.addView(r);
+        TextView t = new TextView(getContext());
+        t.setText("Player " + version + "  ·  " + songs + (songs == 1 ? " song" : " songs"));
+        t.setTextColor(Ui.TEXT_META);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        r.addView(t);
+        parent.addView(r, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
 
     private void testModeRow(LinearLayout card) {
         Player p = Player.get();
         LinearLayout r = row();
         r.setBackground(Ui.ripple(0, 0));
-        r.addView(textBlock("Silent test mode", "Plays with no sound and never takes over audio. For testing."),
+        r.addView(textBlock("Silent test mode", "No sound, for testing"),
                 new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
         Switch s = makeSwitch();
         s.setChecked(p.isDebugMute());

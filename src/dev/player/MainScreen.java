@@ -79,7 +79,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final CoverPagerView cover;
     private final EmptyState empty;
     private final LinearLayout buttons;
-    private final SlotButton shuffleBtn, repeatBtn, sleepBtn, queueBtn;
+    private final SlotButton shuffleBtn, repeatBtn, likeBtn, sleepBtn;
+    private final java.util.HashSet<Long> likedPlaceholder = new java.util.HashSet<>();
     private final TextView counter, meta;
     private final WaveBlockView wave;
     private final LibraryPages library;
@@ -137,8 +138,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             int r = player.cycleRepeat();
             hint(REPEAT_HINTS[Math.max(0, Math.min(2, r))], r == Player.REPEAT_ONE ? Icons.REPEAT_ONE : Icons.REPEAT);
         });
+        likeBtn = slot(Icons.HEART, "Like", v -> onLikeTapped());
         sleepBtn = slot(Icons.SLEEP, "Sleep timer", v -> openSleepTimer());
-        queueBtn = slot(Icons.QUEUE, "Queue", v -> openQueue());
         playerLayer.addView(buttons, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(36)));
 
         counter = pillText(c, 12);
@@ -289,6 +290,17 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         return false;
     }
 
+    /** True if the user liked this song. Merge: Stats.get(getContext()).isLiked(s.id). */
+    public boolean isLiked(Song s) {
+        return s != null && likedPlaceholder.contains(s.id);
+    }
+
+    /** Flips the like on this song. Merge: Stats.get(getContext()).setLiked(s.id, !isLiked(s)). */
+    public void toggleLike(Song s) {
+        if (s == null) return;
+        if (!likedPlaceholder.remove(s.id)) likedPlaceholder.add(s.id);
+    }
+
     /** Opens search. Merge: openLibrary(library::showSearch). */
     public void openSearch() {
         openLibrary(library::showHome);
@@ -368,7 +380,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         col.addView(t, tl);
         TextView body = label(c, blocked
                 ? "Player needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
-                : "To play your songs, Player needs to see the music on this phone. Nothing leaves your phone.",
+                : "To play your songs, Player needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
                 16, Ui.TEXT_SECONDARY, false);
         body.setGravity(Gravity.CENTER);
         body.setLineSpacing(Ui.dp(3), 1f);
@@ -391,6 +403,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         col.animate().alpha(1f).setDuration(PANEL_IN_MS).setInterpolator(Ease.DECEL2).start();
         updateWindowState();
     }
+
+    /** True while the permission screen shows. */
+    public boolean hasPermissionScreen() { return permissionView != null; }
 
     /** Removes the permission screen (after the user allowed access). */
     public void hidePermissionScreen() {
@@ -587,6 +602,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             artTopLight = false;
             fileMissing = false;
             cover.setLyricsAvailable(false);
+            updateLike(null);
             updateWindowState();
             return;
         }
@@ -602,6 +618,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             setPill(meta, metaLineFor(song));
         }
         cover.setLyricsAvailable(hasLyrics(song));
+        updateLike(song);
         applyPlayFraction(playFrac);
 
         Bitmap mini = art.getCached(song, MINI_ART_PX);
@@ -680,6 +697,24 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             handler.postDelayed(this, player.isPlaying() ? 200 : 600);
         }
     };
+
+    private void onLikeTapped() {
+        Song s = player.getCurrent();
+        if (s == null) return;
+        toggleLike(s);
+        boolean on = isLiked(s);
+        updateLike(s);
+        if (on) likeBtn.pop();
+        hint(on ? "Liked" : "Removed from liked", on ? Icons.HEART_FILLED : Icons.HEART);
+    }
+
+    private void updateLike(Song s) {
+        boolean on = isLiked(s);
+        likeBtn.setIcon(on ? Icons.HEART_FILLED : Icons.HEART);
+        likeBtn.setOn(on);
+        likeBtn.setContentDescription(on ? "Unlike" : "Like");
+        likeBtn.setEnabled(s != null);
+    }
 
     private void updateSleepChip() {
         long ms = sleepTimerRemainingMs();
@@ -817,7 +852,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         @Override public void onCategory(int direction) {
             if (direction > 0) player.nextCategory(); else player.prevCategory();
         }
-        @Override public void onTap() { if (player.getCurrent() != null) openLibrary(library::showSource); }
+        @Override public void onTap() {
+            Song s = player.getCurrent();
+            if (s == null) return;
+            openLibrary(s.isExternal() ? library::showQueue : library::showSource);
+        }
         @Override public void onLongPress() { showTrackMenu(true); }
         @Override public void onLyricsButton() { openLyrics(); }
         @Override public void onMenuButton() { showTrackMenu(false); }
@@ -840,7 +879,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 return;
             }
             if (player.getCurrent() == null) return;
-            if (!sourceReady) { library.showSource(); sourceReady = true; setLayers(true); }
+            if (!sourceReady) {
+                if (player.getCurrent().isExternal()) library.showQueue(); else library.showSource();
+                sourceReady = true;
+                setLayers(true);
+            }
             if (sceneAnim != null) sceneAnim.cancel();
             applyScene(Math.min(1f, progress));
         }
@@ -901,7 +944,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             }
         }
         @Override public void onMiniTap() { animateScene(0); }
-        @Override public void onMiniLongPress() { library.showSource(); }
+        @Override public void onMiniLongPress() {
+            Song s = player.getCurrent();
+            if (s != null && !s.isExternal()) library.showSource();
+        }
         @Override public void onMiniTrackSelected(int direction) {
             if (direction > 0) player.next(); else player.prev();
         }
@@ -931,12 +977,18 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         int right = Math.round(l + cr.right - Ui.dp(10));
         if (fromLongPress) a.set(right - 1, Math.round(t + cr.centerY()), right, Math.round(t + cr.centerY()) + 1);
         else a.set(right - Ui.dpi(40), Math.round(t + cr.bottom - Ui.dp(52)), right, Math.round(t + cr.bottom - Ui.dp(10)));
-        DarkMenu m = new DarkMenu(getContext()).header(s.title, s.artist)
-                .item(Icons.LYRICS, "Lyrics", this::openLyrics)
-                .item(Icons.ALBUM, "Go to album", () -> openLibrary(() -> library.showAlbumOf(s)))
-                .item(Icons.FOLDER, "Go to folder", () -> openLibrary(() -> library.showFolderOf(s)))
-                .item(Icons.QUEUE, "Show queue", this::openQueue)
-                .item(Icons.INFO, "Song info", () -> showPanel(Panels.songInfo(getContext(), s, this::closePanel)));
+        Context c = getContext();
+        Library lib = Library.get();
+        DarkMenu m = new DarkMenu(c).header(s.title, s.artist)
+                .item(Icons.LYRICS, "Lyrics", this::openLyrics);
+        // Songs shared from another phone are not in the library: no album or folder to go to.
+        if (!s.isExternal() && lib.albumOf(s) != null)
+            m.item(Icons.ALBUM, "Go to album", () -> openLibrary(() -> library.showAlbumOf(s)));
+        if (!s.isExternal() && lib.folderOf(s) != null)
+            m.item(Icons.FOLDER, "Go to folder", () -> openLibrary(() -> library.showFolderOf(s)));
+        if (dev.player.huddle.Huddle.get(c).role() == dev.player.huddle.Huddle.JOINED)
+            m.item(Icons.PEOPLE, "Play for everyone", () -> dev.player.huddle.Huddle.get(c).shareCurrent());
+        m.item(Icons.INFO, "Song info", () -> showPanel(Panels.songInfo(c, s, this::closePanel)));
         showMenu(m, a);
     }
 
@@ -947,6 +999,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         long left = sleepTimerRemainingMs();
         DarkMenu m = new DarkMenu(getContext())
                 .item(Icons.SLEEP, "Sleep timer", left > 0 ? Math.max(1, left / 60000) + " min" : "Off", this::openSleepTimer)
+                .item(Icons.PEOPLE, "Huddle – listen together", () -> getContext().startActivity(
+                        new android.content.Intent(getContext(), dev.player.huddle.HuddleActivity.class)))
                 .item(Icons.SETTINGS, "Settings", this::openSettings)
                 .item(Icons.REFRESH, "Rescan library", this::rescan)
                 .item(Icons.INFO, "About", () -> showPanel(Panels.about(getContext(), this::closePanel)));
@@ -1059,6 +1113,15 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             setActivated(v);
         }
 
+        /** Small pop when turned on (the like heart). */
+        void pop() {
+            icon.animate().cancel();
+            icon.setScaleX(0.6f);
+            icon.setScaleY(0.6f);
+            icon.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(4f)).start();
+        }
+
         void setLabel(String s) {
             boolean show = s != null;
             if (show) label.setText(s);
@@ -1072,7 +1135,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
             info.setClassName(android.widget.Button.class.getName());
-            if (iconType == Icons.SHUFFLE || iconType == Icons.REPEAT || iconType == Icons.REPEAT_ONE) {
+            if (iconType != Icons.SLEEP) {
                 info.setCheckable(true);
                 info.setChecked(on);
             }

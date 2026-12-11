@@ -1,1 +1,5 @@
-<resources><string name="app_name">Player</string></resources>
+<resources>
+    <string name="app_name">Player</string>
+    <string name="widget_4x1">Now playing, one row</string>
+    <string name="widget_2x2">Now playing, square</string>
+</resources>
