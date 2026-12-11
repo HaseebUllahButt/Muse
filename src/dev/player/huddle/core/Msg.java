@@ -33,9 +33,13 @@ public final class Msg {
         for (Map.Entry<String, String> e : f.entrySet()) { out.writeUTF(e.getKey()); out.writeUTF(e.getValue()); }
     }
 
+    /** A message never has more fields than this; more means a bad or hostile sender. */
+    static final int MAX_FIELDS = 32;
+
     static Msg read(DataInputStream in) throws IOException {
         Msg m = new Msg(in.readUTF());
         int n = in.readUnsignedShort();
+        if (n > MAX_FIELDS) throw new IOException("too many fields");
         for (int i = 0; i < n; i++) m.f.put(in.readUTF(), in.readUTF());
         return m;
     }

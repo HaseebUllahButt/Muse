@@ -326,7 +326,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     guest = null;
                     pendingFail = null;
                     if (System.currentTimeMillis() < retryUntil) { retrySoon(); return; }
-                    if (onFail != null) onFail.run(); else failJoin("Could not reach the host.");
+                    if (onFail != null) onFail.run();
+                    else failJoin(retryUntil > 0 ? "Lost the link to the host." : "Could not reach the host.");
                 });
             }
         });
@@ -715,6 +716,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         : "removed".equals(why) ? "The host removed you."
                         : "denied".equals(why) ? "The host did not let you in."
                         : "version".equals(why) ? "Update the app on both phones."
+                        : "full".equals(why) ? "This " + NAME + " is full."
                         : "left".equals(why) ? "" : "Lost the link to the host.";
                 HuddleService.stop(app);
                 fire();
