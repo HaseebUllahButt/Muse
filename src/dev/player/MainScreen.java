@@ -384,8 +384,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void showPermissionScreen(boolean blocked, Runnable onAllow) {
         folderStep = false;
         showWelcome(Icons.SONG, "Welcome to Player", blocked
-                ? "Player needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
-                : "To play your songs, Player needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
+                ? "Echo needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
+                : "To play your songs, Echo needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
                 blocked ? "Open app settings" : "Allow access to music", onAllow, null, null);
     }
 
@@ -393,7 +393,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void showFolderStep(Runnable onPick, Runnable onLater) {
         folderStep = true;
         showWelcome(Icons.FOLDER, "Choose your music folder",
-                "Pick the folder where your songs live. Player will only show music from there. You can add more folders later in Settings.",
+                "Pick the folder where your songs live. Echo will only show music from there. You can add more folders later in Settings.",
                 "Choose folder", onPick, "Not now", onLater);
     }
 

@@ -359,7 +359,7 @@ public class SettingsScreen extends PanelFrame {
         } catch (Exception ignored) { }
         int songs = Library.get().songs().size();
         TextView t = new TextView(getContext());
-        t.setText("Player " + version + "  ·  " + songs + (songs == 1 ? " song" : " songs"));
+        t.setText("Echo " + version + "  ·  " + songs + (songs == 1 ? " song" : " songs"));
         t.setTextColor(Ui.TEXT_META);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         r.addView(t);
