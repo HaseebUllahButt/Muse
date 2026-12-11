@@ -1,0 +1,135 @@
+package dev.player.library;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.UriPermission;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.util.Log;
+
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import dev.player.Prefs;
+
+/**
+ * The folders the user picked as "my music". Only songs inside them (and their sub-folders) are in the library.
+ * Picking uses the system folder picker; the chosen tree is stored as an absolute path in Prefs.MUSIC_FOLDERS.
+ */
+public final class MusicFolders {
+    private MusicFolders() {}
+
+    /** Request code for the picker; MainActivity forwards the result to LibraryPages.onActivityResult. */
+    public static final int REQ_PICK = 0x4C04;
+    private static final String EXTERNAL = "com.android.externalstorage.documents";
+
+    /** System folder picker, opened at the Music folder. */
+    public static Intent pickIntent() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(EXTERNAL, "primary:Music"));
+        return i;
+    }
+
+    /**
+     * Handles the picker's answer: keeps read access, stores the folder's path and rescans. Returns false when
+     * nothing usable was picked (for example a folder that is not on the phone storage or an SD card).
+     */
+    public static boolean handleResult(Context c, Intent data) {
+        Uri tree = data == null ? null : data.getData();
+        if (tree == null) return false;
+        String path = null;
+        try {
+            if (EXTERNAL.equals(tree.getAuthority())) path = pathFromDocId(DocumentsContract.getTreeDocumentId(tree));
+        } catch (RuntimeException e) {
+            Log.w("MusicFolders", "bad tree uri " + tree, e);
+        }
+        if (path == null) return false;
+        final String picked = path;
+        try {
+            c.getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException e) {
+            Log.w("MusicFolders", "no persistable permission for " + tree, e); // the path still works for MediaStore
+        }
+        Set<String> set = new LinkedHashSet<>(get(c));
+        // a new folder that already holds (or is held by) a chosen one replaces it
+        set.removeIf(p -> inside(p, picked));
+        boolean covered = false;
+        for (String p : set) if (inside(path, p)) covered = true;
+        if (!covered) set.add(path);
+        Prefs.get(c).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
+        Library.get().reload(c, null);
+        return true;
+    }
+
+    /** The chosen folders (absolute paths); empty when none is chosen yet. */
+    public static Set<String> get(Context c) {
+        return new LinkedHashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
+    }
+
+    /** True once at least one folder is chosen. */
+    public static boolean isChosen(Context c) { return !get(c).isEmpty(); }
+
+    /** Forgets a folder (and its kept permission) and rescans. */
+    public static void remove(Context c, String path) {
+        Set<String> set = get(c);
+        if (!set.remove(path)) return;
+        Prefs.get(c).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
+        ContentResolver cr = c.getContentResolver();
+        for (UriPermission p : cr.getPersistedUriPermissions()) {
+            try {
+                Uri u = p.getUri();
+                if (EXTERNAL.equals(u.getAuthority()) && path.equals(pathFromDocId(DocumentsContract.getTreeDocumentId(u))))
+                    cr.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (RuntimeException ignored) { }
+        }
+        Library.get().reload(c, null);
+    }
+
+    /**
+     * "primary:Music/x" -> /storage/emulated/0/Music/x, "1234-ABCD:dir" -> /storage/1234-ABCD/dir, "primary:" -> the
+     * storage root. Null for ids that are not a volume path.
+     */
+    public static String pathFromDocId(String docId) {
+        if (docId == null) return null;
+        int colon = docId.indexOf(':');
+        if (colon <= 0) return null;
+        String vol = docId.substring(0, colon), rel = docId.substring(colon + 1);
+        if (rel.contains("..") || rel.startsWith("/")) return null;
+        String base;
+        if ("primary".equalsIgnoreCase(vol)) base = "/storage/emulated/0";
+        else if ("home".equalsIgnoreCase(vol)) base = "/storage/emulated/0/Documents";
+        else if (vol.matches("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8,16}")) base = "/storage/" + vol;
+        else return null;
+        while (rel.startsWith("/")) rel = rel.substring(1);
+        while (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+        return rel.isEmpty() ? base : base + "/" + rel;
+    }
+
+    /** True if path is folder itself or below it. */
+    public static boolean inside(String path, String folder) {
+        if (path == null || folder == null || folder.isEmpty()) return false;
+        String f = folder.endsWith("/") && folder.length() > 1 ? folder.substring(0, folder.length() - 1) : folder;
+        return path.equals(f) || path.startsWith(f + "/") || f.equals("/");
+    }
+
+    /** True if path is inside any of the folders. */
+    public static boolean insideAny(String path, Set<String> folders) {
+        for (String f : folders) if (inside(path, f)) return true;
+        return false;
+    }
+
+    /** Short label for a folder path: "Music", "Music/Urdu", "SD card/Songs". */
+    public static String label(String path) {
+        if (path.equals("/storage/emulated/0")) return "Phone storage";
+        if (path.startsWith("/storage/emulated/0/")) return path.substring("/storage/emulated/0/".length());
+        if (path.startsWith("/storage/")) {
+            String rest = path.substring("/storage/".length());
+            int s = rest.indexOf('/');
+            return s < 0 ? "SD card" : "SD card/" + rest.substring(s + 1);
+        }
+        return path;
+    }
+}

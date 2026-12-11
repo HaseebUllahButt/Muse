@@ -235,6 +235,7 @@ public final class Library {
         ArrayList<Song> all = new ArrayList<>();
         int minMs = Prefs.integer(c, Prefs.MIN_SONG_MS, 30000);
         Set<String> excluded = new HashSet<>(Prefs.get(c).getStringSet(Prefs.EXCLUDED_FOLDERS, Collections.emptySet()));
+        Set<String> chosen = new HashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
         int hidden = 0;
         if (hasPermission(c)) {
             String[] cols = {
@@ -254,6 +255,7 @@ public final class Library {
                                 q.getString(4), q.getString(5), q.getInt(6), q.getInt(7), q.getInt(8),
                                 q.getLong(9), q.getString(10), q.getLong(11), q.getLong(12),
                                 q.getLong(13), q.getInt(14), q.getString(15));
+                        if (!MusicFolders.insideAny(s.folder, chosen)) continue; // not in a chosen music folder
                         if (hiddenBy(s, minMs, excluded)) hidden++; else all.add(s);
                     }
                 }
@@ -326,7 +328,7 @@ public final class Library {
         s.genres = groups(all, albumById, Group.GENRE);
         s.years = groups(all, albumById, Group.YEAR);
         s.albumArtists = groups(all, albumById, Group.ALBUM_ARTIST);
-        buildTree(s, folders);
+        buildTree(s, folders, chosen);
 
         s.songs = Collections.unmodifiableList(all);
         s.albums = Collections.unmodifiableList(albums);
@@ -377,7 +379,7 @@ public final class Library {
     }
 
     /** Builds the folder tree and picks its top: the deepest folder that holds everything. */
-    private static void buildTree(Scan s, List<Folder> folders) {
+    private static void buildTree(Scan s, List<Folder> folders, Set<String> chosen) {
         HashMap<String, FolderNode> nodes = new HashMap<>();
         FolderNode top = new FolderNode("/", "/", null);
         nodes.put("/", top);
@@ -388,7 +390,8 @@ public final class Library {
         }
         for (FolderNode n : nodes.values()) n.children.sort((a, b) -> Text.compareKeys(a.key, b.key));
         FolderNode root = top;
-        while (root.songs.isEmpty() && root.children.size() == 1) root = root.children.get(0);
+        // walk down to the first folder that branches, holds songs, or is a chosen music folder
+        while (root.songs.isEmpty() && root.children.size() == 1 && !chosen.contains(root.path)) root = root.children.get(0);
         s.folderRoot = root;
         s.nodeByPath = nodes;
     }

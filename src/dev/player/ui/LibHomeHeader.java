@@ -38,6 +38,7 @@ public final class LibHomeHeader extends LinearLayout {
     private final HorizontalScrollView stripScroll;
     private final LinearLayout strip, tiles;
     private final LibEmptyView message;
+    private final TextView footer;
     private LinearLayout tileRow;
 
     public LibHomeHeader(Context c) {
@@ -90,6 +91,27 @@ public final class LibHomeHeader extends LinearLayout {
         message = new LibEmptyView(c);
         message.setVisibility(GONE);
         addView(message);
+
+        footer = LibSheet.text(c, "", 13, Ui.TEXT_META, false, 1);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(Ui.dpi(20), 0, Ui.dpi(20), 0);
+        footer.setCompoundDrawablesRelative(LibIcons.make(c, Icons.FOLDER, Ui.TEXT_META, 16), null,
+                LibIcons.make(c, LibIcons.CHEVRON, Ui.TEXT_META, 16), null);
+        footer.setCompoundDrawablePadding(Ui.dpi(10));
+        GradientDrawable fm = new GradientDrawable();
+        fm.setColor(0xFFFFFFFF);
+        footer.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), null, fm));
+        LayoutParams flp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(48));
+        flp.topMargin = Ui.dpi(16);
+        addView(footer, flp);
+        footer.setVisibility(GONE);
+    }
+
+    /** Small link under the tiles (null text hides it). */
+    public void setFooter(CharSequence text, Runnable click) {
+        footer.setVisibility(text == null ? GONE : VISIBLE);
+        footer.setText(text);
+        footer.setOnClickListener(click == null ? null : v -> click.run());
     }
 
     private static TextView label(Context c, String t) {
@@ -108,6 +130,7 @@ public final class LibHomeHeader extends LinearLayout {
         message.setVisibility(on ? VISIBLE : GONE);
         if (on) message.set(iconType, t, msg, button, action);
         tiles.setVisibility(on ? GONE : VISIBLE);
+        if (on) footer.setVisibility(GONE);
         search.setVisibility(on ? GONE : VISIBLE);
         if (on) { stripLabel.setVisibility(GONE); stripScroll.setVisibility(GONE); }
     }

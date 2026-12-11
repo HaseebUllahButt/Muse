@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import dev.player.library.Library;
+import dev.player.library.MusicFolders;
 import dev.player.library.Song;
 import dev.player.library.Stats;
 import dev.player.playback.Player;
@@ -364,6 +365,27 @@ final class LibraryActions {
         }
     }
 
+    // ---------------- music folders ----------------
+
+    /** Opens the system folder picker to add a music folder. */
+    void pickMusicFolder() {
+        Activity a = activity();
+        if (a == null) return;
+        try {
+            a.startActivityForResult(MusicFolders.pickIntent(), MusicFolders.REQ_PICK);
+        } catch (RuntimeException e) {
+            toast("The folder picker is not available");
+        }
+    }
+
+    void removeMusicFolder(String path) {
+        boolean last = MusicFolders.get(c).size() == 1;
+        LibSheet.confirm(c, "Remove \u201C" + MusicFolders.label(path) + "\u201D?",
+                last ? "Its songs leave the library. With no music folder the library is empty until you choose one."
+                     : "Its songs leave the library. The files stay on the phone.",
+                "Remove", false, () -> MusicFolders.remove(c, path));
+    }
+
     // ---------------- permission ----------------
 
     /** Asks for the music permission, or opens the app's settings if Android won't ask again. */
@@ -385,8 +407,16 @@ final class LibraryActions {
     // ---------------- activity results ----------------
 
     static boolean onActivityResult(int req, int res, Intent data) {
-        if (req != REQ_DELETE && req != REQ_IMPORT && req != REQ_EXPORT) return false;
+        if (req != REQ_DELETE && req != REQ_IMPORT && req != REQ_EXPORT && req != MusicFolders.REQ_PICK) return false;
         LibraryPages p = owner.get();
+        if (req == MusicFolders.REQ_PICK) {
+            if (res != Activity.RESULT_OK || data == null) return true;
+            Context ctx = p != null ? p.getContext() : null;
+            if (ctx == null) return true;
+            if (MusicFolders.handleResult(ctx, data)) p.actions().toast("Music folder added");
+            else p.actions().toast("Pick a folder on the phone storage or an SD card");
+            return true;
+        }
         if (p == null) return true;
         LibraryActions a = p.actions();
         if (req == REQ_DELETE) {

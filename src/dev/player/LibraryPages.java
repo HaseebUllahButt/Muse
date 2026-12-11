@@ -36,6 +36,7 @@ import dev.player.library.ArtLoader;
 import dev.player.library.FolderNode;
 import dev.player.library.Library;
 import dev.player.library.MixBuilder;
+import dev.player.library.MusicFolders;
 import dev.player.library.Song;
 import dev.player.library.Sort;
 import dev.player.library.Stats;
@@ -440,7 +441,8 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         bar.setBack(Icons.BACK, root ? null : this::back);
         switch (p.kind) {
             case HOME:
-                bar.addAction(LibIcons.SETTINGS, "Library settings", () -> push(newPage(SETTINGS, null)));
+                if (MusicFolders.isChosen(getContext()))
+                    bar.addAction(LibIcons.SETTINGS, "Library settings", () -> push(newPage(SETTINGS, null)));
                 break;
             case ALL_SONGS:
                 bar.addAction(LibIcons.SORT, "Sort", () -> sortMenu(p, "songs", Sort.BY_TITLE));
@@ -897,9 +899,8 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             h.setSubtitle(null);
             String msg = lib.hiddenCount() > 0
                     ? lib.hiddenCount() + " songs are hidden by Library settings."
-                    : "Copy music files to this phone, for example into the Music folder.";
-            h.setMessage(Icons.SONG, "No music found", msg, "Scan again",
-                    () -> Library.get().reload(c, () -> actions.toast(Library.get().songs().size() + " songs found")));
+                    : "Your music folders have no songs yet. Add another folder, or copy songs into them.";
+            h.setMessage(Icons.SONG, "No music found", msg, "Music folders", () -> push(newPage(SETTINGS, null)));
             return;
         }
         h.setMessage(0, null, null, null, null);
@@ -1427,6 +1428,18 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         Context c = getContext();
         header(p, "Library settings", null);
         p.list.setFastScrollMode(LibraryListView.FAST_NONE);
+        headerRow(p, "Music folders");
+        for (String path : MusicFolders.get(c)) {
+            Row r = new Row(MusicFolders.label(path), path, null, Row.ALBUM, null);
+            r.style = Row.SMALL;
+            r.icon = Icons.FOLDER;
+            Item it = new Item();
+            it.row = r;
+            it.click = () -> actions.removeMusicFolder(path);
+            p.items.add(it);
+        }
+        settingRow(p, LibIcons.PLUS, "Add music folder", "Pick a folder with the system picker", actions::pickMusicFolder);
+        headerRow(p, "Songs");
         int min = Prefs.integer(c, Prefs.MIN_SONG_MS, 30000);
         settingRow(p, LibIcons.TIMER, "Hide short songs", min <= 0 ? "Off" : "Under " + seconds(min), () -> {
             LibSheet m = new LibSheet(c);
