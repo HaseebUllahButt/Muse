@@ -2,15 +2,21 @@ package dev.player.huddle.core;
 
 import java.io.File;
 import java.io.IOException;
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** The phone that runs the session. Guests follow its song, position and play state. */
-public final class HostCore implements Server.Control, Conn.Handler {
-    public static final int VERSION = 1;
+/**
+ * The phone that runs the session. Guests follow its song, position and play state.
+ * A new phone waits until the host allows it; only allowed phones get songs.
+ */
+public final class HostCore implements Server.Control, Server.Gate, Conn.Handler {
+    public static final int VERSION = 2;
 
     public interface Events {
         void onMembersChanged();
+        /** A phone asks to join. Call allow() or deny(). */
+        void onJoinRequest(Member m);
         /** A guest pressed play, pause, next, prev or seek (arg = ms). */
         void onCommand(Member m, String cmd, int arg);
         /** A guest wants to play one of its songs for everyone. */
@@ -21,17 +27,23 @@ public final class HostCore implements Server.Control, Conn.Handler {
         public final String id, name;
         public final Conn conn;
         public final int filePort;
-        /** "ready", "loading", "playing" and so on; progress 0..100 or -1; errMs = last sync error. */
+        final String token = randomToken();
+        /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
         public volatile String status = "joining";
         public volatile int progress = -1, errMs;
 
         Member(String id, String name, Conn conn, int filePort) {
             this.id = id; this.name = name; this.conn = conn; this.filePort = filePort;
         }
+
+        /** 4 digits that also show on the guest's screen. */
+        public int code() { return conn.code; }
     }
 
     public final String roomName, roomId;
     public final List<Member> members = new CopyOnWriteArrayList<>();
+    public final List<Member> waiting = new CopyOnWriteArrayList<>();
+    private final String hostToken = randomToken();
     private final Server server;
     private final Events events;
     private volatile Msg track = new Msg("track"), next = new Msg("next"), state;
@@ -40,7 +52,7 @@ public final class HostCore implements Server.Control, Conn.Handler {
         this.roomName = roomName;
         this.roomId = roomId;
         this.events = events;
-        server = new Server(files, this);
+        server = new Server(files, this, this);
     }
 
     public int port() { return server.port(); }
@@ -55,16 +67,41 @@ public final class HostCore implements Server.Control, Conn.Handler {
         broadcast(state);
     }
 
-    public void kick(Member m) { m.conn.send(new Msg("bye").put("why", "removed")); m.conn.close(); }
+    /** Lets a waiting phone in. */
+    public void allow(Member m) {
+        if (!waiting.remove(m) || m.conn.isClosed()) return;
+        m.conn.send(new Msg("welcome").put("room", roomName).put("rid", roomId).put("tok", m.token).put("htok", hostToken));
+        m.conn.send(track);
+        m.conn.send(next);
+        Msg s = state;
+        if (s != null) m.conn.send(s);
+        members.add(m);
+        sendMembers();
+    }
+
+    /** Turns a waiting phone away. */
+    public void deny(Member m) {
+        waiting.remove(m);
+        m.conn.sendAndClose(new Msg("bye").put("why", "denied"));
+        events.onMembersChanged();
+    }
+
+    public void kick(Member m) { m.conn.sendAndClose(new Msg("bye").put("why", "removed")); }
 
     /** Gets a guest's song file (after an offer). */
     public boolean fetchFrom(Member m, String key, String what, File dest, Files.Progress p) {
-        return Files.fetch(m.conn.remoteIp(), m.filePort, key, what, dest, p);
+        return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
     }
 
     public void close() {
-        for (Member m : members) { m.conn.send(new Msg("bye").put("why", "ended")); m.conn.close(); }
+        for (Member m : members) m.conn.sendAndClose(new Msg("bye").put("why", "ended"));
+        for (Member m : waiting) m.conn.sendAndClose(new Msg("bye").put("why", "ended"));
         server.close();
+    }
+
+    @Override public boolean allows(String token) {
+        for (Member m : members) if (m.token.equals(token)) return true;
+        return false;
     }
 
     private void broadcast(Msg m) { for (Member x : members) x.conn.send(m); }
@@ -78,30 +115,32 @@ public final class HostCore implements Server.Control, Conn.Handler {
 
     @Override public void onHello(Conn c, Msg hello) {
         if (hello.integer("v") != VERSION) {
-            c.send(new Msg("bye").put("why", "version"));
-            c.close();
+            c.sendAndClose(new Msg("bye").put("why", "version"));
             return;
         }
+        String name = hello.str("name");
+        if (name.length() > 40) name = name.substring(0, 40);
         for (Member old : members) if (old.id.equals(hello.str("id"))) old.conn.close();   // same phone again
-        Member m = new Member(hello.str("id"), hello.str("name"), c, hello.integer("fport"));
+        for (Member old : waiting) if (old.id.equals(hello.str("id"))) { waiting.remove(old); old.conn.close(); }
+        Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
         c.tag = m;
-        c.send(new Msg("welcome").put("room", roomName).put("rid", roomId));
-        c.send(track);
-        c.send(next);
-        Msg s = state;
-        if (s != null) c.send(s);
-        members.add(m);
+        waiting.add(m);
+        c.send(new Msg("wait"));
         c.start(this);
-        sendMembers();
+        events.onJoinRequest(m);
+        events.onMembersChanged();
     }
 
     @Override public void onMsg(Conn c, Msg m) {
         long got = System.nanoTime();
         Member who = (Member) c.tag;
+        if ("ping".equals(m.type)) {
+            c.send(new Msg("pong").put("t0", m.str("t0")).put("t1", got).put("t2", System.nanoTime()));
+            return;
+        }
+        if ("bye".equals(m.type)) { c.close(); return; }
+        if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
-            case "ping":
-                c.send(new Msg("pong").put("t0", m.str("t0")).put("t1", got).put("t2", System.nanoTime()));
-                break;
             case "status":
                 who.status = m.str("s");
                 who.progress = m.has("p") ? m.integer("p") : -1;
@@ -115,13 +154,20 @@ public final class HostCore implements Server.Control, Conn.Handler {
                 TrackInfo t = TrackInfo.from(m);
                 if (t != null) events.onOffer(who, t);
                 break;
-            case "bye":
-                c.close();
-                break;
         }
     }
 
     @Override public void onClosed(Conn c) {
-        if (members.remove((Member) c.tag)) sendMembers();
+        Member m = (Member) c.tag;
+        if (waiting.remove(m)) events.onMembersChanged();
+        if (members.remove(m)) sendMembers();
+    }
+
+    static String randomToken() {
+        byte[] b = new byte[16];
+        new SecureRandom().nextBytes(b);
+        StringBuilder s = new StringBuilder();
+        for (byte x : b) s.append(String.format("%02x", x));
+        return s.toString();
     }
 }

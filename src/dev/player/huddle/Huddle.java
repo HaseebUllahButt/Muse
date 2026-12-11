@@ -94,6 +94,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** How far ahead to aim a jump, learned per phone: a jump takes time before sound comes out. */
     private int seekLeadMs;
     private boolean judgeJump;
+    private int waitCode = -1;
     // rejoin after a short link loss
     private String lastIp;
     private int lastPort;
@@ -256,7 +257,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         lastPort = port;
         work.execute(() -> {
             try {
-                if (guestFiles == null) guestFiles = new dev.player.huddle.core.Server(this::findFile, null);
+                if (guestFiles == null) guestFiles = new dev.player.huddle.core.Server(this::findFile,
+                        tok -> { GuestCore x = guest; return x != null && x.isHost(tok); }, null);
                 g.connect(myName(), deviceId(), guestFiles.port());
             } catch (Exception e) {
                 Log.w(TAG, "connect failed", e);
@@ -272,6 +274,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void failJoin(String why) {
         guest = null;
+        waitCode = -1;
         boolean wasIn = retryUntil > 0;
         retryUntil = 0;
         endGuest();
@@ -325,6 +328,68 @@ public final class Huddle implements Player.Listener, Player.Remote {
         progress = -1;
     }
 
+    /** Phones waiting for the host to let them in. */
+    public List<HostCore.Member> requests() {
+        return role == HOSTING ? new ArrayList<>(host.waiting) : new ArrayList<>();
+    }
+
+    /** Lets a phone in; it is remembered and joins without asking next time. */
+    public void allow(HostCore.Member m) {
+        if (role != HOSTING) return;
+        java.util.Set<String> t = new HashSet<>(trusted());
+        t.add(m.id);
+        prefs.edit().putStringSet("trusted", t).apply();
+        work.execute(() -> host.allow(m));
+    }
+
+    public void deny(HostCore.Member m) { if (role == HOSTING) work.execute(() -> host.deny(m)); }
+
+    /** If on, the host must tap Allow for each new phone. Off: phones join at once. */
+    public boolean askFirst() { return prefs.getBoolean("ask_first", false); }
+
+    public void setAskFirst(boolean on) { prefs.edit().putBoolean("ask_first", on).apply(); fire(); }
+
+    /** Every permission the app needs, missing ones only. Ask them all on first open. */
+    public static String[] missingPermissions(android.app.Activity a) {
+        ArrayList<String> want = new ArrayList<>();
+        want.add(Library.permission());
+        if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
+        want.add(Discovery.directPermission());
+        ArrayList<String> out = new ArrayList<>();
+        for (String p : want) if (a.checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) out.add(p);
+        return out.toArray(new String[0]);
+    }
+
+    /**
+     * First-open setup: shows all permission prompts at once, then asks once not to limit the
+     * app's battery use (so a session is not cut when the screen is off). Safe to call every start.
+     */
+    public static void setUp(android.app.Activity a, int requestCode) {
+        String[] miss = missingPermissions(a);
+        if (miss.length > 0) { a.requestPermissions(miss, requestCode); return; }
+        askBatteryOnce(a);
+    }
+
+    /** Call from onRequestPermissionsResult of the same request. */
+    public static void afterPermissions(android.app.Activity a) { askBatteryOnce(a); }
+
+    static void askBatteryOnce(android.app.Activity a) {
+        android.os.PowerManager pm = a.getSystemService(android.os.PowerManager.class);
+        if (pm == null || pm.isIgnoringBatteryOptimizations(a.getPackageName())) return;
+        SharedPreferences p = a.getSharedPreferences("huddle", Context.MODE_PRIVATE);
+        if (p.getBoolean("asked_battery", false)) return;
+        p.edit().putBoolean("asked_battery", true).apply();
+        try {
+            a.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:" + a.getPackageName())));
+        } catch (Exception ignored) { }
+    }
+
+    private java.util.Set<String> trusted() { return prefs.getStringSet("trusted", new HashSet<>()); }
+
+    /** While joining: the 4-digit code the host also sees, or -1. */
+    public int waitCode() { return waitCode; }
+
     /** Removes a guest (host only). */
     public void remove(Person p) {
         if (role == HOSTING && p.member != null) { HostCore.Member m = p.member; work.execute(() -> host.kick(m)); }
@@ -340,6 +405,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private final HostCore.Events hostEvents = new HostCore.Events() {
         @Override public void onMembersChanged() { main.post(Huddle.this::fire); }
+
+        @Override public void onJoinRequest(HostCore.Member m) {
+            main.post(() -> {
+                if (role != HOSTING) return;
+                if (!askFirst() || trusted().contains(m.id)) { work.execute(() -> host.allow(m)); return; }
+                HuddleService.ask(app, m.name);
+                fire();
+            });
+        }
 
         @Override public void onCommand(HostCore.Member m, String cmd, int arg) {
             main.post(() -> {
@@ -442,11 +516,16 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // ---- Guest ----
 
     private final GuestCore.Events guestEvents = new GuestCore.Events() {
+        @Override public void onWaiting(int code) {
+            main.post(() -> { if (role == JOINING) { waitCode = code; fire(); } });
+        }
+
         @Override public void onJoined(String r) {
             main.post(() -> {
                 if (role != JOINING) return;
                 role = JOINED;
                 retryUntil = 0;
+                waitCode = -1;
                 lastMessage = "";
                 room = r;
                 player.setRemote(Huddle.this);
@@ -476,6 +555,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 role = IDLE;
                 lastMessage = "ended".equals(why) ? "The host ended the " + NAME + "."
                         : "removed".equals(why) ? "The host removed you."
+                        : "denied".equals(why) ? "The host did not let you in."
                         : "version".equals(why) ? "Update the app on both phones."
                         : "left".equals(why) ? "" : "Lost the link to the host.";
                 HuddleService.stop(app);
@@ -510,16 +590,20 @@ public final class Huddle implements Player.Listener, Player.Remote {
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
         work.execute(() -> {
-            boolean ok = g.fetch(t.key, "file", f, (done, total) -> {
-                if (!current) return;
-                int p = (int) (done * 100 / Math.max(1, total));
-                main.post(() -> { if (want == t) { progress = p; sendStatus("loading"); fire(); } });
-            });
+            boolean ok = false;
+            for (int attempt = 0; attempt < 3 && !ok && guest == g; attempt++) {   // bad networks: try again
+                ok = g.fetch(t.key, "file", f, (done, total) -> {
+                    if (!current) return;
+                    int p = (int) (done * 100 / Math.max(1, total));
+                    main.post(() -> { if (want == t) { progress = p; sendStatus("loading"); fire(); } });
+                });
+            }
             if (ok && t.hasLrc) g.fetch(t.key, "lrc", cacheFile(t, "lrc"), null);
+            boolean got = ok;
             main.post(() -> {
                 loading.remove(t.key);
-                if (ok) markReady(t, external(t, f));
-                else if (want == t) { lastMessage = "Could not get " + t.title; fire(); }
+                if (got) markReady(t, external(t, f));
+                else if (want == t) { lastMessage = "Could not get " + t.title + ". The Wi-Fi is too weak or blocks big transfers."; fire(); }
             });
         });
         trimCache();
@@ -536,7 +620,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void run() {
             if (role != JOINED) return;
             follow();
-            main.postDelayed(this, TICK_MS);
+            main.postDelayed(this, inSync ? 250 : TICK_MS);    // check less often once in time: saves battery
         }
     };
 
@@ -750,6 +834,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (j != null) joinAddress(j);
         if (i.getBooleanExtra("huddle_host", false)) host();
         if (i.getBooleanExtra("huddle_leave", false)) leave();
+        if (i.getBooleanExtra("huddle_play_all", false) && !Library.get().songs().isEmpty())
+            player.play(Library.get().songs(), 0);
     }
 
     /** Logs sync numbers once a second while joined (adb logcat -s Huddle). */

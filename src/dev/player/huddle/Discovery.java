@@ -250,7 +250,7 @@ public final class Discovery {
         @Override public void run() {
             if (p2pService == null || ch == null) return;
             try { p2p.discoverPeers(ch, null); } catch (Exception ignored) { }
-            main.postDelayed(this, 20_000);
+            main.postDelayed(this, 30_000);
         }
     };
 

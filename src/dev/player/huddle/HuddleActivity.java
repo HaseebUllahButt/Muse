@@ -84,7 +84,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         setContentView(scroll);
 
         huddle.handleDebugIntent(getIntent());
-        askPermissionOnce();
+        Huddle.setUp(this, REQ);
     }
 
     @Override protected void onNewIntent(Intent i) {
@@ -138,7 +138,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             }
         }
         boolean on = huddle.role() == Huddle.HOSTING || huddle.role() == Huddle.JOINED;
-        if (on) askBatteryOnce();
         delayBox.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) updateDelay();
     }
@@ -150,6 +149,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             b.append(huddle.myName()).append(huddle.discovery.directAllowed()).append(locationOn());
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
+            for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
+            b.append(huddle.askFirst()).append(huddle.waitCode());
             b.append(huddle.syncText()).append(huddle.guestsCanControl()).append(huddle.clockText());
             b.append(huddle.syncErrorMs() / 5);
             Song s = Player.get().getCurrent();
@@ -218,9 +219,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private void buildJoining() {
         LinearLayout c = card(CARD);
         c.addView(text("Joining " + huddle.roomName() + "…", 20, WHITE, true));
-        TextView t = text("Connecting the phones. This takes a few seconds.", 14, GREY, false);
+        int code = huddle.waitCode();
+        String msg = code >= 0 ? "Waiting for the host to let you in." : "Connecting the phones. This takes a few seconds.";
+        TextView t = text(msg, 14, GREY, false);
         t.setPadding(0, px(4), 0, 0);
         c.addView(t);
+        if (code >= 0) {
+            TextView k = text(String.format("%04d", code), 30, WHITE, true);
+            k.setLetterSpacing(0.3f);
+            k.setPadding(0, px(12), 0, 0);
+            c.addView(k);
+            c.addView(text("The host sees the same code.", 12, DIM, false));
+        }
         body.addView(c, matchWrap(0, 0, 0, 16));
         body.addView(button("Cancel", false, () -> huddle.leave()));
     }
@@ -233,6 +243,22 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         c.addView(t);
         nowPlaying(c);
         body.addView(c, matchWrap(0, 0, 0, 22));
+
+        for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) {
+            LinearLayout r = card(WHITE);
+            r.addView(text(m.name + " wants to join", 17, 0xFF000000, true));
+            r.addView(text("Code " + String.format("%04d", m.code()) + " · check it on their phone", 13, 0xFF555555, false));
+            LinearLayout btns = row();
+            btns.setPadding(0, px(12), 0, 0);
+            TextView allow = pill("Allow", 0xFF000000, WHITE);
+            allow.setOnClickListener(v -> huddle.allow(m));
+            btns.addView(allow);
+            TextView no = text("   Not now", 14, 0xFF555555, true);
+            no.setOnClickListener(v -> huddle.deny(m));
+            btns.addView(no);
+            r.addView(btns);
+            body.addView(r, matchWrap(0, 0, 0, 12));
+        }
 
         section("In this " + Huddle.NAME);
         List<Huddle.Person> people = huddle.people();
@@ -253,6 +279,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         s.setOnCheckedChangeListener((v, on) -> huddle.setGuestsCanControl(on));
         sw.addView(s);
         body.addView(sw);
+
+        LinearLayout sw2 = row();
+        sw2.setPadding(px(2), px(6), px(2), px(6));
+        LinearLayout w2 = new LinearLayout(this);
+        w2.setOrientation(LinearLayout.VERTICAL);
+        w2.addView(text("Ask before people join", 15, WHITE, false));
+        w2.addView(text("Good on public Wi‑Fi", 12, DIM, false));
+        sw2.addView(w2, new LinearLayout.LayoutParams(0, -2, 1));
+        Switch s2 = new Switch(this);
+        s2.setChecked(huddle.askFirst());
+        s2.setThumbTintList(ColorStateList.valueOf(WHITE));
+        s2.setOnCheckedChangeListener((v, on) -> huddle.setAskFirst(on));
+        sw2.addView(s2);
+        body.addView(sw2);
 
         body.addView(button("End " + Huddle.NAME, true, () -> huddle.leave()), matchWrap(0, 18, 0, 0));
     }
@@ -392,33 +432,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 .setNegativeButton("Cancel", null).show();
     }
 
-    private void askPermissionOnce() {
-        if (huddle.discovery.directAllowed()) return;
-        if (getSharedPreferences("huddle", MODE_PRIVATE).getBoolean("asked", false)) return;
-        getSharedPreferences("huddle", MODE_PRIVATE).edit().putBoolean("asked", true).apply();
-        requestPermissions(new String[] { Discovery.directPermission() }, REQ);
-    }
-
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (code != REQ) return;
+        Huddle.afterPermissions(this);
         if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED && huddle.role() == Huddle.IDLE) {
             huddle.discovery.stopScan();
             huddle.discovery.startScan();
         }
         render(true);
-    }
-
-    /** Some phones stop apps in the background to save battery; that would cut the session. Ask once. */
-    private void askBatteryOnce() {
-        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
-        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
-        android.content.SharedPreferences p = getSharedPreferences("huddle", MODE_PRIVATE);
-        if (p.getBoolean("asked_battery", false)) return;
-        p.edit().putBoolean("asked_battery", true).apply();
-        try {
-            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    android.net.Uri.parse("package:" + getPackageName())));
-        } catch (Exception ignored) { }
     }
 
     private boolean locationOn() {

@@ -10,8 +10,10 @@ import java.util.List;
 /** A phone that follows a host. */
 public final class GuestCore implements Conn.Handler {
     public interface Events {
+        /** Connected; the host must allow us. code shows on both phones. */
+        void onWaiting(int code);
         void onJoined(String room);
-        /** why: "ended", "removed", "version", "lost" or "left". */
+        /** why: "ended", "removed", "denied", "version", "lost" or "left". */
         void onLeft(String why);
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
@@ -27,6 +29,7 @@ public final class GuestCore implements Conn.Handler {
     private Conn conn;
     private volatile boolean leaving;
     private volatile String why = "lost";
+    private volatile String token = "", hostToken = "";
 
     public GuestCore(String host, int port, Events events) {
         this.host = host;
@@ -38,7 +41,7 @@ public final class GuestCore implements Conn.Handler {
     public void connect(String name, String id, int filePort) throws IOException {
         Socket s = new Socket();
         s.connect(new InetSocketAddress(host, port), 6000);
-        conn = new Conn(s);
+        conn = new Conn(s, false);
         conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort));
         conn.start(this);
         Thread t = new Thread(this::pingLoop, "huddle-ping");
@@ -60,14 +63,16 @@ public final class GuestCore implements Conn.Handler {
     public void offer(TrackInfo t) { send(t.into(new Msg("offer"))); }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
-        return Files.fetch(host, port, key, what, dest, p);
+        return Files.fetch(host, port, token, key, what, dest, p);
     }
+
+    /** True if token is the host's pass (the host may get our offered songs). */
+    public boolean isHost(String t) { return !hostToken.isEmpty() && hostToken.equals(t); }
 
     public void leave() {
         leaving = true;
         why = "left";
-        send(new Msg("bye"));
-        if (conn != null) conn.close();
+        if (conn != null) conn.sendAndClose(new Msg("bye"));
     }
 
     private void send(Msg m) { if (conn != null) conn.send(m); }
@@ -85,7 +90,12 @@ public final class GuestCore implements Conn.Handler {
             case "pong":
                 clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;
-            case "welcome": events.onJoined(m.str("room")); break;
+            case "wait": events.onWaiting(c.code); break;
+            case "welcome":
+                token = m.str("tok");
+                hostToken = m.str("htok");
+                events.onJoined(m.str("room"));
+                break;
             case "track": events.onTrack(TrackInfo.from(m)); break;
             case "next": events.onNext(TrackInfo.from(m)); break;
             case "state": events.onState(m.str("key"), m.bool("play"), m.lng("pos"), m.lng("at")); break;

@@ -18,7 +18,8 @@ import dev.player.R;
 /** Keeps the session alive with the screen off, and keeps Wi-Fi quick (low delay). */
 public class HuddleService extends Service implements Huddle.Listener {
     private static final String CHANNEL = "huddle", ACTION_LEAVE = "dev.player.HUDDLE_LEAVE";
-    private static final int ID = 7;
+    private static final int ID = 7, ASK_ID = 8;
+    private static final String ASK_CHANNEL = "huddle_ask";
     private Huddle huddle;
     private WifiManager.WifiLock wifiLock;
     private String shown = "";
@@ -26,6 +27,24 @@ public class HuddleService extends Service implements Huddle.Listener {
     static void start(Context c) { c.startForegroundService(new Intent(c, HuddleService.class)); }
 
     static void stop(Context c) { c.stopService(new Intent(c, HuddleService.class)); }
+
+    /** Tells the host that someone wants to join (shows even when the app is closed). */
+    static void ask(Context c, String who) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        NotificationChannel ch = new NotificationChannel(ASK_CHANNEL, "Join requests", NotificationManager.IMPORTANCE_HIGH);
+        nm.createNotificationChannel(ch);
+        PendingIntent open = PendingIntent.getActivity(c, 2, new Intent(c, HuddleActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        nm.notify(ASK_ID, new Notification.Builder(c, ASK_CHANNEL)
+                .setSmallIcon(R.drawable.ic_note)
+                .setContentTitle(who + " wants to join")
+                .setContentText("Tap to allow or turn away.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build());
+    }
+
+    static void clearAsk(Context c) { c.getSystemService(NotificationManager.class).cancel(ASK_ID); }
 
     @Override public void onCreate() {
         super.onCreate();

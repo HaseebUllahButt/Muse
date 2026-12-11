@@ -8,6 +8,8 @@ import java.net.Socket;
 /** Listens for other phones. A link starts with "get" (file) or "hello" (control). */
 public final class Server {
     public interface Control { void onHello(Conn c, Msg hello); }
+    /** Says if a pass may get files. */
+    public interface Gate { boolean allows(String token); }
 
     /** Preferred port; any free port is used if it is taken. */
     public static final int PORT = 47820;
@@ -15,10 +17,12 @@ public final class Server {
     private final ServerSocket ss;
     private final Files.Source files;
     private final Control control;
+    private final Gate gate;
     private volatile boolean closed;
 
-    public Server(Files.Source files, Control control) throws IOException {
+    public Server(Files.Source files, Gate gate, Control control) throws IOException {
         this.files = files;
+        this.gate = gate;
         this.control = control;
         ServerSocket s = new ServerSocket();
         s.setReuseAddress(true);
@@ -46,10 +50,14 @@ public final class Server {
         Conn c;
         try {
             s.setSoTimeout(10000);
-            c = new Conn(s);
+            c = new Conn(s, true);
             Msg first = c.readOne();
             s.setSoTimeout(0);
-            if ("get".equals(first.type)) { Files.serve(c, first, files); return; }
+            if ("get".equals(first.type)) {
+                if (gate != null && gate.allows(first.str("tok"))) Files.serve(c, first, files);
+                else { c.sendNow(new Msg("nofile")); c.close(); }
+                return;
+            }
             if ("hello".equals(first.type) && control != null) { control.onHello(c, first); return; }
             c.close();
         } catch (IOException e) {

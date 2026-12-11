@@ -28,12 +28,15 @@ public class HuddleTest {
         String title = name.contains(" - ") ? name.substring(name.indexOf(" - ") + 3) : name;
         String ext = f.getName().substring(f.getName().lastIndexOf('.') + 1).toLowerCase();
         TrackInfo t = new TrackInfo(TrackInfo.keyFor(f.length(), dur, title, artist), title, artist, "", ext, dur, f.length(), false);
+        HostCore[] h0 = new HostCore[1];
         HostCore h = new HostCore("Laptop", "laptop01", (k, w) -> k.equals(t.key) && w.equals("file") ? f : null,
                 new HostCore.Events() {
                     public void onMembersChanged() { }
+                    public void onJoinRequest(HostCore.Member m) { System.out.println("JOIN REQUEST " + m.name + " code " + m.code() + " -> allow"); new Thread(() -> h0[0].allow(m)).start(); }
                     public void onCommand(HostCore.Member m, String c, int arg) { System.out.println("CMD from " + m.name + ": " + c + " " + arg); }
                     public void onOffer(HostCore.Member m, TrackInfo o) { System.out.println("OFFER " + o); }
                 });
+        h0[0] = h;
         System.out.println("hosting on port " + h.port() + ", song " + t + " key " + t.key);
         set(false, 0);
         h.setTrack(t);
@@ -63,6 +66,7 @@ public class HuddleTest {
         final long[] st = new long[3];
         GuestCore[] g = new GuestCore[1];
         g[0] = new GuestCore(p[0], Integer.parseInt(p[1]), new GuestCore.Events() {
+            public void onWaiting(int code) { System.out.println("waiting for host, code " + code); }
             public void onJoined(String room) { System.out.println("joined " + room); }
             public void onLeft(String why) { System.out.println("left: " + why); }
             public void onTrack(TrackInfo t) { System.out.println("track " + t); cur[0] = t; }
