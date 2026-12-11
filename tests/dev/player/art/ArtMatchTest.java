@@ -62,6 +62,9 @@ public final class ArtMatchTest {
         // Accents and case.
         ArtMatch.Candidate bey = c("Déjà Vu", "Beyoncé", "B'Day", 240);
         expect("accents", ArtMatch.pick("deja vu", "BEYONCE", null, 240_000, null, List.of(bey)), bey);
+        // YouTube channel names.
+        expect("topic", ArtMatch.pick("Alison", "Slowdive - Topic", null, 231_000, null, List.of(alison)), alison);
+        expect("vevo", ArtMatch.pick("Alison", "SlowdiveVEVO", null, 231_000, null, List.of(alison)), alison);
         System.out.println(checks - failures + "/" + checks + " passed");
         if (failures > 0) System.exit(1);
     }

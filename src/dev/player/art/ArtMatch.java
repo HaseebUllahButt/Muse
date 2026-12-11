@@ -177,9 +177,12 @@ public final class ArtMatch {
         return false;
     }
 
+    private static final Pattern CHANNEL_TAIL = Pattern.compile("(?i)(\\s*-\\s*topic|vevo|\\s+official)\\s*$");
+
     static List<String> artists(String s) {
         List<String> out = new ArrayList<>();
         if (s == null) return out;
+        s = CHANNEL_TAIL.matcher(s.trim()).replaceAll("");
         for (String p : ARTIST_SPLIT.split(s)) {
             String c = compact(fold(p));
             if (!c.isEmpty()) out.add(c);
@@ -190,7 +193,7 @@ public final class ArtMatch {
     /** The first artist of a list ("A, B & C" -> "A"), as written. */
     public static String firstArtist(String s) {
         if (s == null) return "";
-        String[] parts = ARTIST_SPLIT.split(s.trim());
+        String[] parts = ARTIST_SPLIT.split(CHANNEL_TAIL.matcher(s.trim()).replaceAll(""));
         return parts.length == 0 ? s.trim() : parts[0].trim();
     }
 
