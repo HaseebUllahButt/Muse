@@ -271,6 +271,104 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         colors.shutdown();
     }
 
+    // ---- Player screen gestures (anywhere, not only on the cover) ----
+    // Swipe up = lyrics. Swipe down = the song's list. Swipe in from the left edge = back to the list.
+    private static final int G_NONE = 0, G_VERT = 1, G_EDGE = 2;
+    private int gMode;
+    private boolean gWatch, gFromEdge, gSourceReady;
+    private float gDownX, gDownY;
+    private VelocityTracker gVt;
+
+    private boolean playerGesturesOn() {
+        return scene < 0.01f && panels.isEmpty() && permissionView == null && player.getCurrent() != null
+                && (menu == null || !menu.isShowing());
+    }
+
+    private static boolean hit(View v, float x, float y) {
+        return v.getVisibility() == VISIBLE && x >= v.getX() && x < v.getX() + v.getWidth()
+                && y >= v.getY() && y < v.getY() + v.getHeight();
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                gMode = G_NONE;
+                gWatch = playerGesturesOn() && !hit(nav, e.getX(), e.getY());
+                gFromEdge = gWatch && e.getX() < Ui.dp(40);
+                gDownX = e.getX();
+                gDownY = e.getY();
+                if (gWatch) { if (gVt == null) gVt = VelocityTracker.obtain(); else gVt.clear(); gVt.addMovement(e); }
+                return false;
+            case MotionEvent.ACTION_MOVE: {
+                if (!gWatch) return false;
+                gVt.addMovement(e);
+                float dx = e.getX() - gDownX, dy = e.getY() - gDownY;
+                int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (Math.abs(dx) <= slop && Math.abs(dy) <= slop) return false;
+                if (gFromEdge && dx > slop && dx > Math.abs(dy)) { gMode = G_EDGE; gSourceReady = false; return true; }
+                // The cover runs its own up/down drag (it follows the finger); everywhere else is ours.
+                if (Math.abs(dy) > Math.abs(dx) * 1.2f && !hit(cover, gDownX, gDownY)) {
+                    gMode = G_VERT; gSourceReady = false; return true;
+                }
+                gWatch = false; // sideways: leave it to the cover pager or the wave
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        if (gMode == G_NONE) {
+            // Touches on empty parts of the player come straight here (no child took them).
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { onInterceptTouchEvent(e); return gWatch || super.onTouchEvent(e); }
+            if (gWatch && e.getActionMasked() == MotionEvent.ACTION_MOVE) onInterceptTouchEvent(e);
+            if (gMode == G_NONE) return gWatch || super.onTouchEvent(e);
+        }
+        gVt.addMovement(e);
+        float dx = e.getX() - gDownX, dy = e.getY() - gDownY;
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE:
+                if (gMode == G_EDGE) followToList(dx / Math.max(1, getWidth()));
+                else if (dy > 0) followToList(dy / Math.max(1f, getHeight() * 0.6f));
+                else followToList(0);
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                boolean up = e.getActionMasked() == MotionEvent.ACTION_UP;
+                gVt.computeCurrentVelocity(1000);
+                float vx = gVt.getXVelocity() / Ui.density, vy = gVt.getYVelocity() / Ui.density;
+                if (gMode == G_EDGE) {
+                    boolean go = up && (vx > 500 || (vx > -500 && scene > 0.3f));
+                    animateScene(go ? 1 : 0);
+                } else if (dy < 0) {
+                    animateScene(0);
+                    if (up && (-dy > getHeight() * 0.12f || vy < -500)) openLyrics();
+                } else {
+                    boolean go = up && (vy > 500 || (vy > -500 && scene > 0.3f));
+                    animateScene(go ? 1 : 0);
+                }
+                gMode = G_NONE;
+                gWatch = false;
+                return true;
+            }
+        }
+        return true;
+    }
+
+    /** Drags the library over the player by p (0..1), opening the song's list the first time. */
+    private void followToList(float p) {
+        p = Ease.clamp(p, 0, 1);
+        if (p > 0 && !gSourceReady) {
+            Song cur = player.getCurrent();
+            if (cur != null && cur.isExternal()) library.showQueue(); else library.showSource();
+            gSourceReady = true;
+            setLayers(true);
+        }
+        if (sceneAnim != null) sceneAnim.cancel();
+        applyScene(p);
+    }
+
     /** Handles the system back button; returns false when the app should close. */
     public boolean onBack() {
         if (menu != null && menu.isShowing()) { menu.dismiss(); return true; }
@@ -905,7 +1003,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
         if (song == null) {
             nav.setTrack("", "", null);
-            setPill(counter, "");
+            // counter stays hidden
             meta.setCompoundDrawablesRelative(null, null, null, null);
             setPill(meta, "");
             blur.setArt(null, null, false);
@@ -919,7 +1017,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             return;
         }
         List<Song> q = player.getQueue();
-        setPill(counter, (player.getIndex() + 1) + " / " + q.size());
+        // no "3 / 120" counter (owner asked for a minimal player)
         fileMissing = !new File(song.path).exists();
         if (fileMissing) {
             meta.setCompoundDrawablesRelative(Icons.make(getContext(), Icons.WARNING, Ui.WARN, 12), null, null, null);
@@ -1005,7 +1103,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     @Override public void onQueueChanged() {
         cover.notifyChanged();
         Song s = player.getCurrent();
-        if (s != null) setPill(counter, (player.getIndex() + 1) + " / " + player.getQueue().size());
+        // counter removed
     }
 
     @Override public void onShuffleRepeatChanged() {
@@ -1170,7 +1268,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             art.load(s, sizePx, cb::accept);
         }
         @Override public String categoryName(int direction) { return MainScreen.this.categoryName(direction); }
-        @Override public boolean hasLyrics() { return lyricsOk; } // swipe up opens lyrics when there are some
+        @Override public boolean hasLyrics() { return true; } // swipe up always opens the lyrics screen
     }
 
     private Song at(int i) {
