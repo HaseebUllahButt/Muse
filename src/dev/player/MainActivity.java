@@ -119,6 +119,14 @@ public class MainActivity extends Activity {
 
     /** Debug only. adb: am start -n dev.player/.MainActivity --ez debug_mute true */
     private void handleDebugIntent(Intent i) {
+        // Debug only (test copies): set the music folder without the system picker.
+        // adb: am start -n <pkg>/dev.player.MainActivity --es debug_music_folder /storage/XXXX-XXXX/Music
+        if (i != null && i.hasExtra("debug_music_folder") && player != null && player.isDebugMute()) {
+            java.util.HashSet<String> set = new java.util.HashSet<>(dev.player.library.MusicFolders.get(this));
+            set.add(i.getStringExtra("debug_music_folder"));
+            Prefs.get(this).edit().putStringSet(Prefs.MUSIC_FOLDERS, set).apply();
+            dev.player.library.Library.get().reload(this, null);
+        }
         if (i != null && i.hasExtra("debug_mute")) player.setDebugMute(i.getBooleanExtra("debug_mute", false));
         // Debug only: --ei debug_shrink_dp 180 pretends the screen is that much shorter (small-phone check).
         if (i != null && i.hasExtra("debug_shrink_dp") && screen != null)
