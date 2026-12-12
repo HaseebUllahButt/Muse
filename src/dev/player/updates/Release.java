@@ -17,4 +17,14 @@ public final class Release {
         if (code(tag) == 0) throw new IllegalArgumentException("Invalid release");
         return SITE + "/download/" + tag + "/" + APK;
     }
+
+    /** Accept only the exact URL Muse would build for a stable release. */
+    static String tagFromDownload(String location) {
+        String prefix = SITE + "/download/";
+        if (location == null || !location.startsWith(prefix)) return null;
+        int end = location.indexOf('/', prefix.length());
+        if (end < 0) return null;
+        String tag = location.substring(prefix.length(), end);
+        return code(tag) > 0 && download(tag).equals(location) ? tag : null;
+    }
 }

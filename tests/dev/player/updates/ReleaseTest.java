@@ -11,6 +11,14 @@ public class ReleaseTest {
         }
         if (!Release.download("v1.2.3").endsWith("/releases/download/v1.2.3/Muse.apk"))
             throw new AssertionError("download URL");
+        String url = Release.download("v1.1.8");
+        if (!"v1.1.8".equals(Release.tagFromDownload(url))) throw new AssertionError("latest download");
+        for (String bad : new String[]{null, "", url.replace("github.com", "example.com"),
+                url.replace("https:", "http:"), url.replace("Muse/", "Other/"), url + ".sha256",
+                url.replace("v1.1.8", "v1.1.8-beta"), url.replace("v1.1.8", "../v1.1.8"),
+                url.replace("/Muse.apk", ""), url + "?test"}) {
+            if (Release.tagFromDownload(bad) != null) throw new AssertionError(bad);
+        }
         System.out.println("Stable release tags and download links passed");
     }
 }

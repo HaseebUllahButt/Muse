@@ -63,24 +63,65 @@ public final class Updates {
     }
 
     private static String fetch() throws Exception {
-        URL url = new URL("https://api.github.com/repos/" + Release.REPO + "/releases/latest");
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        String json;
+        try {
+            json = fetchMetadata();
+        } catch (IOException e) {
+            // GitHub limits API requests by public IP. Other users can exhaust that limit.
+            android.util.Log.i("MuseUpdates", "Trying the release download page", e);
+            return checkDownload();
+        }
+        return latest(json);
+    }
+
+    private static HttpURLConnection connect(String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(7000);
         c.setReadTimeout(9000);
         c.setInstanceFollowRedirects(false);
-        c.setRequestProperty("Accept", "application/vnd.github+json");
+        c.setUseCaches(false);
         c.setRequestProperty("User-Agent", "Muse-Android");
+        return c;
+    }
+
+    private static String fetchMetadata() throws IOException {
+        HttpURLConnection c = connect("https://api.github.com/repos/" + Release.REPO + "/releases/latest");
+        c.setRequestProperty("Accept", "application/vnd.github+json");
         try {
-            if (c.getResponseCode() != 200) throw new IOException("Release unavailable");
+            int status = c.getResponseCode();
+            if (status != 200) throw new IOException("GitHub API returned HTTP " + status);
             try (var in = c.getInputStream(); var bytes = new ByteArrayOutputStream()) {
                 byte[] buf = new byte[8192];
                 for (int n; (n = in.read(buf)) != -1;) {
                     if (bytes.size() + n > 1048576) throw new IOException("Release too large");
                     bytes.write(buf, 0, n);
                 }
-                return latest(bytes.toString(StandardCharsets.UTF_8.name()));
+                return bytes.toString(StandardCharsets.UTF_8.name());
             }
         } finally { c.disconnect(); }
+    }
+
+    /** Read headers only. The latest link can redirect even when the release has no APK. */
+    private static String checkDownload() throws IOException {
+        HttpURLConnection link = connect(Release.SITE + "/latest/download/" + Release.APK);
+        String tag;
+        try {
+            link.setRequestMethod("HEAD");
+            if (link.getResponseCode() != HttpURLConnection.HTTP_MOVED_TEMP)
+                throw new IOException("No latest download");
+            tag = Release.tagFromDownload(link.getHeaderField("Location"));
+            if (tag == null) throw new IOException("Invalid release link");
+        } finally { link.disconnect(); }
+
+        HttpURLConnection apk = connect(Release.download(tag));
+        try {
+            apk.setRequestMethod("HEAD");
+            apk.setInstanceFollowRedirects(true);
+            if (apk.getResponseCode() != 200 || apk.getContentLengthLong() <= 0
+                    || !"application/vnd.android.package-archive".equals(apk.getContentType()))
+                throw new IOException("No complete Muse APK");
+            return tag;
+        } finally { apk.disconnect(); }
     }
 
     public static void schedule(Context c) {
@@ -127,8 +168,15 @@ public final class Updates {
                     }
                 });
             } catch (Exception e) {
-                if (manual != null) main.post(() -> Toast.makeText(c,
-                        "Could not check GitHub. Try again later.", Toast.LENGTH_LONG).show());
+                android.util.Log.w("MuseUpdates", "Update check failed", e);
+                if (manual != null) main.post(() -> {
+                    if (manual.isFinishing() || manual.isDestroyed()) return;
+                    new AlertDialog.Builder(manual, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Could not check for updates")
+                            .setMessage("Check your connection or open the latest Muse release in your browser.")
+                            .setPositiveButton("Open GitHub", (d, w) -> open(manual, Release.SITE + "/latest"))
+                            .setNegativeButton("Cancel", null).show();
+                });
             } finally {
                 if (done != null) main.post(done);
             }
