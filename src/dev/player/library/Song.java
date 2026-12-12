@@ -35,7 +35,11 @@ public final class Song {
         String base = file.lastIndexOf('.') > 0 ? file.substring(0, file.lastIndexOf('.')) : file;
         String t = blank(title) ? base : title;
         String a = artist;
-        if (t.equals(base) || (t.indexOf('_') >= 0 && t.indexOf(' ') < 0)) {
+        String[] named = SongName.parse(base);
+        if (named != null) {
+            t = named[0];
+            a = named[1];
+        } else if (t.equals(base) || (t.indexOf('_') >= 0 && t.indexOf(' ') < 0)) {
             // Untagged file: make the file name readable ("Some_Song___Singer(256k)" -> "Some Song", "Singer").
             t = t.replaceAll("_{2,}", " - ").replace('_', ' ')
                  .replaceAll("[(\\[]\\s*\\d{2,4}\\s*k(bps)?\\s*[)\\]]", "")
@@ -104,7 +108,9 @@ public final class Song {
         return path.substring(path.lastIndexOf('/') + 1);
     }
 
-    @Override public String toString() { return artist + " - " + title; }
+    public String label() { return SongName.label(title, artist); }
+
+    @Override public String toString() { return label(); }
 
     private static boolean blank(String s) { return s == null || s.trim().isEmpty(); }
     private static boolean unknown(String s) { return blank(s) || "<unknown>".equals(s); }

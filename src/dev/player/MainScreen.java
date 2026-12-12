@@ -189,6 +189,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             if (fromRow) applyScene(scene);
         });
         library.setOnSongPressed(this::preloadArt);
+        library.setOpenLyrics(song -> showPanel(new dev.player.lyrics.LyricsScreen(getContext(), this::closePanel, song)));
         library.setBackToPlayer(new LibraryPages.BackToPlayer() {
             @Override public void onBackProgress(float p) {
                 if (sceneAnim != null) sceneAnim.cancel();
@@ -1045,9 +1046,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         applyPlayFraction(playFrac);
 
         Bitmap mini = art.getCached(song, MINI_ART_PX);
-        nav.setTrack(song.title, song.artist, mini);
+        nav.setTrack(song.label(), "", mini);
         if (mini == null) art.load(song, MINI_ART_PX, b -> {
-            if (song == player.getCurrent()) nav.setTrack(song.title, song.artist, b);
+            if (song == player.getCurrent()) nav.setTrack(song.label(), "", b);
         });
 
         final long key = song.id;
@@ -1284,8 +1285,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private class CoverSource implements CoverPagerView.Source, NavCardView.Source {
         @Override public int count() { return player.getQueue().size(); }
         @Override public int current() { return Math.max(0, shownIndex()); }
-        @Override public String title(int i) { Song s = at(i); return s == null ? "" : s.title; }
-        @Override public String subtitle(int i) { Song s = at(i); return s == null ? "" : s.artist; }
+        @Override public String title(int i) { Song s = at(i); return s == null ? "" : s.label(); }
+        @Override public String subtitle(int i) { return ""; }
         @Override public void loadArt(int i, int sizePx, Consumer<Bitmap> cb) {
             Song s = at(i);
             if (s == null) { cb.accept(null); return; }
@@ -1455,7 +1456,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         else a.set(right - Ui.dpi(40), Math.round(t + cr.bottom - Ui.dp(52)), right, Math.round(t + cr.bottom - Ui.dp(10)));
         Context c = getContext();
         boolean liked = isLiked(s);
-        DarkMenu m = new DarkMenu(c).header(s.title, s.artist)
+        DarkMenu m = new DarkMenu(c).header(s.label(), "")
                 .item(liked ? Icons.HEART_FILLED : Icons.HEART, liked ? "Unlike" : "Like", this::onLikeTapped);
         // Songs shared from another phone are not in the library: they cannot go in a playlist or be deleted.
         if (!s.isExternal()) {

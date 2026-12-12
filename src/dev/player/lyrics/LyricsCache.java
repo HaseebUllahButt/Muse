@@ -45,11 +45,17 @@ final class LyricsCache {
         }
     }
 
+    /** Only this plain text file can accompany a shared song. Lookup status stays private. */
+    File lyricsFile(String key) { return new File(dir, key + ".lrc"); }
+
     /** The entry, or null if missing or an expired "not found". */
     synchronized Entry get(String key) {
-        File f = new File(dir, key);
-        if (!f.isFile()) return null;
+        File f = lyricsFile(key);
         try {
+            if (f.isFile()) return new Entry(FOUND, f.lastModified(),
+                    new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+            f = new File(dir, key);
+            if (!f.isFile()) return null;
             String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             int a = s.indexOf('\n');
             int b = a < 0 ? -1 : s.indexOf('\n', a + 1);
@@ -58,7 +64,9 @@ final class LyricsCache {
             long time = Long.parseLong(s.substring(a + 1, b));
             String text = s.substring(b + 1);
             switch (kind) {
-                case "found": return new Entry(FOUND, time, text);
+                case "found":
+                    put(key, FOUND, text); // Convert earlier downloads on first use.
+                    return new Entry(FOUND, time, text);
                 case "instrumental": return new Entry(INSTRUMENTAL, time, "");
                 case "none":
                     if (System.currentTimeMillis() - time > NONE_TTL_MS) { f.delete(); return null; }
@@ -73,20 +81,23 @@ final class LyricsCache {
 
     synchronized void put(String key, int kind, String text) {
         if (!dir.isDirectory() && !dir.mkdirs()) return;
-        String head = kind == FOUND ? "found" : kind == INSTRUMENTAL ? "instrumental" : "none";
+        String content = kind == FOUND ? text :
+                (kind == INSTRUMENTAL ? "instrumental" : "none") + "\n" + System.currentTimeMillis() + "\n";
+        if (content == null) return;
         File tmp = new File(dir, key + ".tmp");
         try (FileOutputStream o = new FileOutputStream(tmp)) {
-            o.write((head + "\n" + System.currentTimeMillis() + "\n" + (text == null ? "" : text)).getBytes(StandardCharsets.UTF_8));
+            o.write(content.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             tmp.delete();
             return;
         }
-        File f = new File(dir, key);
-        if (!tmp.renameTo(f)) tmp.delete();
+        File status = new File(dir, key), lyrics = lyricsFile(key);
+        if (!tmp.renameTo(kind == FOUND ? lyrics : status)) { tmp.delete(); return; }
+        (kind == FOUND ? status : lyrics).delete();
         trim();
     }
 
-    synchronized void remove(String key) { new File(dir, key).delete(); }
+    synchronized void remove(String key) { new File(dir, key).delete(); lyricsFile(key).delete(); }
 
     /** Keeps the folder from growing without end: drops the oldest files past MAX_FILES. */
     private void trim() {

@@ -18,7 +18,8 @@ import android.view.animation.AnimationUtils;
  * One custom-drawn library row (normal, small, text-only or section header). Text is
  * ellipsised on bind, not in onDraw, so long titles never overlap.
  */
-final class LibRowView extends View {
+final class LibRowView extends android.widget.FrameLayout {
+    private android.widget.ImageButton lyrics;
     private static final long ART_FADE_MS = 200;
     private static final String[] NUMS = new String[1000];
     private static final int[] EMPTY_STATE = new int[0];
@@ -39,6 +40,7 @@ final class LibRowView extends View {
 
     LibRowView(android.content.Context c, LibRowStyle style, int type) {
         super(c);
+        setWillNotDraw(false);
         s = style;
         this.type = type;
         if (type != LibRowStyle.TYPE_HEADER) {
@@ -52,12 +54,27 @@ final class LibRowView extends View {
     }
 
     @Override protected void onMeasure(int wSpec, int hSpec) {
-        setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), wSpec), s.heightOf(type));
+        super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(s.heightOf(type), MeasureSpec.EXACTLY));
     }
 
     /** Binds row data; cached is the art bitmap if already in memory. */
     void bind(LibraryListView.Row r, Bitmap cached) {
         row = r;
+        if (r.lyrics != null && lyrics == null) {
+            lyrics = new android.widget.ImageButton(getContext());
+            lyrics.setImageDrawable(Icons.make(getContext(), Icons.LYRICS, Ui.TEXT_SECONDARY, 22));
+            lyrics.setBackgroundResource(android.R.drawable.list_selector_background);
+            lyrics.setFocusable(false);
+            lyrics.setOnClickListener(v -> { if (row.lyrics != null) row.lyrics.run(); });
+            LayoutParams lp = new LayoutParams(Ui.dpi(48), Ui.dpi(48),
+                    android.view.Gravity.RIGHT | android.view.Gravity.CENTER_VERTICAL);
+            lp.rightMargin = Ui.dpi(8);
+            addView(lyrics, lp);
+        }
+        if (lyrics != null) {
+            lyrics.setVisibility(r.lyrics == null ? GONE : VISIBLE);
+            lyrics.setContentDescription("Lyrics for " + r.title);
+        }
         npId = r.id != null ? r.id : r.artKey;
         art.setBitmap(cached);
         artFadeStart = 0;
@@ -132,13 +149,20 @@ final class LibRowView extends View {
             left += s.numW;
         }
         textX = left;
-        float right = w - (r.handle ? s.handleW : s.textRight);
+        float right = w - (r.lyrics != null ? Ui.dp(60) : r.handle ? s.handleW : s.textRight);
 
         if (type == LibRowStyle.TYPE_NORMAL) {
             metaRight = false;
             float avail = right - left;
             tTitle = ell(r.title, s.title, avail);
             tSub = ell(r.subtitle, s.sub, avail);
+            if (r.artShape == LibraryListView.Row.TRACK && r.title != null && !r.title.equals(tTitle)) {
+                int split = r.title.indexOf(" | ");
+                if (split > 0) {
+                    tTitle = ell(r.title.substring(0, split), s.title, avail);
+                    tSub = ell(r.title.substring(split + 1), s.sub, avail);
+                }
+            }
             tMeta = ell(r.meta, s.meta, avail);
             // stack the present lines and centre the block in the row
             float block = 0;

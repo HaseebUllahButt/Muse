@@ -57,6 +57,7 @@ public class LibraryListView extends FrameLayout {
         public int icon = -1;
         /** Shows a drag handle on the right (needs a DragListener). */
         public boolean handle;
+        public Runnable lyrics;
         /** Text the letter bar files this row under (defaults to the title). */
         public String sortKey;
         /** Label for the fast-scroll popup in thumb mode (defaults to the letter). */

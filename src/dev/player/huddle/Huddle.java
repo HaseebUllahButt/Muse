@@ -18,6 +18,7 @@ import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.library.Library;
 import dev.player.library.Song;
+import dev.player.lyrics.Lyrics;
 import dev.player.playback.Player;
 
 import java.io.File;
@@ -639,6 +640,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         String directory = SaveSong.directory(sharedBy(song));
         saves.execute(() -> {
             boolean ok = SaveSong.save(app, src, song.title, song.artist, directory);
+            if (ok) Lyrics.keepReceived(app, song);
             main.post(() -> {
                 if (ok) {
                     String path = SaveSong.folder(directory);
@@ -954,15 +956,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Song s = served.get(key);
         if (s == null) return null;
         File f = new File(s.path);
-        if ("lrc".equals(what)) return lrcOf(f);
+        if ("lrc".equals(what)) return Lyrics.forSharing(app, s);
         return f;
-    }
-
-    private static File lrcOf(File song) {
-        String p = song.getPath();
-        int dot = p.lastIndexOf('.');
-        File f = new File((dot > 0 ? p.substring(0, dot) : p) + ".lrc");
-        return f.isFile() ? f : null;
     }
 
     public String connectionName() {
@@ -1377,7 +1372,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         ready.put(t.key, s);
         GuestCore g = guest;
-        g.offer(t, new File(s.path), lrcOf(new File(s.path)));
+        g.offer(t, new File(s.path), Lyrics.forSharing(app, s));
         lastMessage = "Sharing " + s.title + "…";
         fire();
     }
@@ -1424,7 +1419,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         int dot = name.lastIndexOf('.');
         String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "bin";
         return new TrackInfo(TrackInfo.keyFor(size, s.duration, s.title, s.artist), s.title, s.artist, s.album,
-                ext, s.duration, size, lrcOf(f) != null);
+                ext, s.duration, size, Lyrics.forSharing(app, s) != null);
     }
 
     private Song external(TrackInfo t, File f) {

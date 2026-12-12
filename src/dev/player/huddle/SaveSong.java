@@ -1,5 +1,7 @@
 package dev.player.huddle;
 
+import dev.player.library.SongName;
+
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -55,7 +57,7 @@ final class SaveSong {
         if ("m4a".equals(ext)) mime = "audio/mp4";
         if (mime == null || !mime.startsWith("audio/")) return false;
         ContentValues v = new ContentValues();
-        v.put(MediaStore.Audio.Media.DISPLAY_NAME, fileName(artist, title) + "." + ext);
+        v.put(MediaStore.Audio.Media.DISPLAY_NAME, SongName.fileName(title, artist) + "." + ext);
         v.put(MediaStore.Audio.Media.MIME_TYPE, mime);
         v.put(MediaStore.Audio.Media.RELATIVE_PATH, directory);
         v.put(MediaStore.Audio.Media.IS_PENDING, 1);
@@ -64,7 +66,7 @@ final class SaveSong {
         try (Cursor cursor = c.getContentResolver().query(music,
                 new String[]{ MediaStore.Audio.Media._ID },
                 "relative_path LIKE ? AND _size=? AND (_display_name=? OR (title=? AND artist=?))",
-                new String[]{ "Music/%", Long.toString(src.length()), fileName(artist, title) + "." + ext, title, artist }, null)) {
+                new String[]{ "Music/%", Long.toString(src.length()), SongName.fileName(title, artist) + "." + ext, title, artist }, null)) {
             if (cursor != null && cursor.moveToFirst()) return true;
         } catch (RuntimeException e) { Log.w("Huddle", "cannot check existing music", e); return false; }
         if (!copy(c, music, v, src)) return false;
@@ -76,7 +78,7 @@ final class SaveSong {
     /** Lyrics file next to the song, same base name, so lyrics readers find it. */
     private static void saveLyrics(Context c, File lrc, String title, String artist, String directory) {
         ContentValues v = new ContentValues();
-        v.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName(artist, title) + ".lrc");
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, SongName.fileName(title, artist) + ".lrc");
         v.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
         v.put(MediaStore.MediaColumns.RELATIVE_PATH, directory);
         v.put(MediaStore.MediaColumns.IS_PENDING, 1);
@@ -103,12 +105,6 @@ final class SaveSong {
             if (dest != null) try { cr.delete(dest, null, null); } catch (Exception ignored) { }
             return false;
         }
-    }
-
-    private static String fileName(String artist, String title) {
-        String n = (artist == null || artist.startsWith("Unknown") ? "" : artist + " - ") + title;
-        n = n.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
-        return n.length() > 120 ? n.substring(0, 120) : n;
     }
 
     private static String ext(String name) {

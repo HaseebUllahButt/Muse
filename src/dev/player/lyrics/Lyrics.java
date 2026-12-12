@@ -137,6 +137,21 @@ public final class Lyrics {
         MAIN.post(() -> cb.accept(r));
     }
 
+    /** No network request or parsing on the playback path. */
+    public static File forSharing(Context c, Song song) {
+        File local = sidecar(song.path);
+        if (local != null) return local;
+        File file = cache(c).lyricsFile(new OnlineKey(song).key);
+        return file.isFile() && file.length() > 0 && file.length() < (1 << 20) ? file : null;
+    }
+
+    /** Keep received lyrics available even if Android blocks a separate file in Music. */
+    public static void keepReceived(Context c, Song song) {
+        String text = readLrc(song.path);
+        if (text == null || LrcParser.parse(text) == null) return;
+        cache(c).put(new OnlineKey(song).key, LyricsCache.FOUND, text);
+    }
+
     /** Embedded tags and the .lrc file. Null if neither has lyrics. */
     static Result local(Song s) {
         Tags t = TagReader.read(s.path);
@@ -144,8 +159,8 @@ public final class Lyrics {
         if (sylt != null && sylt.synced) return new Result(FOUND, SRC_TAGS, sylt, false);
         LyricsDoc tag = LrcParser.parse(t.lyrics);
         if (tag != null && tag.synced) return new Result(FOUND, SRC_TAGS, tag, false);
-        // Songs shared from another phone live in the app cache: no .lrc can sit next to them.
-        LyricsDoc file = s.isExternal() ? null : LrcParser.parse(readLrc(s.path));
+        // Huddle puts received lyrics next to the audio even before it enters the library.
+        LyricsDoc file = LrcParser.parse(readLrc(s.path));
         if (file != null && file.synced) return new Result(FOUND, SRC_FILE, file, false);
         if (tag != null) return new Result(FOUND, SRC_TAGS, tag, false);
         if (sylt != null) return new Result(FOUND, SRC_TAGS, sylt, false);
@@ -155,18 +170,22 @@ public final class Lyrics {
 
     /** Text of "song.lrc" next to "song.ext", or null. */
     static String readLrc(String path) {
+        File f = sidecar(path);
+        if (f == null) return null;
+        try {
+            return decode(readAll(f));
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
+    }
+
+    private static File sidecar(String path) {
         if (path == null) return null;
         int dot = path.lastIndexOf('.'), slash = path.lastIndexOf('/');
         String base = dot > slash ? path.substring(0, dot) : path;
         for (String ext : new String[] {".lrc", ".LRC", ".Lrc"}) {
             File f = new File(base + ext);
-            if (f.isFile() && f.length() > 0 && f.length() < (1 << 20)) {
-                try {
-                    return decode(readAll(f));
-                } catch (IOException | SecurityException e) {
-                    return null;
-                }
-            }
+            if (f.isFile() && f.length() > 0 && f.length() < (1 << 20)) return f;
         }
         return null;
     }

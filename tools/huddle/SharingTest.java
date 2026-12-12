@@ -33,7 +33,8 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
     private void run() throws Exception {
         File song = File.createTempFile("huddle-source", ".bin");
         File copy = File.createTempFile("huddle-copy", ".bin");
-        HostCore host = new HostCore("Host", "test", (k, w) -> null, this);
+        File lyrics = File.createTempFile("huddle-lyrics", ".lrc");
+        HostCore host = new HostCore("Host", "test", (k, w) -> "lrc".equals(w) ? lyrics : null, this);
         GuestCore guest = new GuestCore("127.0.0.1", host.port(), this);
         try {
             Files.write(song.toPath(), new byte[160001]);
@@ -45,12 +46,18 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
             Link.Dialer path = Link.Tcp.to("127.0.0.1", host.port(), 2000);
             if (guest.upgrade(path, "invalid") || !guest.upgrade(path, keyOnce) || host.members.size() != 1)
                 throw new AssertionError("local link upgrade");
-            TrackInfo track = new TrackInfo("song", "Song", "Artist", "", "bin", 1000, song.length(), false);
-            guest.offer(track, song, null);
+            TrackInfo track = new TrackInfo("song", "Song", "Artist", "", "bin", 1000, song.length(), true);
+            Files.writeString(lyrics.toPath(), "[00:01.00]Test line");
+            guest.offer(track, song, lyrics);
             String key = offered.get(5, TimeUnit.SECONDS).key;
             if (!host.fetchFrom(member, key, "file", copy, null)
                     || Files.mismatch(song.toPath(), copy.toPath()) != -1)
                 throw new AssertionError("guest song transfer");
+            if (!host.fetchFrom(member, key, "lrc", copy, null) || Files.mismatch(lyrics.toPath(), copy.toPath()) != -1)
+                throw new AssertionError("guest lyrics transfer");
+            Files.delete(copy.toPath());
+            if (!guest.fetch(key, "lrc", copy, null) || Files.mismatch(lyrics.toPath(), copy.toPath()) != -1)
+                throw new AssertionError("host lyrics transfer");
             guest.hotspotLost();
             restored.get(5, TimeUnit.SECONDS);
             if (guest.usingHotspot() || guest.upgrade(path, keyOnce))
@@ -59,10 +66,11 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
             guest.sendCmd("pause", 0);
             if (!"pause".equals(command.get(5, TimeUnit.SECONDS)) || member.primed != 123 || member.leadMs != 835)
                 throw new AssertionError("timing or guest control");
-            System.out.println("Hotspot transfer, fallback, speaker timing and pause passed");
+            System.out.println("Hotspot transfer, lyrics in both directions, fallback, speaker timing and pause passed");
         } finally {
             guest.leave();
             host.close();
+            lyrics.delete();
             song.delete();
             copy.delete();
         }

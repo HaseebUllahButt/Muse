@@ -76,6 +76,11 @@ public class LyricsScreen extends FrameLayout {
         this(c, onClose, new PlayerSource());
     }
 
+    /** Preview a song without changing playback. Follow the clock only for this song. */
+    public LyricsScreen(Context c, Runnable onClose, Song song) {
+        this(c, onClose, new PlayerSource(song));
+    }
+
     LyricsScreen(Context c, Runnable onClose, Source source) {
         super(c);
         Ui.init(c);
@@ -364,11 +369,19 @@ public class LyricsScreen extends FrameLayout {
     /** The app's player as the source. */
     private static final class PlayerSource implements Source, Player.Listener {
         private Runnable onTrack, onTick;
+        private final Song preview;
+        PlayerSource() { this(null); }
+        PlayerSource(Song preview) { this.preview = preview; }
 
-        @Override public Song current() { return Player.get().getCurrent(); }
-        @Override public int position() { return Player.get().getPosition(); }
-        @Override public boolean playing() { return Player.get().isPlaying(); }
-        @Override public void seekTo(int ms) { Player.get().seekTo(ms); }
+        private boolean active() {
+            Song now = Player.get().getCurrent();
+            return preview == null || (now != null && preview.path.equals(now.path));
+        }
+
+        @Override public Song current() { return preview == null ? Player.get().getCurrent() : preview; }
+        @Override public int position() { return active() ? Player.get().getPosition() : 0; }
+        @Override public boolean playing() { return active() && Player.get().isPlaying(); }
+        @Override public void seekTo(int ms) { if (active()) Player.get().seekTo(ms); }
 
         @Override public void listen(Runnable onTrack, Runnable onTick) {
             this.onTrack = onTrack;
@@ -378,7 +391,7 @@ public class LyricsScreen extends FrameLayout {
 
         @Override public void unlisten() { Player.get().removeListener(this); }
 
-        @Override public void onTrackChanged(Song s, int direction) { if (onTrack != null) onTrack.run(); }
+        @Override public void onTrackChanged(Song s, int direction) { if (onTrack != null) onTrack.run(); if (onTick != null) onTick.run(); }
         @Override public void onPlayStateChanged(boolean playing) { if (onTick != null) onTick.run(); }
         @Override public void onSeeked(int ms) { if (onTick != null) onTick.run(); }
     }

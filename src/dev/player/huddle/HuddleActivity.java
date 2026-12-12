@@ -374,14 +374,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(px(14), 0, 0, 0);
-        TextView t = text(s.title, 17, WHITE, true);
-        t.setSingleLine(true);
+        TextView t = text(s.label(), 17, WHITE, true);
+        t.setMaxLines(2);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         words.addView(t);
-        TextView a = text(s.artist, 14, GREY, false);
-        a.setSingleLine(true);
-        a.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        words.addView(a);
         r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         c.addView(r);
 
@@ -485,7 +481,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 android.R.style.Theme_Material_NoActionBar);
         private final ListView list = new ListView(HuddleActivity.this);
         private final EditText search = new EditText(HuddleActivity.this);
-        private final TextView mine = tab(), shared = tab();
+        private final TextView mine = tab(), saved = tab(), shared = tab();
         private final TextView empty = text("", 16, GREY, false);
         private final TextView add = button("Add a music folder", false, () -> {
             dismiss();
@@ -493,6 +489,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         });
         private final ArrayList<Song> shown = new ArrayList<>();
         private List<Song> history = huddle.sharedSongs();
+        private boolean inSaved;
         private boolean inRoom = library().isEmpty() && !history.isEmpty();
         private int version = -1;
         private Song current;
@@ -507,7 +504,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             folders.removeAllViews();
             addFolder(null);
             for (String path : people) addFolder(path);
-            strip.setVisibility(!inRoom && !people.isEmpty() ? View.VISIBLE : View.GONE);
+            strip.setVisibility(inSaved && !people.isEmpty() ? View.VISIBLE : View.GONE);
         }
 
         private void addFolder(String path) {
@@ -561,13 +558,15 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             tabs.setBackground(round(CARD2, 22));
             tabs.setPadding(px(3), px(3), px(3), px(3));
             tabs.addView(mine, new LinearLayout.LayoutParams(0, -1, 1));
+            tabs.addView(saved, new LinearLayout.LayoutParams(0, -1, 1));
             tabs.addView(shared, new LinearLayout.LayoutParams(0, -1, 1));
             pane.addView(tabs, matchWrap(0, 0, 0, 12, px(44)));
             strip.setHorizontalScrollBarEnabled(false);
             strip.addView(folders);
             pane.addView(strip, matchWrap(0, 0, 0, 6));
-            mine.setOnClickListener(v -> { inRoom = false; filter(); });
-            shared.setOnClickListener(v -> { inRoom = true; filter(); });
+            mine.setOnClickListener(v -> { inSaved = inRoom = false; filter(); });
+            saved.setOnClickListener(v -> { inRoom = false; inSaved = true; filter(); });
+            shared.setOnClickListener(v -> { inSaved = false; inRoom = true; filter(); });
 
             LinearLayout blank = new LinearLayout(HuddleActivity.this);
             blank.setOrientation(LinearLayout.VERTICAL);
@@ -624,19 +623,21 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         private void filter() {
             List<Song> local = library();
             showFolders();
-            mine.setText("My music  " + local.size());
-            shared.setText("Shared here  " + history.size());
-            for (TextView t : new TextView[]{ mine, shared }) {
-                boolean selected = (t == shared) == inRoom;
+            mine.setText("My music");
+            saved.setText("Shared songs");
+            shared.setText("This Huddle");
+            for (TextView t : new TextView[]{ mine, saved, shared }) {
+                boolean selected = t == (inRoom ? shared : inSaved ? saved : mine);
                 t.setBackground(round(selected ? WHITE : CARD2, 19));
                 t.setTextColor(selected ? BG : GREY);
                 t.setSelected(selected);
             }
             String q = Text.fold(search.getText().toString().trim());
             List<Song> source = inRoom ? history : local;
-            if (!inRoom && folder != null && !local.isEmpty()) {
-                for (dev.player.library.Folder f : Library.get().sharedFolders())
-                    if (f.path.equals(folder)) { source = f.songs; break; }
+            if (inSaved) {
+                source = new ArrayList<>();
+                if (!local.isEmpty()) for (dev.player.library.Folder f : Library.get().sharedFolders())
+                    if (folder == null || f.path.equals(folder)) source.addAll(f.songs);
             }
             shown.clear();
             for (Song s : source) {
@@ -644,8 +645,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                         || s.fileKey.contains(q) || (inRoom && Text.fold(huddle.sharedBy(s)).contains(q))) shown.add(s);
             }
             empty.setText(!source.isEmpty() ? "No matching songs" : inRoom
-                    ? "Songs played in this Huddle will appear here." : "Your music library is empty.");
-            add.setVisibility(!inRoom && local.isEmpty() ? View.VISIBLE : View.GONE);
+                    ? "Songs played in this Huddle will appear here." : inSaved
+                    ? "Songs you save from a Huddle appear here." : "Your music library is empty.");
+            add.setVisibility(!inRoom && !inSaved && local.isEmpty() ? View.VISIBLE : View.GONE);
             notifyDataSetChanged();
             list.setSelection(0);
         }
@@ -670,12 +672,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 words.setPadding(px(13), 0, px(10), 0);
                 for (int line = 0; line < 2; line++) {
                     TextView t = text("", line == 0 ? 16 : 14, line == 0 ? WHITE : GREY, line == 0);
-                    t.setSingleLine(true);
+                    t.setMaxLines(line == 0 ? 2 : 1);
                     t.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     words.addView(t, matchWrap(0, line == 0 ? 0 : 3, 0, 0));
                 }
                 item.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
                 item.addView(text("", 13, GREY, false));
+                ImageButton lyrics = new ImageButton(HuddleActivity.this);
+                lyrics.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+                lyrics.setImageDrawable(Icons.make(HuddleActivity.this, Icons.LYRICS, GREY, 22));
+                lyrics.setFocusable(false);
+                item.addView(lyrics, new LinearLayout.LayoutParams(px(48), px(48)));
             }
             android.widget.ImageView art = (android.widget.ImageView) item.getChildAt(0);
             if (art.getTag() != song) {
@@ -691,11 +698,21 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             LinearLayout words = (LinearLayout) item.getChildAt(1);
             boolean active = current != null && song.path.equals(current.path);
             TextView title = (TextView) words.getChildAt(0);
-            title.setText(song.title);
+            title.setText(song.label());
             title.setTextColor(active ? GOOD : WHITE);
-            ((TextView) words.getChildAt(1)).setText(inRoom
-                    ? huddle.sharedBy(song) + "  ·  " + song.artist : song.artist);
+            TextView sender = (TextView) words.getChildAt(1);
+            sender.setVisibility(inRoom ? View.VISIBLE : View.GONE);
+            sender.setText(inRoom ? huddle.sharedBy(song) : "");
             ((TextView) item.getChildAt(2)).setText(time(song.duration));
+            View lyrics = item.getChildAt(3);
+            lyrics.setVisibility(inSaved || inRoom ? View.VISIBLE : View.GONE);
+            lyrics.setContentDescription("Lyrics for " + song.label());
+            lyrics.setOnClickListener(v -> {
+                android.app.Dialog preview = new android.app.Dialog(HuddleActivity.this,
+                        android.R.style.Theme_Material_NoActionBar);
+                preview.setContentView(new dev.player.lyrics.LyricsScreen(HuddleActivity.this, preview::dismiss, song));
+                preview.show();
+            });
             return item;
         }
     }

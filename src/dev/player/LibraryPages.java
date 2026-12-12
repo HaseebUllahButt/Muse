@@ -608,7 +608,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private void songMenu(Page p, Item it) {
         Song s = it.song;
         LibSheet m = new LibSheet(getContext());
-        m.header(Icons.SONG, s.title, s.artist);
+        m.header(Icons.SONG, s.label(), null);
         art.load(s, 160, m::setHeaderArt);
         List<Song> one = Collections.singletonList(s);
         m.item(LibIcons.PLAY_NEXT, "Play next", () -> actions.playNext(one));
@@ -693,7 +693,8 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     private Runnable onPlayStarted;
-    private java.util.function.Consumer<Song> songPressed;
+    private java.util.function.Consumer<Song> songPressed, openLyrics;
+    public void setOpenLyrics(java.util.function.Consumer<Song> action) { openLyrics = action; }
     private Page launchPage;
     private int launchPos = -1;
     private long launchAt;
@@ -856,7 +857,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             int idx = i;
             Item it = new Item();
             it.song = s;
-            cards.add(new LibHomeHeader.Card(s.title, s.artist, s, () -> {
+            cards.add(new LibHomeHeader.Card(s.label(), "", s, () -> {
                 Player.get().play(new ArrayList<>(recent), idx, Player.CATEGORY_ALBUM);
                 recordSource(RECENT, null);
             }, () -> songMenu(null, it)));
@@ -865,6 +866,10 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
         Stats st = actions.stats();
         h.addTile(LibIcons.RECENT_ADDED, "Recently added", String.valueOf(recent.size()), () -> push(newPage(RECENT, null)));
+        int received = 0;
+        for (Folder f : lib.sharedFolders()) received += f.songs.size();
+        h.addTile(Icons.PEOPLE, "Shared songs", received == 0 ? "" : String.valueOf(received),
+                () -> push(newPage(SHARED, null)));
         h.addTile(Icons.SONG, "All songs", String.valueOf(lib.songs().size()), () -> push(newPage(ALL_SONGS, null)));
         int lists = PlaylistStore.get(c).all().size();
         h.addTile(Icons.PLAYLIST, "Playlists", lists == 0 ? "" : String.valueOf(lists), () -> push(newPage(PLAYLISTS, null)));
@@ -874,10 +879,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         int folders = lib.folders().size();
         if (root != null) h.addTile(Icons.FOLDER, "Folders", String.valueOf(folders),
                 () -> push(newPage(FOLDER, null)));
-        int received = 0;
-        for (Folder f : lib.sharedFolders()) received += f.songs.size();
-        h.addTile(Icons.PEOPLE, "Shared songs", received == 0 ? "" : String.valueOf(received),
-                () -> push(newPage(SHARED, null)));
         h.addTile(LibIcons.MOST_PLAYED, "Most played", "", () -> push(newPage(MOST, null)));
         h.addTile(LibIcons.HISTORY, "Recently played", "", () -> push(newPage(RECENT_PLAYED, null)));
         int q = Player.get().getQueue().size();
@@ -913,7 +914,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     }
 
     private Item songItem(Page p, Song s, String meta) {
-        Row r = new Row(s.title, s.artist, meta != null ? meta : formatTime(s.duration), Row.TRACK, s);
+        Row r = new Row(s.label(), null, meta != null ? meta : formatTime(s.duration), Row.TRACK, s);
         r.id = s.id;
         Item it = new Item();
         it.row = r;
@@ -940,7 +941,11 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private void buildShared(Page p) {
         for (Folder f : Library.get().sharedFolders()) {
             headerRow(p, "From " + f.name);
-            for (Song song : f.songs) songItem(p, song, null).row.scrollLabel = f.name;
+            for (Song song : f.songs) {
+                Row row = songItem(p, song, null).row;
+                row.scrollLabel = f.name;
+                if (openLyrics != null) row.lyrics = () -> openLyrics.accept(song);
+            }
         }
         header(p, "Shared songs", p.songs.isEmpty() ? null : count(p.songs.size()) + " · " + totalTime(p.songs));
         if (p.songs.isEmpty()) {
@@ -1174,7 +1179,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         LibPageHeader h = header(p, "Queue", q.isEmpty() ? null : count(q.size()) + " · " + totalTime(q));
         for (int i = 0; i < q.size(); i++) {
             Song s = q.get(i);
-            Row r = new Row(s.title, s.artist, formatTime(s.duration), Row.TRACK, s);
+            Row r = new Row(s.label(), null, formatTime(s.duration), Row.TRACK, s);
             r.id = i;
             r.handle = true;
             Item it = new Item();
