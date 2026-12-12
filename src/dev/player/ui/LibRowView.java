@@ -62,7 +62,8 @@ final class LibRowView extends android.widget.FrameLayout {
         row = r;
         if (r.lyrics != null && lyrics == null) {
             lyrics = new android.widget.ImageButton(getContext());
-            lyrics.setImageDrawable(Icons.make(getContext(), Icons.LYRICS, Ui.TEXT_SECONDARY, 22));
+            lyrics.setImageResource(dev.player.R.drawable.muse_lyrics);
+            lyrics.setColorFilter(Ui.TEXT_SECONDARY);
             lyrics.setBackgroundResource(android.R.drawable.list_selector_background);
             lyrics.setFocusable(false);
             lyrics.setOnClickListener(v -> { if (row.lyrics != null) row.lyrics.run(); });

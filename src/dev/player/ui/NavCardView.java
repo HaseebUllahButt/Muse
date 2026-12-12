@@ -1,5 +1,6 @@
 package dev.player.ui;
 
+import dev.player.R;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -24,18 +25,10 @@ import android.view.ViewOutlineProvider;
 import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 
-/**
- * Floating bottom nav card (spec 6.1, 6.2, 2.6): a 4-button row and, above it, the mini player row with a swipe pager.
- * The view is always as tall as the two-row card (96 dp); with setMiniVisible(0) the visible card shrinks to one row
- * and the empty space above lets touches through. Add it with layoutParams(): 8 dp side and bottom margins.
- */
+/** The mini player and its swipe gestures. */
 public class NavCardView extends View {
-    public static final int NAV_LIBRARY = 0, NAV_EQ = 1, NAV_SEARCH = 2, NAV_MENU = 3;
-
     /** User actions. */
     public interface Listener {
-        /** A bottom button was tapped (NAV_LIBRARY, NAV_EQ, NAV_SEARCH, NAV_MENU). */
-        void onNavButton(int which);
         /** Mini row tapped: open the player. */
         void onMiniTap();
         /** Mini row long-pressed: open the current track's category list. */
@@ -72,17 +65,16 @@ public class NavCardView extends View {
     private static final int[] IDLE = {android.R.attr.state_enabled};
     private static final LinearInterpolator LINEAR = new LinearInterpolator();
     private static final long ICON_IN_MS = 150, ICON_OUT_MS = 250;
-    private static final int T_NONE = 0, T_BUTTON = 1, T_PLAY = 2, T_MINI = 3, T_PAGER = 4, T_EXPAND = 5, T_IGNORE = 6;
+    private static final int T_NONE = 0, T_PLAY = 2, T_MINI = 3, T_PAGER = 4, T_EXPAND = 5, T_IGNORE = 6;
 
     // sizes (phone bucket)
-    private final float rowH = Ui.dp(52), miniH = Ui.dp(48), overlap = Ui.dp(4), radius = Ui.dp(28);
+    private final float rowH = Ui.dp(58), miniH = Ui.dp(58), overlap = 0, radius = Ui.dp(14);
     private final float fullH = miniH + rowH - overlap;
-    private final int navIconPx = Ui.dpi(32);
-    private final float miniPadLeft = Ui.dp(6), artMargin = Ui.dp(10), artSize = Ui.dp(36), artR = Ui.dp(12);
+    private final float miniPadLeft = Ui.dp(6), artMargin = 0, artSize = Ui.dp(44), artR = Ui.dp(7);
     private final float textGap = Ui.dp(10), textRight = Ui.dp(64);
-    private final float playW = Ui.dp(60), playH = Ui.dp(48), playRight = Ui.dp(3);
+    private final float playW = Ui.dp(46), playH = Ui.dp(48), playRight = Ui.dp(3);
     /** [proposed] Play/pause glyph size in the mini row. */
-    private final int playIconPx = Ui.dpi(28);
+    private final int playIconPx = Ui.dpi(23);
     private final float pillPadH = Ui.dp(16), pillPadV = Ui.dp(4), pillR = Ui.dp(24);
 
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -93,9 +85,7 @@ public class NavCardView extends View {
     private final TextPaint pillText = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF(), artRect = new RectF();
 
-    private final Icons.IconDrawable[] navIcons = new Icons.IconDrawable[4];
-    private final RippleDrawable[] navRipples = new RippleDrawable[4];
-    private final Icons.IconDrawable playIcon, pauseIcon, songIcon;
+    private final Drawable playIcon, pauseIcon, songIcon;
     private final RippleDrawable playRipple, miniRipple;
 
     /** Pages for offsets -1, 0, +1. */
@@ -116,7 +106,7 @@ public class NavCardView extends View {
     // touch
     private final int slop, minFling, maxFling;
     private VelocityTracker vt;
-    private int touch = T_NONE, button = -1;
+    private int touch = T_NONE;
     private float downX, downY, lastX;
     private boolean longFired;
     private String pillLabel;
@@ -140,17 +130,25 @@ public class NavCardView extends View {
         void set(String t, String a, Bitmap b) { title = t; artist = a; art.setBitmap(b); exists = true; }
     }
 
+    private float progress;
+    private final Paint black = new Paint();
+    public void setProgress(float value) {
+        progress = value;
+        if (miniFrac > 0) invalidate();
+    }
+
     public NavCardView(Context c) {
         super(c);
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
         minFling = ViewConfiguration.get(c).getScaledMinimumFlingVelocity();
         maxFling = ViewConfiguration.get(c).getScaledMaximumFlingVelocity();
 
-        bg.setColor(Ui.NAV_CARD);
-        titlePaint.setTextSize(Ui.dp(13));
+        bg.setColor(0xFF151515);
+        titlePaint.setTextSize(Ui.dp(15));
+        titlePaint.setTypeface(Typeface.DEFAULT_BOLD);
         titlePaint.setColor(Ui.TEXT_PRIMARY);
         artistPaint.setTextSize(Ui.dp(12));
-        artistPaint.setColor(Ui.TEXT_PRIMARY);
+        artistPaint.setColor(Ui.TEXT_SECONDARY);
         noArt.setColor(Ui.NO_ART_BG);
         pillBg.setColor(0xFF000000);
         pillText.setTextSize(Ui.dp(11.5f));
@@ -158,16 +156,9 @@ public class NavCardView extends View {
         pillText.setColor(Ui.TEXT_PRIMARY);
         pillText.setTextAlign(Paint.Align.CENTER);
 
-        int[] types = {Icons.LIBRARY, Icons.EQ, Icons.SEARCH, Icons.MENU};
         ColorStateList rc = ColorStateList.valueOf(Ui.RIPPLE);
-        for (int i = 0; i < 4; i++) {
-            navIcons[i] = Icons.make(c, types[i], Ui.TEXT_PRIMARY, 32);
-            navRipples[i] = new RippleDrawable(rc, null, null); // unbounded, clipped by the card
-            navRipples[i].setRadius(Math.round(Ui.dp(28)));
-            navRipples[i].setCallback(this);
-        }
-        playIcon = Icons.make(c, Icons.PLAY, Ui.TEXT_PRIMARY, 28);
-        pauseIcon = Icons.make(c, Icons.PAUSE, Ui.TEXT_PRIMARY, 28);
+        playIcon = c.getDrawable(R.drawable.muse_play).mutate();
+        pauseIcon = c.getDrawable(R.drawable.muse_pause).mutate();
         songIcon = Icons.make(c, Icons.SONG, Ui.TEXT_DISABLED, 20);
         GradientDrawable playMask = new GradientDrawable();
         playMask.setColor(0xFFFFFFFF);
@@ -202,7 +193,7 @@ public class NavCardView extends View {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         int m = Ui.dpi(8);
-        lp.setMargins(m, 0, m, m + extraBottomPx);
+        lp.setMargins(m, 0, m, extraBottomPx);
         return lp;
     }
 
@@ -286,12 +277,6 @@ public class NavCardView extends View {
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        float bt = h - rowH, cw = w / 4f;
-        for (int i = 0; i < 4; i++) {
-            int cx = Math.round(cw * (i + 0.5f)), cy = Math.round(bt + rowH / 2f);
-            navIcons[i].setBounds(cx - navIconPx / 2, cy - navIconPx / 2, cx - navIconPx / 2 + navIconPx, cy - navIconPx / 2 + navIconPx);
-            navRipples[i].setBounds(Math.round(cw * i), Math.round(bt), Math.round(cw * (i + 1)), h);
-        }
         int pl = Math.round(w - playRight - playW), pt = Math.round((miniH - playH) / 2f);
         playRipple.setBounds(pl, pt, Math.round(pl + playW), Math.round(pt + playH));
         int px = Math.round(pl + playW / 2f - playIconPx / 2f), py = Math.round(miniH / 2f - playIconPx / 2f);
@@ -320,7 +305,6 @@ public class NavCardView extends View {
 
     @Override protected boolean verifyDrawable(Drawable who) {
         if (who == playRipple || who == miniRipple) return true;
-        for (Drawable d : navRipples) if (d == who) return true;
         return super.verifyDrawable(who);
     }
 
@@ -328,7 +312,6 @@ public class NavCardView extends View {
         super.jumpDrawablesToCurrentState();
         playRipple.jumpToCurrentState();
         miniRipple.jumpToCurrentState();
-        for (Drawable d : navRipples) d.jumpToCurrentState();
     }
 
     // ---------------- drawing ----------------
@@ -336,12 +319,12 @@ public class NavCardView extends View {
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         float top = cardTop();
-        c.drawRect(0, top, w, h, bg);
-        if (miniFrac > 0.004f) drawMini(c, w);
-        for (int i = 0; i < 4; i++) {
-            navRipples[i].draw(c);
-            navIcons[i].draw(c);
+        c.drawRect(0, top, w, h, black);
+        if (miniFrac > 0) {
+            c.drawRoundRect(0, top, w, buttonTop(), radius, radius, bg);
+            c.drawRect(Ui.dp(7), buttonTop() - Ui.dp(2), Math.max(Ui.dp(7), w * progress), buttonTop(), titlePaint);
         }
+        if (miniFrac > 0.004f) drawMini(c, w);
     }
 
     private void drawMini(Canvas c, int w) {
@@ -564,9 +547,7 @@ public class NavCardView extends View {
                     postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                 }
             } else {
-                button = Math.min(3, Math.max(0, (int) (x / (getWidth() / 4f))));
-                touch = T_BUTTON;
-                press(navRipples[button], x, y);
+                return false;
             }
             return true;
         }
@@ -587,11 +568,9 @@ public class NavCardView extends View {
                     lastX = x;
                 } else if (touch == T_EXPAND) {
                     if (listener != null) listener.onExpandProgress(Ease.clamp((downY - y) / expandDist(), 0, 1));
-                } else if ((touch == T_BUTTON || touch == T_PLAY) && past) {
-                    unpress(touch == T_PLAY ? playRipple : navRipples[button]);
+                } else if (touch == T_PLAY && past) {
+                    unpress(playRipple);
                     touch = T_IGNORE;
-                } else if (touch == T_BUTTON) {
-                    navRipples[button].setHotspot(x, y);
                 }
                 return true;
             }
@@ -607,10 +586,6 @@ public class NavCardView extends View {
                     case T_PLAY:
                         unpress(playRipple);
                         if (listener != null) listener.onMiniToggle();
-                        break;
-                    case T_BUTTON:
-                        unpress(navRipples[button]);
-                        if (listener != null) listener.onNavButton(button);
                         break;
                     case T_PAGER:
                         release(Math.abs(vx) >= minFling ? vx : 0);
@@ -631,7 +606,6 @@ public class NavCardView extends View {
                 removeCallbacks(longPress);
                 unpress(miniRipple);
                 unpress(playRipple);
-                if (button >= 0) unpress(navRipples[button]);
                 if (touch == T_PAGER) release(0);
                 else if (touch == T_EXPAND && listener != null) listener.onExpandRelease(false);
                 touch = T_NONE;

@@ -26,7 +26,7 @@ public class PanelFrame extends FrameLayout {
 
     public PanelFrame(Context c, String titleText, Runnable onClose) {
         super(c);
-        setBackgroundColor(Ui.PANEL_BG);
+        setBackgroundColor(0xFF000000);
         setClickable(true); // keep touches off the views below
 
         LinearLayout col = new LinearLayout(c);
@@ -56,7 +56,7 @@ public class PanelFrame extends FrameLayout {
         col.addView(bar, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(64)));
 
         scroll = new ScrollView(c);
-        scroll.setClipToPadding(false);
+        scroll.setClipToPadding(true);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         body = new LinearLayout(c);

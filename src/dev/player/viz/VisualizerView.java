@@ -65,7 +65,7 @@ public final class VisualizerView extends View implements Player.Listener {
     /** Smoothing time constants in seconds: quick rise, slower fall. */
     private static final float ATTACK_S = 0.045f, DECAY_S = 0.24f, LEVEL_DECAY_S = 0.35f, AGC_S = 2.5f;
     private static final int BAR_HALF = 18, RING_HALF = 40, WAVE_PTS = 72;
-    private static final String PERMISSION_LINE = "To move with the music, Crate needs audio access. Nothing is recorded.";
+    private static final String PERMISSION_LINE = "To move with the music, Muse needs audio access. Nothing is recorded.";
 
     private final Player player = Player.get();
     private final SharedPreferences prefs;

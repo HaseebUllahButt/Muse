@@ -39,7 +39,7 @@ public class LibraryListView extends FrameLayout {
     public static class Row {
         /** Art shapes: track (18 dp radius), album (8 dp), circle (artists, genres...). */
         public static final int TRACK = 0, ALBUM = 1, CIRCLE = 2;
-        /** Row sizes: normal 96 dp with art, small 56 dp with 32 dp art, text-only 64 dp. */
+        /** Row sizes: normal 70 dp with art, small 56 dp with 32 dp art, text-only 64 dp. */
         public static final int NORMAL = 0, SMALL = 1, TEXT_ONLY = 2;
 
         public String title, subtitle, meta;

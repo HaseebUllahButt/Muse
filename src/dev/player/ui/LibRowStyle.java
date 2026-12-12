@@ -10,10 +10,10 @@ final class LibRowStyle {
     static final int TYPE_NORMAL = 0, TYPE_SMALL = 1, TYPE_TEXT = 2, TYPE_HEADER = 3, TYPE_COUNT = 4;
 
     final Context ctx;
-    final int hNormal = Ui.dpi(96), hSmall = Ui.dpi(56), hText = Ui.dpi(64), hHeader = Ui.dpi(32);
+    final int hNormal = Ui.dpi(70), hSmall = Ui.dpi(56), hText = Ui.dpi(64), hHeader = Ui.dpi(32);
 
     // normal row
-    final float artNormal = Ui.dp(80), artLeftNormal = Ui.dp(12), artGapNormal = Ui.dp(20), metaTop = Ui.dp(5);
+    final float artNormal = Ui.dp(52), artLeftNormal = Ui.dp(18), artGapNormal = Ui.dp(12), metaTop = Ui.dp(2);
     // small row
     final float artSmall = Ui.dp(32), artLeftSmall = Ui.dp(16), metaRightSmall = Ui.dp(28);
     /** [proposed] Text gap after the 32 dp art in small rows. */
@@ -24,17 +24,17 @@ final class LibRowStyle {
     final float textRight = Ui.dp(28);
     final float numW;
 
-    final float rTrack = Ui.dp(18), rAlbum = Ui.dp(8), rSmall = Ui.dp(8);
+    final float rTrack = Ui.dp(9), rAlbum = Ui.dp(8), rSmall = Ui.dp(8);
 
     // now-playing background
-    final float npLeft = Ui.dp(4), npTopBottom = Ui.dp(1), npRight = Ui.dp(14), npRadius = Ui.dp(28);
+    final float npLeft = Ui.dp(4), npTopBottom = Ui.dp(1), npRight = Ui.dp(14), npRadius = Ui.dp(14);
 
     final TextPaint title = text(16.5f * 0.9f, true, Ui.TEXT_PRIMARY);
     final TextPaint sub = text(14.5f * 0.9f, false, Ui.TEXT_SECONDARY);
     final TextPaint meta = text(11f * 0.9f, true, Ui.TEXT_META);
-    final TextPaint titleS = text(16.5f * 0.85f, true, Ui.TEXT_PRIMARY);
+    final TextPaint titleS = text(16f, false, Ui.TEXT_PRIMARY);
     final TextPaint subS = text(14.5f * 0.85f, false, Ui.TEXT_SECONDARY);
-    final TextPaint metaS = text(11f * 0.85f, true, Ui.TEXT_META);
+    final TextPaint metaS = text(12f, false, Ui.TEXT_META);
     final TextPaint num = text(14.5f * 0.85f, false, Ui.TEXT_META);
     /** [proposed] Section separator text. */
     final TextPaint header = text(13f, true, Ui.TEXT_SECONDARY);
@@ -55,7 +55,7 @@ final class LibRowStyle {
         ctx = c;
         numW = Ui.sp(c, 28);
         num.setTextAlign(Paint.Align.CENTER);
-        np.setColor(Ui.NOW_PLAYING_ROW);
+        np.setColor(0xFF151515);
         noArt.setColor(Ui.NO_ART_BG);
         shadow.setColor(Ui.NO_ART_BG);
         // elevation 2 dp, drawn as a soft shadow (hardware-accelerated shadow layers work on API 28+)

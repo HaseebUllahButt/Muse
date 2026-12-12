@@ -31,7 +31,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
 
-import dev.player.audio.ColorExtractor;
 import dev.player.audio.WaveformExtractor;
 import dev.player.library.Album;
 import dev.player.library.ArtLoader;
@@ -40,27 +39,19 @@ import dev.player.library.Library;
 import dev.player.library.Song;
 import dev.player.playback.Player;
 import dev.player.settings.SettingsScreen;
-import dev.player.ui.BlurBackgroundView;
 import dev.player.ui.CoverPagerView;
 import dev.player.ui.DarkMenu;
 import dev.player.ui.Ease;
 import dev.player.ui.HintToast;
 import dev.player.ui.Icons;
 import dev.player.ui.NavCardView;
+import dev.player.ui.TabBar;
 import dev.player.ui.Ui;
 import dev.player.ui.WaveBlockView;
 
-/**
- * The whole app UI in one container: blurred background, player scene, library scene, the
- * floating nav card, full-screen panels and popups. scene 0 = player, 1 = library.
- *
- * Hook methods for features built on other branches (the lead swaps in the real calls at merge):
- * {@link #openEq()}, {@link #openSleepTimer()}, {@link #sleepTimerRemainingMs()}, {@link #openLyrics()},
- * {@link #hasLyrics(Song, Consumer)}, {@link #isLiked(Song)}, {@link #toggleLike(Song)}, {@link #openSearch()},
- * {@link #metaLineFor(Song, Consumer)}, and MainActivity.pickMusicFolder().
- */
+/** Player, library and full-screen panels. Scene 0 is Playing, scene 1 is Library. */
 public class MainScreen extends FrameLayout implements Player.Listener {
-    private static final int BG_ART_PX = 256, MINI_ART_PX = 144;
+    private static final int MINI_ART_PX = 144;
     private static final long NEIGHBOUR_DELAY_MS = 700, NEXT_WAVE_DELAY_MS = 4000;
     private static final long SCENE_IN_MS = 500, SCENE_OUT_MS = 250, PANEL_IN_MS = 350, PANEL_OUT_MS = 200;
     private static final String[] REPEAT_HINTS = {"Repeat off", "Repeat all", "Repeat one"};
@@ -68,13 +59,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final Player player = Player.get();
     private final ArtLoader art;
     private final WaveformExtractor waves;
-    private final ColorExtractor colors = new ColorExtractor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = this::onPrefChanged;
     private final dev.player.fx.SleepTimer.Listener sleepListener = this::updateSleepChip;
 
-    private final BlurBackgroundView blur;
     private final View libraryShade, statusScrim;
     private final LinearLayout playerLayer;
     private final View coverSpace;
@@ -83,32 +72,33 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final EmptyState empty;
     private final LinearLayout buttons;
     private final SlotButton shuffleBtn, repeatBtn, likeBtn, sleepBtn;
-    private final TextView counter, meta;
+    private final TextView title, artist, room;
+    private final ImageView play;
+    private final dev.player.huddle.Huddle.Listener roomListener = this::refreshRoom;
     private final WaveBlockView wave;
     private final LibraryPages library;
     private final NavCardView nav;
+    private final TabBar tabs;
     private final HintToast hint;
     private final FrameLayout panelHost;
     private final View panelScrim;
     private final ArrayList<View> panels = new ArrayList<>();
     private DarkMenu menu;
     private View permissionView;
-    private boolean folderStep, lyricsOk;
+    private boolean folderStep;
 
     private float scene;
-    private ValueAnimator sceneAnim, playStateAnim;
+    private ValueAnimator sceneAnim;
     private boolean swipeChange; // the next onTrackChanged came from a swipe, the pager already moved
     /**
      * Track index the user swiped to, waiting for the cover to settle (-1 = none). Opening a song blocks the
      * main thread for tens of ms, so it starts once the covers are still instead of stalling the settle.
      */
     private int pendingSwipe = -1;
-    private long trackChangedAt;
     private int statusTop, navBottom, coverH, debugShrink;
-    private boolean artTopLight, fileMissing, layersOn;
+    private boolean fileMissing, layersOn;
     private final RectF r0 = new RectF(), r1 = new RectF(), launchRect = new RectF();
     private boolean launchFromRow; // the running scene change grows the cover out of a list row
-    private float pageOffset; // the cover pager's offset from the current song while it moves
 
     public MainScreen(Context c) {
         super(c);
@@ -117,9 +107,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         waves = new WaveformExtractor(c);
         prefs = Prefs.get(c);
         setBackgroundColor(0xFF000000);
-
-        blur = new BlurBackgroundView(c);
-        addView(blur, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         libraryShade = new View(c);
         libraryShade.setBackgroundColor(0xFF000000);
@@ -133,54 +120,90 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         playerLayer.setClipToPadding(false);
         addView(playerLayer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
+        LinearLayout header = row(c);
+        header.setPadding(Ui.dpi(14), 0, Ui.dpi(20), 0);
+        header.addView(icon(R.drawable.muse_down, "Library", 24, () -> selectTab(TabBar.LIBRARY)), square(48));
+        TextView heading = label(c, "Now playing", 15, Ui.TEXT_PRIMARY, true);
+        heading.setGravity(Gravity.CENTER);
+        heading.setOnClickListener(v -> showAppMenu());
+        header.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
+        room = label(c, "", 14, Ui.TEXT_PRIMARY, true);
+        room.setGravity(Gravity.CENTER);
+        room.setPadding(Ui.dpi(9), 0, Ui.dpi(12), 0);
+        room.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_huddle, 0, 0, 0);
+        room.setCompoundDrawablePadding(Ui.dpi(3));
+        room.setBackground(Ui.ripple(0xFF181818, 18));
+        room.setOnClickListener(v -> selectTab(TabBar.HUDDLE));
+        header.addView(room, new LinearLayout.LayoutParams(-2, Ui.dpi(34)));
+        playerLayer.addView(header, new LinearLayout.LayoutParams(-1, Ui.dpi(60)));
+        dev.player.huddle.Huddle.get(c).addListener(roomListener);
+        refreshRoom();
+
         coverSpace = new View(c); // the cover itself floats above the nav card so it can fly into the mini player
         playerLayer.addView(coverSpace, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(360)));
 
-        buttons = new LinearLayout(c);
-        buttons.setGravity(Gravity.CENTER);
-        buttons.setPadding(Ui.dpi(8), 0, Ui.dpi(8), 0);
-        buttons.setClipChildren(false);
+        LinearLayout details = row(c);
+        details.setPadding(Ui.dpi(22), 0, Ui.dpi(15), 0);
+        LinearLayout names = new LinearLayout(c);
+        names.setOrientation(LinearLayout.VERTICAL);
+        title = label(c, "", 24, Ui.TEXT_PRIMARY, true);
+        title.setLetterSpacing(-.035f);
+        artist = label(c, "", 16, Ui.TEXT_SECONDARY, false);
+        for (TextView text : new TextView[]{title, artist}) {
+            text.setSingleLine();
+            text.setEllipsize(TextUtils.TruncateAt.END);
+            text.setIncludeFontPadding(false);
+            names.addView(text);
+        }
+        names.setOnClickListener(v -> showTrackMenu(false));
+        details.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        playerLayer.addView(details, new LinearLayout.LayoutParams(-1, Ui.dpi(66)));
+
+        wave = new WaveBlockView(c, player::seekTo);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, Ui.dpi(62));
+        wlp.leftMargin = wlp.rightMargin = Ui.dpi(22);
+        playerLayer.addView(wave, wlp);
+
+        buttons = row(c);
+        buttons.setPadding(Ui.dpi(10), 0, Ui.dpi(10), 0);
         shuffleBtn = slot(Icons.SHUFFLE, "Shuffle", v -> {
             player.setShuffle(!player.getShuffle());
             hint(player.getShuffle() ? "Shuffle on" : "Shuffle off", Icons.SHUFFLE);
         });
+        buttons.addView(skip(false), flexible());
+        play = icon(R.drawable.muse_play, "Play", 36, () -> {
+            if (player.getCurrent() == null) return;
+            if (fileMissing) hint("This song’s file is missing", Icons.WARNING);
+            player.toggle();
+        });
+        play.setColorFilter(0xFF000000);
+        play.setBackground(Ui.ripple(0xFFFFFFFF, 36));
+        play.setOnLongClickListener(v -> {
+            player.pause(); player.seekTo(0); hint("Stopped", Icons.PAUSE); return true;
+        });
+        buttons.addView(play, square(68));
+        buttons.addView(skip(true), flexible());
         repeatBtn = slot(Icons.REPEAT, "Repeat", v -> {
             int r = player.cycleRepeat();
             hint(REPEAT_HINTS[Math.max(0, Math.min(2, r))], r == Player.REPEAT_ONE ? Icons.REPEAT_ONE : Icons.REPEAT);
         });
         likeBtn = slot(Icons.HEART, "Like", v -> onLikeTapped());
         sleepBtn = slot(Icons.SLEEP, "Sleep timer", v -> openSleepTimer());
-        playerLayer.addView(buttons, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(36)));
+        details.addView(sleepBtn, new LinearLayout.LayoutParams(-2, Ui.dpi(40)));
+        details.addView(likeBtn, square(48));
+        playerLayer.addView(buttons, new LinearLayout.LayoutParams(-1, Ui.dpi(82)));
 
-        counter = pillText(c, 12);
-        counter.setFontFeatureSettings("tnum");
-        counter.setPadding(Ui.dpi(8), Ui.dpi(2), Ui.dpi(8), Ui.dpi(2));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        clp.gravity = Gravity.CENTER_HORIZONTAL;
-        clp.topMargin = Ui.dpi(4);
-        playerLayer.addView(counter, clp);
-        counter.setVisibility(GONE); // minimal: no "3 / 120" counter
-
-        wave = new WaveBlockView(c);
-        wave.setListener(new WaveListener());
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f);
-        wlp.bottomMargin = Ui.dpi(24);
-        playerLayer.addView(wave, wlp);
-
-        meta = pillText(c, 10);
-        meta.setAllCaps(true);
-        meta.setMaxLines(1);
-        meta.setEllipsize(TextUtils.TruncateAt.END);
-        meta.setMaxWidth(Ui.dpi(300));
-        meta.setLetterSpacing(0.04f);
-        meta.setCompoundDrawablePadding(Ui.dpi(4));
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        mlp.gravity = Gravity.CENTER_HORIZONTAL;
-        mlp.bottomMargin = Ui.dpi(4);
-        playerLayer.addView(meta, mlp);
+        LinearLayout tools = row(c);
+        tools.setPadding(Ui.dpi(24), 0, Ui.dpi(24), 0);
+        tools.addView(tool(R.drawable.muse_lyrics, "Lyrics", Gravity.START, this::openLyrics), flexible());
+        tools.addView(tool(R.drawable.muse_eq, "Sound", Gravity.CENTER, this::openEq), flexible());
+        tools.addView(tool(R.drawable.muse_queue, "Queue", Gravity.END, this::openQueue), flexible());
+        playerLayer.addView(tools, new LinearLayout.LayoutParams(-1, Ui.dpi(48)));
 
         // ---- library scene ----
         library = new LibraryPages(c);
+        library.settings = this::openSettings;
+        library.appMenu = this::showAppMenu;
         // Tapping a song opens the player: the cover grows out of the tapped row's art.
         library.setOnPlayStarted(() -> {
             boolean fromRow = scene > 0.5f && library.takeLaunchRect(this, launchRect);
@@ -215,9 +238,14 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         nav.setSource(new CoverSource());
         nav.setListener(new NavListener());
         addView(nav, NavCardView.layoutParams(0));
+        tabs = new TabBar(c, TabBar.PLAYING, this::selectTab);
+        tabs.setTranslationZ(Ui.dp(1.5f));
+        addView(tabs, new LayoutParams(-1, -2, Gravity.BOTTOM));
 
         // ---- the cover, above the nav card (it flies into the mini player) ----
         cover = new CoverPagerView(c);
+        cover.setOverlayFade(0);
+        cover.setButtonsVisible(false);
         cover.setSource(new CoverSource());
         cover.setListener(new CoverListener());
         cover.setPivotX(0);
@@ -274,7 +302,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         dev.player.fx.SleepTimer.get(getContext()).removeListener(sleepListener);
         player.stopSeek();
         waves.shutdown();
-        colors.shutdown();
+        dev.player.huddle.Huddle.get(getContext()).removeListener(roomListener);
     }
 
     // ---- Player screen gestures (anywhere, not only on the cover) ----
@@ -449,7 +477,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     /** Opens the library on its search page with the keyboard up. */
     public void openSearch() { openLibrary(library::showSearch); }
 
-    /** The small line under the wave, e.g. "FLAC 44.1 kHz 24 bit" (from the tag reader), on the main thread. */
+    /** File details for the song menu. */
     public void metaLineFor(Song s, Consumer<String> cb) {
         String quick = basicMetaLine(s);
         dev.player.tags.TagReader.formatLine(s, line -> cb.accept(line == null || line.isEmpty() ? quick : line));
@@ -701,7 +729,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     }
 
     /** Opens the settings page. */
-    public void openSettings() { showPanel(new SettingsScreen(getContext(), this::closePanel)); }
+    public void openSettings() { showPanel(new SettingsScreen(getContext(), this::closePanel, this::openEq, this::openSleepTimer)); }
 
     // =====================================================================================
     // First launch: permission screen
@@ -711,8 +739,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void showPermissionScreen(boolean blocked, Runnable onAllow) {
         folderStep = false;
         showWelcome(Icons.SONG, "Welcome to Player", blocked
-                ? "Crate needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
-                : "To play your songs, Crate needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
+                ? "Muse needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
+                : "To play your songs, Muse needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
                 blocked ? "Open app settings" : "Allow access to music", onAllow, null, null);
     }
 
@@ -720,7 +748,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void showFolderStep(Runnable onPick, Runnable onLater) {
         folderStep = true;
         showWelcome(Icons.FOLDER, "Choose your music folder",
-                "Pick the folder where your songs live. Crate will only show music from there. You can add more folders later in Settings.",
+                "Pick the folder where your songs live. Muse will only show music from there. You can add more folders later in Settings.",
                 "Choose folder", onPick, "Not now", onLater);
     }
 
@@ -813,30 +841,37 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void applyInsets() {
         int h = getHeight(), w = getWidth();
-        playerLayer.setPadding(0, statusTop, 0, Ui.dpi(58 + 8) + navBottom + debugShrink);
+        playerLayer.setPadding(0, statusTop, 0, Ui.dpi(58) + navBottom + debugShrink);
         LayoutParams nlp = NavCardView.layoutParams(navBottom);
         nav.setLayoutParams(nlp);
+        tabs.setPadding(Ui.dpi(10), 0, Ui.dpi(10), navBottom);
         LayoutParams hl = (LayoutParams) hint.getLayoutParams();
         hl.bottomMargin = navBottom + Ui.dpi(100 + 16);
         hint.setLayoutParams(hl);
-        library.setInsets(statusTop, navBottom, Ui.dpi(100 + 8));
+        library.setInsets(statusTop, navBottom, Ui.dpi(122));
         nav.setExpandDistance(h > 0 ? h / 2 : Ui.dpi(400));
         statusScrim.getLayoutParams().height = Math.round(statusTop * 1.6f);
         statusScrim.requestLayout();
         if (w <= 0 || h <= 0) return;
-        // Cover square (spec 1.2): min(width, room left after the controls); shrink on short screens so
-        // the buttons row, counter, wave with its play button, and meta line always fit. Never below 130 dp.
-        int content = h - statusTop - Ui.dpi(58 + 8) - navBottom - debugShrink;
-        int controls = Ui.dpi(36 + 22 + 4 + 16 + 96 + 24 + 22);
-        int size = Math.max(Ui.dpi(130), Math.min(w, content - controls));
-        if (size != coverH || ((LayoutParams) cover.getLayoutParams()).topMargin != statusTop) {
+        int top = statusTop + Ui.dpi(60);
+        int available = h - top - navBottom - debugShrink - Ui.dpi(58 + 66 + 62 + 82 + 48);
+        int size = Math.max(Ui.dpi(100), Math.min(Math.round(.82f * w) + Ui.dpi(16), available));
+        int gap = Math.max(0, available - size);
+        // On tall phones share the extra space between the cover, timeline and controls.
+        int above = gap / 4;
+        top += above;
+        ((LinearLayout.LayoutParams) wave.getLayoutParams()).topMargin = gap / 8;
+        ((LinearLayout.LayoutParams) buttons.getLayoutParams()).topMargin = gap / 8;
+        ((LinearLayout.LayoutParams) buttons.getLayoutParams()).bottomMargin = gap / 6;
+        buttons.requestLayout();
+        if (size != coverH || ((LayoutParams) cover.getLayoutParams()).topMargin != top) {
             coverH = size;
-            coverSpace.getLayoutParams().height = size;
+            coverSpace.getLayoutParams().height = size + above;
             coverSpace.requestLayout();
             for (View v : new View[] {cover, empty}) {
                 LayoutParams lp = (LayoutParams) v.getLayoutParams();
                 lp.height = size;
-                lp.topMargin = statusTop;
+                lp.topMargin = top;
                 v.setLayoutParams(lp);
             }
         }
@@ -913,18 +948,13 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         // The cover hands over to the mini art near the end of the trip.
         float hand = Ease.clamp((t - 0.6f) / 0.35f, 0, 1);
         cover.setAlpha(1 - hand);
-        cover.setOverlayFade(1 - Ease.clamp(t * 3f, 0, 1));
         cover.setVisibility(t >= 1f ? INVISIBLE : VISIBLE);
         nav.setMiniArtAlpha(t >= 1f || launchFromRow ? 1f : hand);
     }
 
-    /**
-     * Alpha and scale of the controls under the cover for the scene (in the library they shrink to
-     * 0.75 and hide, spec 3.4) and the play state (counter and meta: 0.95 paused, 1 playing).
-     */
     private void applyFades() {
-        float t = scene;
-        float fa = Ease.clamp(1 - t * 2.2f, 0, 1), fs = 1 - 0.25f * t, ps = fs * (0.95f + 0.05f * playFrac);
+        float fa = Ease.clamp(1 - scene * 2.2f, 0, 1), fs = 1 - 0.25f * scene;
+        playerLayer.setAlpha(fa);
         boolean none = player.getCurrent() == null;
         buttons.setAlpha(fa * (none ? 0.35f : 1f));
         buttons.setScaleX(fs);
@@ -932,21 +962,14 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         wave.setAlpha(fa * (none ? 0.35f : 1f));
         wave.setScaleX(fs);
         wave.setScaleY(fs);
-        counter.setAlpha(fa);
-        counter.setScaleX(ps);
-        counter.setScaleY(ps);
-        if (!wave.isSeeking()) {
-            meta.animate().cancel();
-            meta.setAlpha(fa);
-            meta.setScaleX(ps);
-            meta.setScaleY(ps);
-        }
     }
 
     /** Animates to the player (0, 500 ms) or the library (1, 250 ms), decelerate(2). */
     private void animateScene(float target) {
         if (sceneAnim != null) sceneAnim.cancel();
+        if (target == 0 && library.searching()) library.hideKeyboard();
         launchFromRow = false;
+        tabs.select(target == 0 ? TabBar.PLAYING : library.searching() ? TabBar.SEARCH : TabBar.LIBRARY);
         if (scene == target) { applyScene(target); setLayers(false); return; }
         sceneAnim = ValueAnimator.ofFloat(scene, target);
         sceneAnim.setDuration(target == 0 ? SCENE_IN_MS : SCENE_OUT_MS);
@@ -973,7 +996,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         wave.setLayerType(type, null);
         // These fade and shrink too; without a layer each one would need a fresh offscreen pass every frame.
         buttons.setLayerType(type, null);
-        meta.setLayerType(type, null);
     }
 
     /** A finger landed on a song row: start decoding its cover, background and mini art so the player opens with them. */
@@ -982,7 +1004,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         int coverPx = Math.round(Math.min(cover.getWidth(), cover.getHeight()) - 2 * Ui.dp(8f));
         // The cover bitmap is big: start its upload to the GPU now, so the first frame of the open does not pay for it.
         if (coverPx > 0) art.load(s, coverPx, b -> { if (b != null) b.prepareToDraw(); });
-        art.load(s, BG_ART_PX, b -> { });
         art.load(s, MINI_ART_PX, b -> { });
     }
 
@@ -1000,7 +1021,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     @Override public void onTrackChanged(Song song, int direction) {
         if (!swipeChange) pendingSwipe = -1; // a change from elsewhere wins over a swipe still settling
         nav.setMiniVisible(song == null ? 0f : scene);
-        trackChangedAt = System.currentTimeMillis();
+        title.setText(song == null ? "" : song.title);
+        artist.setText(song == null ? "" : song.artist);
         if (swipeChange) cover.notifyChanged();
         else if (direction == 0) cover.notifyChanged();
         else cover.animateToIndex(player.getIndex());
@@ -1010,82 +1032,32 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
         if (song == null) {
             nav.setTrack("", "", null);
-            // counter stays hidden
-            meta.setCompoundDrawablesRelative(null, null, null, null);
-            setPill(meta, "");
-            blur.setArt(null, null, false);
             wave.setWave(null);
-            wave.setPosition(0, 0, false);
-            artTopLight = false;
+            wave.setPosition(0, 0);
             fileMissing = false;
-            cover.setLyricsAvailable(false);
             updateLike(null);
             updateWindowState();
             return;
         }
-        List<Song> q = player.getQueue();
-        // no "3 / 120" counter (owner asked for a minimal player)
         fileMissing = !new File(song.path).exists();
-        if (fileMissing) {
-            meta.setCompoundDrawablesRelative(Icons.make(getContext(), Icons.WARNING, Ui.WARN, 12), null, null, null);
-            setPill(meta, "File not found");
-            if (direction != 0 || isShown()) hint("This song's file is missing", Icons.WARNING);
-        } else {
-            meta.setCompoundDrawablesRelative(null, null, null, null);
-            setPill(meta, basicMetaLine(song));
-            metaLineFor(song, line -> { if (song == player.getCurrent() && !fileMissing) setPill(meta, line); });
-        }
-        lyricsOk = false;
-        cover.setLyricsAvailable(false);
-        hasLyrics(song, yes -> {
-            if (song != player.getCurrent()) return;
-            lyricsOk = yes;
-            cover.setLyricsAvailable(yes);
-        });
+        if (fileMissing && (direction != 0 || isShown())) hint("This song's file is missing", Icons.WARNING);
         updateLike(song);
-        applyPlayFraction(playFrac);
 
         Bitmap mini = art.getCached(song, MINI_ART_PX);
-        nav.setTrack(song.label(), "", mini);
+        nav.setTrack(song.title, song.artist, mini);
         if (mini == null) art.load(song, MINI_ART_PX, b -> {
-            if (song == player.getCurrent()) nav.setTrack(song.label(), "", b);
+            if (song == player.getCurrent()) nav.setTrack(song.title, song.artist, b);
         });
-
-        final long key = song.id;
-        art.load(song, BG_ART_PX, b -> {
-            if (song != player.getCurrent()) return;
-            boolean late = System.currentTimeMillis() - trackChangedAt > 500;
-            blur.setArt(key, b, late);
-            if (b == null) { artTopLight = false; updateWindowState(); }
-            else android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> { // reading pixels takes a few ms: not on the main thread
-                boolean light = topIsLight(b);
-                handler.post(() -> {
-                    if (song != player.getCurrent()) return;
-                    artTopLight = light;
-                    updateWindowState();
-                });
-            });
-            if (b != null) colors.request(String.valueOf(key), b, (id, cs) -> {
-                if (song == player.getCurrent()) wave.setAccent((cs.accent & 0x00FFFFFF) | 0x99000000);
-            });
-            else wave.setAccent(0);
-        });
-
-        prefetchNeighbourBackgrounds();
 
         wave.setWave(null);
         if (!fileMissing) waves.request(song.uri(), 100, (src, h) -> {
             if (song == player.getCurrent()) wave.setWave(h);
         });
-        wave.setPosition(player.getPosition(), player.getDuration(), player.isPlaying());
+        wave.setPosition(player.getPosition(), player.getDuration());
         handler.removeCallbacks(preloadNeighbours);
         handler.postDelayed(preloadNeighbours, NEIGHBOUR_DELAY_MS);
     }
 
-    /**
-     * Once the current song is settled, get the songs either side ready: their background and mini art decoded
-     * and their blurred background built (and, later, the next song's wave), so a swipe only swaps in finished work.
-     */
     private final Runnable preloadNeighbours = this::preloadNeighbours;
 
     private void preloadNeighbours() {
@@ -1096,10 +1068,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             Song s = at(i + d);
             if (s == null) continue;
             art.load(s, MINI_ART_PX, b -> { });
-            art.load(s, BG_ART_PX, b -> {
-                // fraction 0 only builds the blurred copy into the view's cache; nothing is drawn
-                if (b != null && player.getCurrent() == cur && pageOffset == 0f) { blur.setPeek(s.id, b, 0f); blur.clearPeek(); }
-            });
         }
         // The wave means decoding the whole song: only for the next one, and later, so it never competes with
         // an animation for the processor.
@@ -1114,21 +1082,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         if (s != null && !s.isExternal()) waves.request(s.uri(), 100, (src, h) -> { });
     }
 
-    /** Loads and blurs the backgrounds of the songs either side, so a swipe can blend into them at once. */
-    private void prefetchNeighbourBackgrounds() {
-        int i = player.getIndex();
-        for (int d = -1; d <= 1; d += 2) {
-            Song s = at(i + d);
-            if (s != null) art.load(s, BG_ART_PX, b -> blur.prefetch(s.id, b));
-        }
-    }
-
     @Override public void onPlayStateChanged(boolean playing) { setPlayState(playing, true); }
 
     @Override public void onQueueChanged() {
         cover.notifyChanged();
-        Song s = player.getCurrent();
-        // counter removed
     }
 
     @Override public void onShuffleRepeatChanged() {
@@ -1142,33 +1099,17 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void setPlayState(boolean playing, boolean animate) {
         cover.setPlaying(playing, animate);
-        wave.setPlaying(playing, animate);
+        play.setImageResource(playing ? R.drawable.muse_pause : R.drawable.muse_play);
+        play.setContentDescription(playing ? "Pause" : "Play");
         nav.setPlaying(playing);
-        float to = playing ? 1f : 0f;
-        if (playStateAnim != null) playStateAnim.cancel();
-        if (!animate) { applyPlayFraction(to); return; }
-        playStateAnim = ValueAnimator.ofFloat(playFrac, to);
-        playStateAnim.setDuration(320);
-        playStateAnim.setInterpolator(Ease.DECEL2);
-        playStateAnim.addUpdateListener(a -> applyPlayFraction((float) a.getAnimatedValue()));
-        playStateAnim.start();
-    }
-
-    private float playFrac;
-
-    /** Counter and meta line: alpha 0.75 / scale 0.95 paused, 1 / 1 playing (spec 1.2, 3.2). */
-    private void applyPlayFraction(float f) {
-        playFrac = f;
-        int a = Math.round(255 * (0.75f + 0.25f * f)) << 24;
-        counter.setTextColor(Ui.TEXT_PRIMARY & 0x00FFFFFF | a);
-        meta.setTextColor((fileMissing ? Ui.WARN : Ui.TEXT_PRIMARY) & 0x00FFFFFF | a);
-        applyFades();
     }
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (player.getCurrent() != null && !wave.isSeeking())
-                wave.setPosition(player.getPosition(), player.getDuration(), player.isPlaying());
+            tabs.select(scene < .5f ? TabBar.PLAYING : library.searching() ? TabBar.SEARCH : TabBar.LIBRARY);
+            nav.setProgress(player.getPosition() / (float) Math.max(1, player.getDuration()));
+            if (player.getCurrent() != null)
+                wave.setPosition(player.getPosition(), player.getDuration());
             updateSleepChip();
             handler.postDelayed(this, player.isPlaying() ? 200 : 600);
         }
@@ -1223,8 +1164,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         else empty.show(Icons.SONG, "Nothing playing",
                 "Pick something from your library.",
                 "Open library", () -> openLibrary(library::showHome), null, null);
-        cover.setButtonsVisible(!none);
-        wave.setEnabled(!none);
         applyFades();
         empty.setVisibility(empty.active && scene < 1f ? VISIBLE : GONE);
     }
@@ -1252,41 +1191,17 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         setKeepScreenOn(onPlayer && prefs.getBoolean(Prefs.KEEP_SCREEN_ON, false));
         WindowInsetsController wic = getWindowInsetsController();
         if (wic == null) return;
-        boolean darkIcons = onPlayer && artTopLight && (menu == null || !menu.isShowing());
-        int want = darkIcons ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0;
+        int want = 0;
         if ((wic.getSystemBarsAppearance() & WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != want)
             wic.setSystemBarsAppearance(want, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
     }
-
-    /** True if the top strip of the art (what shows under the status bar) is light. */
-    private static boolean topIsLight(Bitmap b) {
-        try {
-            int w = b.getWidth(), h = Math.max(1, b.getHeight() / 8);
-            long sum = 0;
-            int n = 0;
-            for (int y = 0; y < h; y += 2) {
-                for (int x = 0; x < w; x += 4) {
-                    int p = b.getPixel(x, y);
-                    sum += (2126 * ((p >> 16) & 255) + 7152 * ((p >> 8) & 255) + 722 * (p & 255)) / 10000;
-                    n++;
-                }
-            }
-            return n > 0 && sum / n > 170;
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    // =====================================================================================
-    // Cover
-    // =====================================================================================
 
     /** Data for the cover pager and the mini player: the current queue. */
     private class CoverSource implements CoverPagerView.Source, NavCardView.Source {
         @Override public int count() { return player.getQueue().size(); }
         @Override public int current() { return Math.max(0, shownIndex()); }
-        @Override public String title(int i) { Song s = at(i); return s == null ? "" : s.label(); }
-        @Override public String subtitle(int i) { return ""; }
+        @Override public String title(int i) { Song s = at(i); return s == null ? "" : s.title; }
+        @Override public String subtitle(int i) { Song s = at(i); return s == null ? "" : s.artist; }
         @Override public void loadArt(int i, int sizePx, Consumer<Bitmap> cb) {
             Song s = at(i);
             if (s == null) { cb.accept(null); return; }
@@ -1322,11 +1237,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         private boolean sourceReady;
 
         @Override public void onTrackSelected(int index, int direction) {
-            Song s = at(index);
-            if (s != null) {
-                Bitmap b = art.getCached(s, BG_ART_PX);
-                if (b != null) blur.setArt(s.id, b, false);
-            }
             pendingSwipe = index; // played in onSettled
         }
         @Override public void onSettled() {
@@ -1355,19 +1265,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         }
         @Override public void onSwipeUp() { openLyrics(); }
         @Override public void onPageOffset(float offset) {
-            pageOffset = offset;
-            if (offset == 0) { blur.clearPeek(); return; }
-            int dir = offset > 0 ? 1 : -1;
-            Song s = at(shownIndex() + dir);
-            if (s == null) { blur.clearPeek(); return; }
-            Bitmap b = art.getCached(s, BG_ART_PX);
-            if (b == null && !art.knownMissing(s, BG_ART_PX)) {
-                // Not loaded yet: load it, and do not blend towards black meanwhile.
-                blur.clearPeek();
-                art.load(s, BG_ART_PX, a -> blur.prefetch(s.id, a));
-                return;
-            }
-            blur.setPeek(s.id, b, Math.min(1f, Math.abs(offset)));
         }
         @Override public void onVerticalProgress(float progress) {
             if (progress <= 0) {
@@ -1390,36 +1287,29 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // Wave
     // =====================================================================================
 
-    private class WaveListener implements WaveBlockView.Listener {
-        @Override public void onToggle() {
-            if (player.getCurrent() == null) return;
-            if (fileMissing) hint("This song's file is missing", Icons.WARNING);
-            player.toggle();
-        }
-        @Override public void onStop() { player.pause(); player.seekTo(0); hint("Stopped", Icons.PAUSE); }
-        @Override public void onSeek(long ms) { player.seekTo((int) ms); }
-        @Override public void onSeekingChanged(boolean seeking) {
-            float ps = 0.95f + 0.05f * playFrac;
-            meta.animate().alpha(seeking ? 0.45f : 1f).scaleX(seeking ? 0.85f : ps).scaleY(seeking ? 0.85f : ps)
-                    .setDuration(250).setInterpolator(Ease.DECEL1).start();
+    private void refreshRoom() {
+        dev.player.huddle.Huddle h = dev.player.huddle.Huddle.get(getContext());
+        String value = h.canControl() ? String.valueOf(h.people().size()) : "Join";
+        if (!value.contentEquals(room.getText())) {
+            room.setText(value);
+            room.setContentDescription("Huddle " + value);
         }
     }
 
-    // =====================================================================================
-    // Nav card
-    // =====================================================================================
+    void selectTab(int which) {
+        switch (which) {
+            case TabBar.LIBRARY: openLibrary(library::showHome); break;
+            case TabBar.PLAYING: library.hideKeyboard(); animateScene(0); break;
+            case TabBar.SEARCH: openSearch(); break;
+            case TabBar.HUDDLE:
+                library.hideKeyboard();
+                getContext().startActivity(new android.content.Intent(getContext(), dev.player.huddle.HuddleActivity.class));
+                return;
+        }
+        tabs.select(which);
+    }
 
     private class NavListener implements NavCardView.Listener {
-        @Override public void onNavButton(int which) {
-            switch (which) {
-                case NavCardView.NAV_LIBRARY:
-                    if (scene > 0.5f) animateScene(0); else openLibrary(library::showHome);
-                    break;
-                case NavCardView.NAV_EQ: openEq(); break;
-                case NavCardView.NAV_SEARCH: openSearch(); break;
-                default: showAppMenu();
-            }
-        }
         @Override public void onMiniTap() { animateScene(0); }
         @Override public void onMiniLongPress() {
             Song s = player.getCurrent();
@@ -1456,7 +1346,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         else a.set(right - Ui.dpi(40), Math.round(t + cr.bottom - Ui.dp(52)), right, Math.round(t + cr.bottom - Ui.dp(10)));
         Context c = getContext();
         boolean liked = isLiked(s);
-        DarkMenu m = new DarkMenu(c).header(s.label(), "")
+        DarkMenu m = new DarkMenu(c).header(s.label(), basicMetaLine(s))
                 .item(liked ? Icons.HEART_FILLED : Icons.HEART, liked ? "Unlike" : "Like", this::onLikeTapped);
         // Songs shared from another phone are not in the library: they cannot go in a playlist or be deleted.
         if (!s.isExternal()) {
@@ -1464,6 +1354,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             m.item(Icons.DELETE, "Delete", () -> deleteSong(s));
         }
         m.item(Icons.LYRICS, "Lyrics", this::openLyrics);
+        m.item(Icons.SLEEP, "Sleep timer", this::openSleepTimer);
         m.item(Icons.EQ, "Visualizer", viz.isOn() ? "On" : "Off", viz::toggle);
         if (dev.player.huddle.Huddle.get(c).role() == dev.player.huddle.Huddle.JOINED)
             m.item(Icons.PEOPLE, "Play for everyone", () -> dev.player.huddle.Huddle.get(c).shareCurrent());
@@ -1499,9 +1390,63 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void hint(String text, int icon) { hint.show(text, icon); }
 
-    private static void setPill(TextView t, String text) {
-        t.setText(text);
-        t.setVisibility(text == null || text.isEmpty() ? INVISIBLE : VISIBLE);
+    private static LinearLayout row(Context c) {
+        LinearLayout row = new LinearLayout(c);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        return row;
+    }
+
+    private static LinearLayout.LayoutParams flexible() { return new LinearLayout.LayoutParams(0, -1, 1); }
+    private static LinearLayout.LayoutParams square(int dp) { return new LinearLayout.LayoutParams(Ui.dpi(dp), Ui.dpi(dp)); }
+
+    private ImageView icon(int id, String desc, int size, Runnable click) {
+        ImageView view = new ImageView(getContext()) {
+            @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+                super.onSizeChanged(w, h, oldW, oldH);
+                int x = Math.max(0, (w - Ui.dpi(size)) / 2);
+                int y = Math.max(0, (h - Ui.dpi(size)) / 2);
+                setPadding(x, y, x, y);
+            }
+        };
+        view.setImageResource(id);
+        view.setContentDescription(desc);
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        view.setAdjustViewBounds(false);
+        view.setBackground(Ui.ripple(0, 32));
+        view.setOnClickListener(v -> click.run());
+        return view;
+    }
+
+    private ImageView skip(boolean next) {
+        ImageView view = icon(R.drawable.muse_next, next ? "Next" : "Previous", 32, next ? player::next : player::prev);
+        view.setScaleX(next ? 1 : -1);
+        view.setAlpha(.72f);
+        view.setOnLongClickListener(v -> {
+            if (next) player.startSeekFastForward(); else player.startSeekRewind();
+            return true;
+        });
+        view.setOnTouchListener((v,e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) player.stopSeek();
+            return false;
+        });
+        return view;
+    }
+
+    private TextView tool(int id, String name, int gravity, Runnable action) {
+        TextView v = label(getContext(), name, 13, Ui.TEXT_SECONDARY, false);
+        v.setSingleLine();
+        v.setGravity(Gravity.CENTER_VERTICAL);
+        android.graphics.drawable.Drawable icon = getContext().getDrawable(id);
+        icon.setBounds(0, 0, Ui.dpi(18), Ui.dpi(18));
+        v.setCompoundDrawables(icon, null, null, null);
+        v.setCompoundDrawablePadding(Ui.dpi(6));
+        v.setOnClickListener(x -> action.run());
+        v.setBackground(Ui.ripple(0, 16));
+        v.addOnLayoutChangeListener((x,l,t,r,b,ol,ot,or,ob) -> {
+            int space = Math.max(0, r-l-Ui.dpi(28)-(int)Math.ceil(v.getPaint().measureText(name)));
+            v.setPadding(gravity == Gravity.END ? space : gravity == Gravity.CENTER ? space/2 : 0, 0, 0, 0);
+        });
+        return v;
     }
 
     private SlotButton slot(int icon, String desc, OnClickListener click) {
@@ -1511,22 +1456,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             click.onClick(v);
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dpi(68), Ui.dpi(36));
-        lp.leftMargin = lp.rightMargin = Ui.dpi(4);
-        buttons.addView(b, lp);
+        if (icon == Icons.SHUFFLE || icon == Icons.REPEAT) buttons.addView(b, flexible());
         return b;
-    }
-
-    private static TextView pillText(Context c, float sizeDp) {
-        TextView t = new TextView(c);
-        t.setTextColor(Ui.TEXT_PRIMARY);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, sizeDp);
-        t.setGravity(Gravity.CENTER);
-        t.setMaxLines(2);
-        t.setPadding(Ui.dpi(10), Ui.dpi(2), Ui.dpi(10), Ui.dpi(2));
-        t.setLineSpacing(Ui.dp(1.75f), 1f);
-        t.setBackground(Ui.rounded(0x40000000, 24));
-        return t;
     }
 
     private static TextView label(Context c, String s, float sp, int color, boolean bold) {
@@ -1544,10 +1475,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         return lp;
     }
 
-    /**
-     * One slot of the buttons row (spec 1.2 item 3): 68 x 36 dp, ripple, a soft pill when on,
-     * 40% icon when off, and an optional short label (the sleep timer countdown).
-     */
+    /** Stateful playback button with an optional sleep timer countdown. */
     private static final class SlotButton extends LinearLayout {
         private final ImageView icon;
         private final TextView label;
@@ -1578,14 +1506,17 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         void setIcon(int type) {
             if (type == iconType && icon.getDrawable() != null) return;
             iconType = type;
-            icon.setImageDrawable(Icons.make(getContext(), type, Ui.TEXT_PRIMARY, 24));
+            if (type == Icons.SHUFFLE) icon.setImageResource(R.drawable.muse_shuffle);
+            else if (type == Icons.REPEAT) icon.setImageResource(R.drawable.muse_repeat);
+            else if (type == Icons.HEART) icon.setImageResource(R.drawable.muse_heart);
+            else icon.setImageDrawable(Icons.make(getContext(), type, Ui.TEXT_PRIMARY, 24));
         }
 
         void setOn(boolean v) {
-            if (v == on && getBackground() != null && icon.getAlpha() == (v ? 1f : 0.4f)) return;
+            if (on == v && isActivated() == v && icon.getAlpha() == (v ? 1f : .7f)) return;
             on = v;
-            setBackground(Ui.ripple(v ? Ui.ACTIVE_PILL : 0, 18));
-            icon.animate().alpha(v ? 1f : 0.4f).setDuration(250).setInterpolator(Ease.DECEL1).start();
+            boolean heart = iconType == Icons.HEART || iconType == Icons.HEART_FILLED;
+            icon.animate().alpha(v || heart ? 1f : .7f).setDuration(150).start();
             setSelected(v);
             setActivated(v);
         }

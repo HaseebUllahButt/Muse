@@ -49,7 +49,7 @@ public class SettingsScreen extends PanelFrame {
         if (Prefs.MUSIC_FOLDERS.equals(k) && foldersBlock != null) fillMusicFolders();
     };
 
-    public SettingsScreen(Context c, Runnable onClose) {
+    public SettingsScreen(Context c, Runnable onClose, Runnable sound, Runnable sleep) {
         super(c, "Settings", onClose);
         prefs = Prefs.get(c);
         LinearLayout b = body();
@@ -77,6 +77,14 @@ public class SettingsScreen extends PanelFrame {
 
         section(b, "Playback");
         card = card(b);
+        for (String name : new String[]{"Sound", "Sleep timer"}) {
+            LinearLayout link = row();
+            link.setBackground(Ui.ripple(0, 0));
+            link.addView(textBlock(name, null));
+            link.setOnClickListener(v -> { if ("Sound".equals(name)) sound.run(); else sleep.run(); });
+            card.addView(link);
+            sep(card);
+        }
         sliderRow(card, "Crossfade", null,
                 Prefs.CROSSFADE_MS, 0, 24, 0, v -> v * 500, ms -> ms / 500,
                 v -> v == 0 ? "Off" : String.format(Locale.ROOT, "%.1f s", v / 2f));
@@ -378,7 +386,7 @@ public class SettingsScreen extends PanelFrame {
         } catch (Exception ignored) { }
         int songs = Library.get().songs().size();
         TextView t = new TextView(getContext());
-        t.setText("Crate " + version + "  ·  " + songs + (songs == 1 ? " song" : " songs"));
+        t.setText("Muse " + version + "  ·  " + songs + (songs == 1 ? " song" : " songs"));
         t.setTextColor(Ui.TEXT_META);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         r.addView(t);

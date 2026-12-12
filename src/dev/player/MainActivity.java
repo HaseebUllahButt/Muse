@@ -28,6 +28,7 @@ public class MainActivity extends Activity {
         handleDebugIntent(getIntent());
         screen = new MainScreen(this);
         setContentView(screen);
+        selectTab(getIntent());
         handleDebugIntent(getIntent());
         WindowInsetsController c = w.getInsetsController();
         if (c != null) c.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -38,7 +39,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        selectTab(i);
         handleDebugIntent(i);
+    }
+
+    private void selectTab(Intent intent) {
+        if (intent.hasExtra("music_tab")) screen.selectTab(intent.getIntExtra("music_tab", 1));
     }
 
     @Override protected void onDestroy() {

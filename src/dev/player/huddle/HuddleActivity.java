@@ -35,6 +35,9 @@ import dev.player.library.Text;
 import dev.player.library.Song;
 import dev.player.R;
 import dev.player.ui.Icons;
+import dev.player.ui.TabBar;
+import dev.player.ui.SongWave;
+import dev.player.audio.WaveformExtractor;
 import dev.player.playback.Player;
 
 import java.util.ArrayList;
@@ -42,9 +45,9 @@ import java.util.List;
 
 /** The listen-together screen: start or join a session, choose music and control playback. */
 public class HuddleActivity extends Activity implements Huddle.Listener {
-    private static final int BG = 0xFF000000, CARD = 0xFF181818, CARD2 = 0xFF222222, LINE = 0xFF2A2A2A;
+    private static final int BG = 0xFF000000, CARD = 0xFF151515, CARD2 = 0xFF222222, LINE = 0xFF2A2A2A;
     private static final int WHITE = 0xFFFFFFFF, GREY = 0xFFAAAAAA, DIM = 0xFF777777;
-    private static final int GOOD = 0xFF4ADE80, WARN = 0xFFFBBF24, BAD = 0xFFF87171;
+    private static final int GOOD = WHITE, WARN = 0xFFFBBF24, BAD = 0xFFF87171;
     private static final int REQ = 11;
 
     private Huddle huddle;
@@ -55,13 +58,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private String shownSig = "";
     private SongPicker chooser;
     private TextView elapsed;
-    private SeekBar timeline;
+    private SongWave timeline;
+    private WaveformExtractor waves;
     private boolean scrubbing;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         dp = getResources().getDisplayMetrics().density;
         huddle = Huddle.get(this);
+        waves = new WaveformExtractor(this);
+        getWindow().setDecorFitsSystemWindows(false);
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(BG);
+        TabBar tabs = new TabBar(this, TabBar.HUDDLE, this::openTab);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
 
@@ -73,17 +83,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         root.setPadding(px(20), px(28), px(20), px(32));
         scroll.addView(root);
         // Android 15+ draws apps under the status and button bars: keep the content clear of them.
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+        screen.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
                     | android.view.WindowInsets.Type.displayCutout());
-            root.setPadding(px(20) + bars.left, px(28) + bars.top, px(20) + bars.right, px(32) + bars.bottom);
+            screen.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            root.setPadding(px(20), px(6), px(20), px(8));
             return insets;
         });
 
         LinearLayout head = row();
         ImageButton back = new ImageButton(this);
-        back.setImageDrawable(Icons.make(this, Icons.BACK, WHITE, 24));
-        back.setContentDescription("Back to Crate");
+        back.setImageResource(R.drawable.muse_back);
+        back.setContentDescription("Back to Muse");
         back.setBackground(round(BG, 24));
         tap(back, this::backToPlayer);
         LinearLayout.LayoutParams backSize = new LinearLayout.LayoutParams(px(48), px(48));
@@ -97,8 +108,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         ImageButton settings = new ImageButton(this);
         settings.setContentDescription("Huddle settings");
-        settings.setImageDrawable(Icons.make(this, Icons.SETTINGS, WHITE, 24));
-        settings.setBackground(round(CARD, 24));
+        settings.setImageResource(R.drawable.muse_settings);
+        settings.setBackground(round(BG, 24));
         tap(settings, this::settings);
         head.addView(settings, new LinearLayout.LayoutParams(px(48), px(48)));
         root.addView(head, matchWrap(0, 0, 0, 18));
@@ -116,7 +127,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.VERTICAL);
         root.addView(footer);
-        setContentView(scroll);
+        screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        screen.addView(tabs);
+        setContentView(screen);
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::backToPlayer);
@@ -128,12 +141,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     @Override public void onBackPressed() { backToPlayer(); }
 
-    private void backToPlayer() {
-        // A notification can open Huddle without a player screen beneath it.
-        if (isTaskRoot()) {
-            startActivity(new Intent(this, dev.player.MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-        }
+    @Override protected void onDestroy() {
+        waves.shutdown();
+        super.onDestroy();
+    }
+
+    private void backToPlayer() { openTab(TabBar.PLAYING); }
+
+    private void openTab(int tab) {
+        if (tab == TabBar.HUDDLE) return;
+        startActivity(new Intent(this, dev.player.MainActivity.class)
+                .putExtra("music_tab", tab)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish();
     }
 
@@ -237,22 +256,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private void buildIdle() {
-        LinearLayout start = card(WHITE);
-        LinearLayout sr = row();
-        android.widget.ImageView m = new android.widget.ImageView(this);
-        m.setImageResource(dev.player.R.drawable.ic_huddle);
-        m.setColorFilter(0xFF000000);
-        sr.addView(m, new LinearLayout.LayoutParams(px(30), px(30)));
-        sr.addView(text("  Start a " + Huddle.NAME, 22, 0xFF000000, true));
-        start.addView(sr);
-        TextView t = text("Phones nearby can join and hear your music in sync.", 14, 0xFF444444, false);
-        t.setPadding(0, px(4), 0, 0);
-        start.addView(t);
+        TextView welcome = text("Listen together", 24, WHITE, true);
+        welcome.setGravity(Gravity.CENTER);
+        welcome.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.muse_nearby, 0, 0);
+        welcome.setCompoundDrawablePadding(px(16));
+        body.addView(welcome, matchWrap(0, 48, 0, 8));
+        TextView intro = text("Start a Huddle or join a nearby phone.", 15, GREY, false);
+        intro.setGravity(Gravity.CENTER);
+        body.addView(intro, matchWrap(0, 0, 0, 36));
+        TextView start = primary("Start a Huddle", R.drawable.muse_add);
         tap(start, () -> {
             huddle.host();
             if (huddle.discovery.bluetoothOff()) askBluetooth();    // phones off this Wi-Fi find the host over Bluetooth
         });
-        body.addView(start, matchWrap(0, 0, 0, 26));
+        body.addView(start, matchWrap(0, 0, 0, 26, px(52)));
 
         LinearLayout head = row();
         View dot = new View(this);
@@ -323,10 +340,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void buildHosting() {
         LinearLayout c = card(CARD);
-        int count = huddle.people().size();
-        c.addView(text(count == 1 ? "Hosting" : "Hosting  ·  " + count + " connected", 16, WHITE, true));
-        nowPlaying(c);
-        body.addView(c, matchWrap(0, 0, 0, 22));
+        List<Huddle.Person> members = huddle.people();
+        boolean synced = members.size() > 1 && members.stream().allMatch(p -> p.me || "In sync".equals(p.status));
+        roomPlayer(c, synced ? "In sync" : "Hosting");
         if (!huddle.discovery.bluetoothOn()) {
             hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
         }
@@ -347,7 +363,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             body.addView(r, matchWrap(0, 0, 0, 12));
         }
 
-        section("People");
+        listeners();
         List<Huddle.Person> people = huddle.people();
         for (Huddle.Person p : people) personRow(p);
         if (people.size() <= 1) {
@@ -362,27 +378,30 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private void buildJoined() {
         LinearLayout c = card(CARD);
         String sync = huddle.syncText();
-        int col = sync.startsWith("In sync") ? GOOD : sync.startsWith("Catching") || sync.startsWith("Getting") ? WARN : WHITE;
-        c.addView(text(sync, 16, col, true));
-        nowPlaying(c);
-        body.addView(c, matchWrap(0, 0, 0, 22));
+        roomPlayer(c, sync);
 
-        section("People");
+        listeners();
         for (Huddle.Person p : huddle.people()) personRow(p);
 
         footer.addView(button("Leave", true, () -> huddle.leave()), matchWrap(0, 22, 0, 0));
     }
 
-    private void nowPlaying(LinearLayout c) {
+    private void roomPlayer(LinearLayout c, String status) {
+        body.addView(text("●  " + status, 14, WHITE, false), matchWrap(0, 0, 0, 22));
         Song s = huddle.sessionSong();
-        View line = new View(this);
-        line.setBackgroundColor(LINE);
-        c.addView(line, matchWrap(0, 16, 0, 12, 1));
-        if (s == null) {
-            c.addView(text("Anyone can choose a song.", 15, WHITE, true));
-            addPicker(c);
-            return;
+        if (s != null) {
+            nowPlaying(c, s);
+            body.addView(c, matchWrap(0, 0, 0, 20));
         }
+        TextView pick = primary("Choose a song", R.drawable.muse_music);
+        tap(pick, this::pickSong);
+        body.addView(pick, matchWrap(0, 0, 0, 10, px(52)));
+        TextView info = text("Anyone here can play a song for everyone.", 13, GREY, false);
+        info.setGravity(Gravity.CENTER);
+        body.addView(info, matchWrap(0, 0, 0, 24));
+    }
+
+    private void nowPlaying(LinearLayout c, Song s) {
         LinearLayout r = row();
         android.widget.ImageView art = new android.widget.ImageView(this);
         art.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
@@ -390,7 +409,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         art.setClipToOutline(true);
         art.setImageResource(dev.player.R.drawable.ic_note);
         art.setPadding(px(14), px(14), px(14), px(14));
-        r.addView(art, new LinearLayout.LayoutParams(px(56), px(56)));
+        r.addView(art, new LinearLayout.LayoutParams(px(76), px(76)));
         dev.player.library.ArtLoader.get(this).load(s, 168, bmp -> {
             if (bmp == null) return;
             art.setPadding(0, 0, 0, 0);
@@ -399,23 +418,30 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(px(14), 0, 0, 0);
-        TextView t = text(s.label(), 17, WHITE, true);
+        TextView t = text(s.title, 17, WHITE, true);
         t.setMaxLines(2);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         words.addView(t);
+        TextView artist = text(s.artist, 13, GREY, false);
+        artist.setSingleLine();
+        artist.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(artist);
+        words.setPadding(px(12), 0, px(8), 0);
         r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        c.addView(r);
-
         Player player = Player.get();
+        boolean playing = player.isPlaying();
+        r.addView(control(playing ? "Pause" : "Play", playing ? R.drawable.muse_pause : R.drawable.muse_play,
+                true, player::toggle));
+        r.setOnClickListener(v -> backToPlayer());
+        c.addView(r);
         int duration = Math.max(1, s.duration > 0 ? s.duration : player.getDuration());
-        timeline = new SeekBar(this);
+        timeline = new SongWave(this);
+        waves.request(s.uri(), 100, (source, values) -> {
+            if (timeline != null && timeline.getTag() == s) timeline.setWave(values);
+        });
         timeline.setTag(s);
         timeline.setContentDescription("Song position");
         timeline.setMax(duration);
-        timeline.setProgressTintList(ColorStateList.valueOf(WHITE));
-        timeline.setThumbTintList(ColorStateList.valueOf(WHITE));
-        timeline.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF555555));
-        timeline.setPadding(px(9), 0, px(9), 0);
         c.addView(timeline, matchWrap(0, 6, 0, 0, px(40)));
         LinearLayout times = row();
         elapsed = text(time(player.getPosition()), 12, GREY, false);
@@ -432,20 +458,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 if (s == huddle.sessionSong()) player.seekTo(bar.getProgress());
             }
         });
-        LinearLayout controls = row();
-        controls.setGravity(Gravity.CENTER);
-        controls.addView(control("Previous song", R.drawable.ic_prev, false, player::prev));
-        boolean playing = player.isPlaying();
-        controls.addView(control(playing ? "Pause" : "Play", playing ? R.drawable.ic_pause : R.drawable.ic_play,
-                true, player::toggle));
-        controls.addView(control("Next song", R.drawable.ic_next, false, player::next));
-        c.addView(controls, matchWrap(0, 0, 0, 0));
-        addPicker(c);
+        // Keep transport controls beside the track times.
+        times.addView(control("Previous song", R.drawable.ic_prev, false, player::prev), 1);
+        times.addView(control("Next song", R.drawable.muse_next, false, player::next), 2);
+        TextView end = (TextView) times.getChildAt(3);
+        end.setGravity(Gravity.END);
+        end.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private ImageButton control(String label, int icon, boolean primary, Runnable action) {
         ImageButton b = new ImageButton(this);
-        int size = primary ? 60 : 52;
+        int size = primary ? 44 : 38;
         b.setImageResource(icon);
         b.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         b.setColorFilter(primary ? BG : WHITE);
@@ -453,7 +476,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         b.setPadding(px(8), px(8), px(8), px(8));
         b.setContentDescription(label);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(size), px(size));
-        if (primary) lp.setMargins(px(22), 0, px(22), 0);
+        if (!primary) lp.setMargins(px(6), 0, px(6), 0);
         b.setLayoutParams(lp);
         tap(b, () -> { if (huddle.canControl()) { action.run(); render(false); } });
         return b;
@@ -464,13 +487,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         return (sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + sec % 60;
     }
 
-    private void addPicker(LinearLayout c) {
-        TextView pick = button("Choose a song", false, this::pickSong);
-        if (huddle.sessionSong() == null) {
-            pick.setBackground(round(WHITE, 16));
-            pick.setTextColor(BG);
-        }
-        c.addView(pick, matchWrap(0, 14, 0, 0));
+    private TextView primary(String label, int resource) {
+        TextView button = text(label, 16, BG, true);
+        button.setGravity(Gravity.CENTER);
+        button.setBackground(round(WHITE, 14));
+        android.graphics.drawable.Drawable icon = getDrawable(resource).mutate();
+        icon.setTint(BG);
+        icon.setBounds(0, 0, px(20), px(20));
+        android.text.SpannableString value = new android.text.SpannableString("   " + label);
+        value.setSpan(new android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0);
+        button.setText(value);
+        return button;
     }
 
     private void pickSong() {
@@ -537,23 +564,28 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             TextView t = text("", 14, WHITE, true);
             t.setGravity(Gravity.CENTER);
             t.setSingleLine();
+            t.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
             return t;
         }
 
         void open() {
-            LinearLayout pane = card(0xFF101010);
+            LinearLayout pane = card(BG);
             pane.setPadding(px(18), px(12), px(18), 0);
             LinearLayout header = row();
-            header.addView(text("Play for everyone", 23, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
+
             ImageButton close = new ImageButton(HuddleActivity.this);
-            close.setImageDrawable(Icons.make(HuddleActivity.this, Icons.CLOSE, WHITE, 21));
+            close.setImageResource(R.drawable.muse_back);
             close.setContentDescription("Close song picker");
-            close.setBackground(round(CARD2, 22));
-            tap(close, this::dismiss);
+            close.setBackground(round(BG, 22));
+            tap(close, () -> {
+                if (inSaved && folder != null) openFolder(null);
+                else dismiss();
+            });
             header.addView(close, new LinearLayout.LayoutParams(px(44), px(44)));
             pane.addView(header);
+            pane.addView(text("Play for everyone", 25, WHITE, true), matchWrap(0, 8, 0, 16));
 
-            search.setHint("Search songs, artists or albums");
+            search.setHint("Find a song or artist");
             search.setSingleLine();
             search.setTextSize(15);
             search.setTextColor(WHITE);
@@ -564,7 +596,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             search.setCompoundDrawablePadding(px(10));
             search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
             search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-            pane.addView(search, matchWrap(0, 14, 0, 14, px(48)));
+
 
             LinearLayout tabs = row();
             tabs.setBackground(round(CARD2, 22));
@@ -573,6 +605,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             tabs.addView(saved, new LinearLayout.LayoutParams(0, -1, 1));
             tabs.addView(shared, new LinearLayout.LayoutParams(0, -1, 1));
             pane.addView(tabs, matchWrap(0, 0, 0, 12, px(44)));
+            pane.addView(search, matchWrap(0, 0, 0, 14, px(48)));
             up.setCompoundDrawablesWithIntrinsicBounds(Icons.make(HuddleActivity.this, Icons.BACK, WHITE, 20), null, null, null);
             up.setCompoundDrawablePadding(px(10));
             up.setGravity(Gravity.CENTER_VERTICAL);
@@ -630,6 +663,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             dialog.setContentView(pane);
             dialog.setOnDismissListener(d -> { if (chooser == this) chooser = null; });
             dialog.show();
+            w.setLayout(-1, -1);
         }
 
         void dismiss() { dialog.dismiss(); }
@@ -668,7 +702,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             if (selected == null) folder = null;
             up.setVisibility(selected == null ? View.GONE : View.VISIBLE);
             if (selected != null) up.setText(selected.label);
-            search.setHint(folderList() ? "Search senders or songs" : "Search songs, artists or albums");
+            search.setHint(folderList() ? "Search senders or songs" : "Find a song or artist");
             List<Song> source = inRoom ? history : selected != null ? selected.songs : local;
             if (!folderList()) for (Song song : source) {
                 if (matches(song, q) || (inRoom && Text.fold(huddle.sharedBy(song)).contains(q))) shown.add(song);
@@ -698,7 +732,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 item.setPadding(0, px(9), px(8), px(9));
                 android.widget.ImageView icon = new android.widget.ImageView(HuddleActivity.this);
                 icon.setBackground(round(CARD2, 12));
-                icon.setImageDrawable(Icons.make(HuddleActivity.this, Icons.FOLDER, WHITE, 24));
+                icon.setImageResource(R.drawable.muse_folder);
+                icon.setScaleType(android.widget.ImageView.ScaleType.CENTER);
                 item.addView(icon, new LinearLayout.LayoutParams(px(48), px(48)));
                 TextView name = text("", 17, WHITE, true);
                 name.setPadding(px(14), 0, px(10), 0);
@@ -738,7 +773,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 item.addView(text("", 13, GREY, false));
                 ImageButton lyrics = new ImageButton(HuddleActivity.this);
                 lyrics.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-                lyrics.setImageDrawable(Icons.make(HuddleActivity.this, Icons.LYRICS, GREY, 22));
+                lyrics.setImageResource(R.drawable.muse_lyrics);
                 lyrics.setFocusable(false);
                 item.addView(lyrics, new LinearLayout.LayoutParams(px(48), px(48)));
             }
@@ -757,13 +792,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             boolean active = current != null && song.path.equals(current.path);
             TextView title = (TextView) words.getChildAt(0);
             title.setText(song.label());
-            title.setTextColor(active ? GOOD : WHITE);
+            title.setTextColor(WHITE);
+            item.setBackground(round(active ? CARD : BG, 12));
             TextView sender = (TextView) words.getChildAt(1);
             sender.setVisibility(inRoom ? View.VISIBLE : View.GONE);
             sender.setText(inRoom ? huddle.sharedBy(song) : "");
             ((TextView) item.getChildAt(2)).setText(time(song.duration));
             View lyrics = item.getChildAt(3);
-            lyrics.setVisibility(inSaved || inRoom ? View.VISIBLE : View.GONE);
+            lyrics.setVisibility(View.VISIBLE);
             lyrics.setContentDescription("Lyrics for " + song.label());
             lyrics.setOnClickListener(v -> {
                 android.app.Dialog preview = new android.app.Dialog(HuddleActivity.this,
@@ -775,38 +811,46 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
     }
 
-    /** A soft colour from a name, so each person keeps the same colour. */
-    private static int avatarColor(String name) {
-        int[] colors = { 0xFFF9A8D4, 0xFF93C5FD, 0xFF86EFAC, 0xFFFCD34D, 0xFFC4B5FD, 0xFFFDBA74, 0xFF67E8F9 };
-        return colors[(name.hashCode() & 0x7fffffff) % colors.length];
-    }
-
     private void personRow(Huddle.Person p) {
         LinearLayout r = row();
         r.setPadding(px(2), px(6), px(2), px(6));
         TextView avatar = text(p.name.isEmpty() ? "?" : p.name.substring(0, 1).toUpperCase(), 16, 0xFF000000, true);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(round(p.me ? WHITE : avatarColor(p.name), 18));
-        r.addView(avatar, new LinearLayout.LayoutParams(px(36), px(36)));
+        avatar.setTextColor(p.me ? BG : WHITE);
+        avatar.setBackground(round(p.me ? WHITE : CARD2, 22));
+        r.addView(avatar, new LinearLayout.LayoutParams(px(42), px(42)));
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(px(12), 0, 0, 0);
         words.addView(text(p.name + (p.me ? " (you)" : ""), 15, WHITE, true));
-        if (!p.status.isEmpty()) {
+        if (p.status.isEmpty()) words.addView(text("Guest", 13, GREY, false));
+        else {
             int col = p.status.startsWith("In sync") ? GOOD : p.status.startsWith("Getting") || p.status.startsWith("Catching") ? WARN : GREY;
             words.addView(text(p.status, 13, col, false));
         }
         r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        android.widget.ImageView signal = new android.widget.ImageView(this);
+        signal.setImageResource(R.drawable.muse_sync);
+        signal.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        signal.setAlpha(p.me || "In sync".equals(p.status) || "Host".equals(p.status) ? 1f : .45f);
+        r.addView(signal, new LinearLayout.LayoutParams(px(40), px(40)));
         if (huddle.role() == Huddle.HOSTING && !p.me) {
-            TextView x = text("Remove", 13, GREY, false);
-            x.setPadding(px(10), px(6), px(4), px(6));
-            x.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            signal.setContentDescription("Remove " + p.name);
+            signal.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setMessage("Remove " + p.name + " from the " + Huddle.NAME + "?")
                     .setPositiveButton("Remove", (d, w) -> huddle.remove(p))
                     .setNegativeButton("Cancel", null).show());
-            r.addView(x);
+
         }
         body.addView(r, matchWrap(0, 0, 0, 8));
+    }
+
+    private Switch settingSwitch() {
+        Switch view = new Switch(this);
+        view.setThumbTintList(ColorStateList.valueOf(WHITE));
+        view.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{0xFF999999, 0xFF383838}));
+        return view;
     }
 
     private void settings() {
@@ -817,7 +861,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setView(scroll).setPositiveButton("Done", null).create();
         if (huddle.role() == Huddle.IDLE || huddle.role() == Huddle.HOSTING) {
-            Switch ask = new Switch(this);
+            Switch ask = settingSwitch();
             ask.setText("Ask before people join");
             ask.setTextColor(WHITE);
             ask.setTextSize(16);
@@ -825,7 +869,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             ask.setOnCheckedChangeListener((v, on) -> huddle.setAskFirst(on));
             pane.addView(ask, matchWrap(0, 10, 0, 0, px(52)));
         }
-        Switch keep = new Switch(this);
+        Switch keep = settingSwitch();
         keep.setText("Save received songs");
         keep.setTextColor(WHITE);
         keep.setTextSize(16);
@@ -850,6 +894,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }), matchWrap(0, 16, 0, 0));
         dialog.setOnDismissListener(d -> timing = null);
         dialog.show();
+        android.view.Window window = dialog.getWindow();
+        window.setGravity(Gravity.BOTTOM);
+        window.setBackgroundDrawable(round(CARD, 20));
+        window.setLayout(-1, -2);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(WHITE);
     }
 
     private void updateTiming() {
@@ -880,10 +929,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     // ---- View helpers ----
 
-    private void section(String s) {
-        TextView t = text(s, 17, WHITE, true);
-        t.setPadding(px(2), 0, 0, px(10));
-        body.addView(t);
+    private void listeners() {
+        LinearLayout line = row();
+        line.addView(text("Listening together", 17, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
+        int n = huddle.people().size();
+        line.addView(text(n + (n == 1 ? " phone" : " phones"), 13, GREY, false));
+        body.addView(line, matchWrap(0, 0, 0, 8));
     }
 
     /** Android's own "Turn on Bluetooth?" box: one tap, no trip to Settings. */
@@ -907,7 +958,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         t.setText(s);
         t.setTextSize(sp);
         t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
 
@@ -934,11 +985,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private TextView button(String s, boolean danger, Runnable r) {
-        TextView t = text(s, 16, danger ? BAD : WHITE, true);
+        TextView t = text(s, 16, danger ? GREY : WHITE, true);
         t.setGravity(Gravity.CENTER);
         t.setPadding(px(16), px(15), px(16), px(15));
         GradientDrawable g = round(0, 16);
-        g.setStroke(px(1), danger ? 0xFF5A2A2A : 0xFF444444);
+        g.setStroke(px(1), danger ? BG : 0xFF444444);
         t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), g, null));
         t.setOnClickListener(v -> r.run());
         return t;
