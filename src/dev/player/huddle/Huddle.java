@@ -147,7 +147,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return sharers.getOrDefault(song, role == HOSTING ? myName() : room);
     }
 
-    public boolean receivedFolder(String path) { return prefs.getBoolean("received:" + path, false); }
 
     public boolean canControl() { return role == HOSTING || role == JOINED; }
 
@@ -643,8 +642,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 if (ok) {
                     String path = SaveSong.folder(directory);
-                    dev.player.library.MusicFolders.include(app, path);
-                    prefs.edit().putBoolean("received:" + path, true).apply();
+                    dev.player.library.MusicFolders.includeReceived(app, path);
                     Library.get().reload(app, () -> {
                         if (canControl()) loadIndex();
                     });

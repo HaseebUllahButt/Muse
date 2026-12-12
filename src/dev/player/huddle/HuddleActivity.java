@@ -502,8 +502,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         private void showFolders() {
             java.util.TreeSet<String> people = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-            for (dev.player.library.Folder f : Library.get().folders())
-                if (huddle.receivedFolder(f.path)) people.add(f.path);
+            for (dev.player.library.Folder f : Library.get().sharedFolders()) people.add(f.path);
             if (folder != null && !people.contains(folder)) folder = null;
             folders.removeAllViews();
             addFolder(null);
@@ -635,9 +634,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             }
             String q = Text.fold(search.getText().toString().trim());
             List<Song> source = inRoom ? history : local;
+            if (!inRoom && folder != null && !local.isEmpty()) {
+                for (dev.player.library.Folder f : Library.get().sharedFolders())
+                    if (f.path.equals(folder)) { source = f.songs; break; }
+            }
             shown.clear();
             for (Song s : source) {
-                if (!inRoom && folder != null && !s.folder.equals(folder)) continue;
                 if (s.titleKey.contains(q) || s.artistKey.contains(q) || s.albumKey.contains(q)
                         || s.fileKey.contains(q) || (inRoom && Text.fold(huddle.sharedBy(s)).contains(q))) shown.add(s);
             }

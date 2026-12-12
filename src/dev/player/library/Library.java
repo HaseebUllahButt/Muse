@@ -51,6 +51,7 @@ public final class Library {
     private List<Album> albums = Collections.emptyList();
     private List<Artist> artists = Collections.emptyList();
     private List<Folder> folders = Collections.emptyList();
+    private List<Folder> sharedFolders = Collections.emptyList();
     private Map<Long, Song> byId = Collections.emptyMap();
     private Map<Long, Album> albumById = Collections.emptyMap();
     private Map<String, Folder> folderByPath = Collections.emptyMap();
@@ -114,6 +115,9 @@ public final class Library {
 
     /** All folders that hold music, by name. Songs inside are in file name order. */
     public List<Folder> folders() { return folders; }
+
+    /** Songs saved by this player, grouped by sender. Other files in those folders stay private. */
+    public List<Folder> sharedFolders() { return sharedFolders; }
 
     /** The song with this MediaStore id, or null. */
     public Song song(long id) { return byId.get(id); }
@@ -204,6 +208,7 @@ public final class Library {
 
     private void publish(Scan s) {
         songs = s.songs; albums = s.albums; artists = s.artists; folders = s.folders;
+        sharedFolders = s.sharedFolders;
         byId = s.byId; albumById = s.albumById; folderByPath = s.folderByPath;
         genres = s.genres; years = s.years; albumArtists = s.albumArtists; artistByKey = s.artistByKey;
         nodeByPath = s.nodeByPath; folderRoot = s.folderRoot; hidden = s.hidden;
@@ -221,6 +226,7 @@ public final class Library {
     private static final class Scan {
         List<Song> songs; List<Album> albums; List<Artist> artists; List<Folder> folders;
         Map<Long, Song> byId; Map<Long, Album> albumById; Map<String, Folder> folderByPath;
+        List<Folder> sharedFolders;
         List<Group> genres, years, albumArtists;
         Map<String, Artist> artistByKey;
         Map<String, FolderNode> nodeByPath;
@@ -247,6 +253,7 @@ public final class Library {
     private static Scan scan(Context c) {
         long t0 = SystemClock.uptimeMillis();
         ArrayList<Song> all = new ArrayList<>();
+        HashMap<String, List<Song>> received = new HashMap<>();
         int minMs = Prefs.integer(c, Prefs.MIN_SONG_MS, 30000);
         Set<String> excluded = new HashSet<>(Prefs.get(c).getStringSet(Prefs.EXCLUDED_FOLDERS, Collections.emptySet()));
         Set<String> chosen = new HashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
@@ -259,6 +266,7 @@ public final class Library {
                 MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.DATA,
                 MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ARTIST_ID,
                 MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.BITRATE, MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.OWNER_PACKAGE_NAME,
             };
             try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
                     MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)) {
@@ -271,7 +279,10 @@ public final class Library {
                                 q.getLong(13), q.getInt(14), q.getString(15));
                         if (!MusicFolders.insideAny(s.folder, chosen)) continue; // not in a chosen music folder
                         if (MusicFolders.isJunk(s.path) || pendingDelete.contains(s.id)) continue;
-                        if (hiddenBy(s, minMs, excluded)) hidden++; else all.add(s);
+                        if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }
+                        all.add(s);
+                        if (c.getPackageName().equals(q.getString(16)) && MusicFolders.receivedFolder(c, s.folder))
+                            received.computeIfAbsent(s.folder, k -> new ArrayList<>()).add(s);
                     }
                 }
             } catch (RuntimeException e) {
@@ -312,6 +323,14 @@ public final class Library {
             folderByPath.put(f.path, f);
         }
         folders.sort(Sort.FOLDER_NAME);
+        ArrayList<Folder> shared = new ArrayList<>();
+        for (Folder f : folders) {
+            List<Song> tracks = received.get(f.path);
+            if (tracks == null) continue;
+            tracks.sort(Sort.DATE_ADDED);
+            shared.add(new Folder(f.path, Collections.unmodifiableList(tracks)));
+        }
+        s.sharedFolders = Collections.unmodifiableList(shared);
 
         // Artists by lower-case name; an artist's albums are those with any of their songs or credited to them.
         LinkedHashMap<String, ArrayList<Song>> artistSongs = new LinkedHashMap<>();
@@ -407,6 +426,9 @@ public final class Library {
         FolderNode root = top;
         // walk down to the first folder that branches, holds songs, or is a chosen music folder
         while (root.songs.isEmpty() && root.children.size() == 1 && !chosen.contains(root.path)) root = root.children.get(0);
+        // Keep a lone sender visible as a named folder instead of opening it automatically.
+        if (root.parent != null && s.sharedFolders.size() == 1 && s.sharedFolders.get(0).path.equals(root.path))
+            root = root.parent;
         s.folderRoot = root;
         s.nodeByPath = nodes;
     }

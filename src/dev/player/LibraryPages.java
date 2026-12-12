@@ -33,6 +33,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import dev.player.library.ArtLoader;
+import dev.player.library.Folder;
 import dev.player.library.FolderNode;
 import dev.player.library.Library;
 import dev.player.library.MixBuilder;
@@ -66,7 +67,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
     // page kinds
     private static final int HOME = 0, ALL_SONGS = 1, RECENT = 2, LIKED = 3, MOST = 4, RECENT_PLAYED = 5, FOLDER = 6,
-            PLAYLISTS = 7, PLAYLIST = 8, MIX = 10, QUEUE = 11, SEARCH = 12, SETTINGS = 13, ADHOC = 14;
+            PLAYLISTS = 7, PLAYLIST = 8, MIX = 10, QUEUE = 11, SEARCH = 12, SETTINGS = 13, ADHOC = 14, SHARED = 15;
 
     private static final int ART_PX = 256;
 
@@ -776,6 +777,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             case MOST: buildMost(p); break;
             case RECENT_PLAYED: buildRecentPlayed(p); break;
             case FOLDER: buildFolder(p); break;
+            case SHARED: buildShared(p); break;
             case PLAYLISTS: buildPlaylists(p); break;
             case PLAYLIST: buildPlaylist(p); break;
             case MIX: buildMix(p); break;
@@ -872,6 +874,10 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         int folders = lib.folders().size();
         if (root != null) h.addTile(Icons.FOLDER, "Folders", String.valueOf(folders),
                 () -> push(newPage(FOLDER, null)));
+        int received = 0;
+        for (Folder f : lib.sharedFolders()) received += f.songs.size();
+        h.addTile(Icons.PEOPLE, "Shared songs", received == 0 ? "" : String.valueOf(received),
+                () -> push(newPage(SHARED, null)));
         h.addTile(LibIcons.MOST_PLAYED, "Most played", "", () -> push(newPage(MOST, null)));
         h.addTile(LibIcons.HISTORY, "Recently played", "", () -> push(newPage(RECENT_PLAYED, null)));
         int q = Player.get().getQueue().size();
@@ -929,6 +935,21 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         for (Song s : all) songItem(p, s, null);
         playButton(p);
         if (all.isEmpty()) p.list.setEmpty(Icons.SONG, "No songs", "Songs in your music folders show up here.", null, null);
+    }
+
+    private void buildShared(Page p) {
+        for (Folder f : Library.get().sharedFolders()) {
+            headerRow(p, "From " + f.name);
+            for (Song song : f.songs) songItem(p, song, null).row.scrollLabel = f.name;
+        }
+        header(p, "Shared songs", p.songs.isEmpty() ? null : count(p.songs.size()) + " · " + totalTime(p.songs));
+        if (p.songs.isEmpty()) {
+            p.list.setEmpty(Icons.PEOPLE, "No shared songs yet", "Songs you save from a Huddle appear here by sender.",
+                    "Open Huddle", () -> getContext().startActivity(new Intent(getContext(), dev.player.huddle.HuddleActivity.class)));
+            return;
+        }
+        p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
+        playButton(p);
     }
 
     private void buildRecent(Page p) {

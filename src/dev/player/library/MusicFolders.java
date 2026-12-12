@@ -69,8 +69,13 @@ public final class MusicFolders {
         return new LinkedHashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
     }
 
-    /** Include a folder written by the app without replacing the user's other music folders. */
-    public static void include(Context c, String path) {
+    public static boolean receivedFolder(Context c, String path) {
+        return c.getSharedPreferences("huddle", Context.MODE_PRIVATE).getBoolean("received:" + path, false);
+    }
+
+    /** Include the sender even if a parent folder already covers the new song. */
+    public static void includeReceived(Context c, String path) {
+        c.getSharedPreferences("huddle", Context.MODE_PRIVATE).edit().putBoolean("received:" + path, true).apply();
         Set<String> folders = get(c);
         if (insideAny(path, folders)) return;
         folders.add(path);
