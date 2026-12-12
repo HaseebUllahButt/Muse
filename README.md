@@ -1,8 +1,12 @@
-# Muse
+![Muse, an offline music player for Android, showing Now Playing](docs/muse.jpg)
 
-Muse plays music stored on your Android phone. Browse by artist, album or folder,
-find a song by name, or make a playlist. Use **Huddle** to play the same song
-on nearby phones. Anyone in the group can choose the next song.
+**[Download Muse.apk](https://github.com/HaseebUllahButt/Muse/releases/latest/download/Muse.apk)** · Android 11 or later · [Release notes](https://github.com/HaseebUllahButt/Muse/releases/latest)
+
+Muse plays music stored on your phone. Browse your folders, search by song or artist,
+and save your own equalizer presets. Use **Huddle** to listen together on nearby phones.
+Anyone in the group can choose the next song.
+
+![The Muse Library and ten-band equalizer](docs/library-sound.jpg)
 
 ## Play music
 
@@ -11,10 +15,23 @@ on nearby phones. Anyone in the group can choose the next song.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
 
-After you copy songs into a selected folder or its subfolders, open **Library**
-and tap **Rescan** beside the settings icon. Muse checks all selected folders
-and shows the total song count. You can also tap **Rescan music folders**
-in **Settings** under **Library**.
+After you copy songs into a selected folder, tap the circular arrow beside **Settings**
+in **Library**. Muse checks each selected folder and its subfolders. You can also
+use **Settings → Library → Rescan music folders**.
+
+With **All files access**, Muse renames new music files in the selected folders
+to `Title ｜ Artist` and keeps the original extension. It skips name conflicts and
+songs with an unknown artist. This does not change the audio.
+
+## Follow the lyrics
+
+Swipe up on **Now Playing** or tap **Lyrics**. Muse highlights the current line
+and follows the song. Tap a line to jump to it. Swipe down anywhere to close Lyrics.
+
+Muse uses timed lyrics from the song file or a matching `.lrc` file.
+If online lyrics are on, Muse can also look up timing on LRCLIB.
+When only line times are available, Muse estimates the word times within each line.
+Songs without timing do not show lyrics.
 
 Local playback works offline. Online features such as cover art and lyrics
 can send song and artist names to external services.
@@ -36,7 +53,10 @@ and allow nearby device access. Some Android versions also ask for location acce
 
 In **Huddle settings**, use **Ask before people join** to review each request.
 Turn on **Save received songs** to keep copies in Music, grouped by sender.
-Find them in **Shared songs**.
+Open **Shared songs** and select a sender. Each sender's folder starts with the
+first song you received from that person. New songs go at the end.
+The same order applies in **Folders** and when you play the folder.
+**Recently added** still shows your newest songs first.
 
 ## Build and install
 
