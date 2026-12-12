@@ -742,7 +742,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     /** Shows the friendly "allow music" screen; the button runs onAllow. blocked = the system will not ask again. */
     public void showPermissionScreen(boolean blocked, Runnable onAllow) {
         folderStep = false;
-        showWelcome(Icons.SONG, "Welcome to Player", blocked
+        showWelcome(Icons.SONG, "Let Muse find your music", blocked
                 ? "Muse needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
                 : "To play your songs, Muse needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
                 blocked ? "Open app settings" : "Allow access to music", onAllow, null, null);

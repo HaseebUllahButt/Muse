@@ -38,7 +38,8 @@ done
 sleep 3
 
 # Silent playback on both, then host starts, guest joins through the laptop.
-for d in "$H" "$G"; do adb -s "$d" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true >/dev/null 2>&1; done
+adb -s "$H" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true --es debug_name Alex >/dev/null 2>&1
+adb -s "$G" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true --es debug_name Sam >/dev/null 2>&1
 sleep 4
 adb -s "$H" forward tcp:47901 tcp:47820 >/dev/null
 adb -s "$G" forward tcp:47820 tcp:47820 >/dev/null 2>&1   # host -> guest files (offers)

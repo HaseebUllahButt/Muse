@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#000000" android:fillViewport="true" android:scrollbars="none">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:gravity="center" android:padding="28dp">
+        <ImageView android:layout_width="76dp" android:layout_height="76dp"
+            android:src="@drawable/ic_orbit" android:contentDescription="Muse"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="20dp" android:gravity="center" android:text="What’s your name?"
+            android:textColor="#FFFFFF" android:textSize="30sp" android:textStyle="bold"
+            android:letterSpacing="-0.03" android:accessibilityHeading="true"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" android:gravity="center" android:maxWidth="320dp"
+            android:text="Friends see this name in Huddle and on songs you share."
+            android:textColor="#B5B5B5" android:textSize="16sp" android:lineSpacingExtra="3dp"/>
+        <EditText android:id="@+id/profile_name"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="28dp" android:minHeight="56dp"
+            android:paddingHorizontal="20dp" android:paddingVertical="14dp"
+            android:textSize="18sp" android:textColor="#FFFFFF" android:textColorHint="#AAAAAA"
+            android:hint="Your name" android:autofillHints="personName"
+            android:inputType="textPersonName|textCapWords" android:imeOptions="actionDone"
+            android:singleLine="true"/>
+        <Button android:id="@+id/continue_button"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" android:minHeight="54dp"
+            android:text="Continue" android:textSize="17sp" android:textAllCaps="false"
+            android:textColor="#000000" android:enabled="false"/>
+    </LinearLayout>
+</ScrollView>

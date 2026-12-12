@@ -24,21 +24,32 @@ public class MainActivity extends Activity {
         w.setDecorFitsSystemWindows(false);
         w.setStatusBarColor(0);
         w.setNavigationBarColor(0);
+        if (TestMode.allowed(this) && getIntent().hasExtra("debug_name"))
+            PlayerProfile.save(this, getIntent().getStringExtra("debug_name"));
+        if (PlayerProfile.configured(this)) openPlayer();
+        else PlayerProfile.welcome(this, () -> {
+            openPlayer();
+            dev.player.updates.Updates.opened(this);
+        });
+        WindowInsetsController c = w.getInsetsController();
+        if (c != null) c.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+    }
+
+    private void openPlayer() {
         player = Player.init(this);
         handleDebugIntent(getIntent());
         screen = new MainScreen(this);
         setContentView(screen);
         selectTab(getIntent());
         handleDebugIntent(getIntent());
-        WindowInsetsController c = w.getInsetsController();
-        if (c != null) c.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        if (PlayerProfile.configured(this)) requestPermissionsIfNeeded();
-        else PlayerProfile.edit(this, this::requestPermissionsIfNeeded);
+        requestPermissionsIfNeeded();
     }
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        setIntent(i);
+        if (screen == null) return;
         selectTab(i);
         handleDebugIntent(i);
     }
@@ -48,12 +59,12 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        screen.release();
+        if (screen != null) screen.release();
         super.onDestroy();
     }
 
     @Override public void onBackPressed() {
-        if (!screen.onBack()) moveTaskToBack(true);
+        if (screen == null || !screen.onBack()) moveTaskToBack(true);
     }
 
     /** First launch: a friendly screen explains why we need the music, then asks (with Huddle's extras). */
@@ -117,7 +128,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (PlayerProfile.configured(this)) dev.player.updates.Updates.opened(this);
+        if (screen == null) return;
+        dev.player.updates.Updates.opened(this);
         // Back from the app's settings page with access granted.
         if (screen.hasPermissionScreen() && Library.hasPermission(this) && !screen.isFolderStep()) {
             Library.get().load(this, null);

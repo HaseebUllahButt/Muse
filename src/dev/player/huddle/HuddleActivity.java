@@ -65,6 +65,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (!dev.player.PlayerProfile.configured(this)) {
+            startActivity(new Intent(this, dev.player.MainActivity.class).putExtra("music_tab", TabBar.HUDDLE));
+            finish();
+            return;
+        }
         dp = getResources().getDisplayMetrics().density;
         huddle = Huddle.get(this);
         waves = new WaveformExtractor(this);
@@ -158,7 +163,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override public void onBackPressed() { backToPlayer(); }
 
     @Override protected void onDestroy() {
-        waves.shutdown();
+        if (waves != null) waves.shutdown();
         super.onDestroy();
     }
 

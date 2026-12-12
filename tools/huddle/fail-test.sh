@@ -52,12 +52,12 @@ adb -s "$H" shell mkdir -p /sdcard/Music/hdtest
 for f in "$SONGS"/*; do adb -s "$H" push "$f" /sdcard/Music/hdtest/ >/dev/null; done
 PATHS=$(for f in "$SONGS"/*; do printf '/sdcard/Music/hdtest/%s,' "$(basename "$f")"; done); PATHS=${PATHS%,}
 host_up() {   # start the app muted, host, play the test songs
-  adb -s "$H" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true >/dev/null 2>&1; sleep 3
+  adb -s "$H" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true --es debug_name Alex >/dev/null 2>&1; sleep 3
   adb -s "$H" forward tcp:47901 tcp:47820 >/dev/null
   start "$H" --ez huddle_host true; sleep 2
   start "$H" --es huddle_play_paths "$PATHS"; sleep 2
 }
-adb -s "$G" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true >/dev/null 2>&1
+adb -s "$G" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true --es debug_name Sam >/dev/null 2>&1
 adb -s "$G" forward tcp:47820 tcp:47820 >/dev/null 2>&1
 host_up
 join
@@ -94,7 +94,7 @@ start "$H" --ez huddle_host true; sleep 2; start "$H" --es huddle_play_paths "$P
 # ---- 6. guest killed, then back ----
 join; waitstate "$G" "JOINED" 20 >/dev/null; sleep 5
 adb -s "$H" logcat -c; adb -s "$G" shell am force-stop "$P"; sleep 3
-adb -s "$G" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true >/dev/null 2>&1; sleep 3
+adb -s "$G" shell am start -n "$P/dev.player.MainActivity" --ez debug_mute true --es debug_name Sam >/dev/null 2>&1; sleep 3
 join
 s=$(waitstate "$G" "JOINED" 20) && say "6. guest killed and back: rejoins" "PASS  ${s} s" || say "6. guest killed and back: rejoins" "FAIL"
 sleep 20; check_sync "   in sync" 40
