@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.IntFunction;
 
+import dev.player.updates.Updates;
 import dev.player.Prefs;
 import dev.player.PlayerProfile;
 import dev.player.library.Folder;
@@ -98,6 +99,16 @@ public class SettingsScreen extends PanelFrame {
         switchRow(card, "Covers from the internet", "Find missing covers online", Prefs.ART_ONLINE, true);
         sep(card);
         switchRow(card, "Keep screen on", "While the player is open", Prefs.KEEP_SCREEN_ON, false);
+
+        section(b, "Updates");
+        card = card(b);
+        switchRow(card, "Update alerts", "Check GitHub daily", Updates.AUTO, true);
+        sep(card);
+        LinearLayout check = row();
+        check.setBackground(Ui.ripple(0, 0));
+        check.addView(textBlock("Check for updates", "Download the latest version from GitHub"));
+        check.setOnClickListener(v -> Updates.manual((android.app.Activity) c));
+        card.addView(check);
 
         LinearLayout about = new LinearLayout(c);
         about.setPadding(0, Ui.dpi(12), 0, 0);
@@ -234,6 +245,7 @@ public class SettingsScreen extends PanelFrame {
             boolean on = !s.isChecked();
             s.setChecked(on);
             prefs.edit().putBoolean(key, on).apply();
+            if (Updates.AUTO.equals(key)) Updates.schedule(getContext());
         });
         r.setContentDescription(title);
         r.setAccessibilityDelegate(new AccessibilityDelegate() {

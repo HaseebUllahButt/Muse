@@ -117,6 +117,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (PlayerProfile.configured(this)) dev.player.updates.Updates.opened(this);
         // Back from the app's settings page with access granted.
         if (screen.hasPermissionScreen() && Library.hasPermission(this) && !screen.isFolderStep()) {
             Library.get().load(this, null);
