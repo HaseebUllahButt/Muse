@@ -20,8 +20,8 @@ import dev.player.ui.Ui;
 
 /**
  * The 10 band sliders of the equalizer, drawn as one card: a grid, a smooth curve through the band
- * points (and, when bass or treble is used, a dashed line for the full response), a thumb per band,
- * the dB value on top and the frequency below. Drag a column up or down to change that band;
+ * points (and, while adjusting a band with bass or treble, a dashed line for the full response), a thumb per band,
+ * the active gain at the top and frequencies below. Drag a column up or down to change that band;
  * double-tap a band to put it back to 0.
  */
 final class EqGraphView extends View {
@@ -146,7 +146,7 @@ final class EqGraphView extends View {
         fillPath.close();
         c.drawPath(fillPath, fill);
 
-        if (bass != 0 || treble != 0) {
+        if (active >= 0 && (bass != 0 || treble != 0)) {
             totalPath.reset();
             first = true;
             for (float xx = plot.left; xx <= plot.right + 0.5f; xx += step) {
@@ -179,12 +179,11 @@ final class EqGraphView extends View {
             c.drawCircle(xx, yy, radius + Ui.dp(1.5f), rim);
             c.drawCircle(xx, yy, radius, thumb);
 
-            String db = FxStyle.db(vals[i]);
-            value.setColor(act ? acc : Ui.TEXT_SECONDARY);
-            value.setTextSize(Ui.dp(12 + 2 * grow));
-            value.setTextScaleX(1);
-            value.setTextScaleX(Math.min(1f, (colW - Ui.dp(2)) / value.measureText(db)));
-            c.drawText(db, xx, Ui.dp(23), value);
+            if (act) {
+                value.setColor(acc);
+                value.setTextSize(Ui.dp(16));
+                c.drawText(Eq.LABELS[i] + (i < 5 ? " Hz   " : "Hz   ") + FxStyle.db(vals[i]) + " dB", plot.centerX(), Ui.dp(26), value);
+            }
             label.setColor(act ? Ui.TEXT_PRIMARY : Ui.TEXT_SECONDARY);
             c.drawText(Eq.LABELS[i], xx, getHeight() - Ui.dp(12), label);
         }

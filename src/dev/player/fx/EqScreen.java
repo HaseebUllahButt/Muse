@@ -11,7 +11,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -25,13 +24,7 @@ import dev.player.ui.Ui;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Full-screen equalizer, kept quiet: a header (close, title, device, on/off), a strip of presets,
- * a "Headphones" line (AutoEq correction under the bands), the 10 band graph, one card with preamp,
- * bass and treble, a small Balance card (balance, width, mono) and a footer with the limiter and reset.
- * Each output device has its own profile; tap the output icon to edit or copy another device's.
- * Every change is heard at once (for the device in use) and saved.
- */
+/** Live equalizer with a preset picker and separate controls for headphones, stereo and limiting. */
 public class EqScreen extends FrameLayout implements Eq.Listener {
     private static final long PRESET_ANIM_MS = 380;
 
@@ -45,14 +38,12 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private final FxSlider balance, width;
     private HeadphonePicker picker;
     private int padTop, padBottom;
-    private final LinearLayout presetRow;
-    private final HorizontalScrollView presetScroll;
+    private final TextView presetValue;
+    private final Dialog moreDialog;
     private final EqGraphView graph;
     private final FxSlider preamp;
     private final KnobView bass, treble;
-    private final ArrayList<TextView> chips = new ArrayList<>();
-    private final ArrayList<EqPreset> chipPresets = new ArrayList<>();
-    private String chipsKey = "", selectedName, iconKey;
+    private String iconKey;
     private ValueAnimator anim;
     private String animLabel;
     private boolean insetsSeen;
@@ -119,24 +110,39 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         errorText.setVisibility(GONE);
         root.addView(errorText);
 
-        // ---- presets ----
-        presetScroll = new HorizontalScrollView(c);
-        presetScroll.setHorizontalScrollBarEnabled(false);
-        presetScroll.setClipToPadding(false);
-        presetScroll.setOverScrollMode(OVER_SCROLL_NEVER);
-        presetRow = new LinearLayout(c);
-        presetRow.setGravity(Gravity.CENTER_VERTICAL);
-        presetRow.setPadding(Ui.dpi(16), 0, Ui.dpi(8), 0);
-        presetScroll.addView(presetRow, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
-        root.addView(presetScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(46)));
+        // One preset selector above the curve.
+        LinearLayout preset = new LinearLayout(c);
+        preset.setGravity(Gravity.CENTER_VERTICAL);
+        preset.setPadding(Ui.dpi(18), 0, Ui.dpi(14), 0);
+        preset.setBackground(FxStyle.pressable(FxStyle.round(FxStyle.CARD, 22), 22));
+        TextView presetLabel = FxStyle.text(c, 15, Ui.TEXT_SECONDARY, false);
+        presetLabel.setText("Preset");
+        preset.addView(presetLabel);
+        presetValue = FxStyle.text(c, 16, Ui.TEXT_PRIMARY, true);
+        presetValue.setSingleLine(true);
+        presetValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        presetValue.setGravity(Gravity.END);
+        presetValue.setPadding(Ui.dpi(12), 0, Ui.dpi(10), 0);
+        preset.addView(presetValue, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        ImageView expand = new ImageView(c);
+        expand.setImageResource(dev.player.R.drawable.muse_down);
+        preset.addView(expand, new LinearLayout.LayoutParams(Ui.dpi(18), Ui.dpi(18)));
+        preset.setOnClickListener(v -> showPresets());
+        root.addView(preset, margins(16, 8, 16, 0, Ui.dpi(50)));
+
+        LinearLayout extra = new LinearLayout(c);
+        extra.setOrientation(LinearLayout.VERTICAL);
+        ScrollView extraScroll = new ScrollView(c);
+        extraScroll.addView(extra);
+        moreDialog = FxDialog.card(c, extraScroll);
 
         // ---- headphones: one quiet line that opens the AutoEq search ----
         LinearLayout hp = new LinearLayout(c);
         hp.setGravity(Gravity.CENTER_VERTICAL);
-        hp.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+        hp.setPadding(0, 0, 0, 0);
         hp.setBackground(FxStyle.pressable(null, 16));
         hp.setContentDescription("Headphones");
-        hp.setOnClickListener(v -> openPicker());
+        hp.setOnClickListener(v -> { moreDialog.dismiss(); openPicker(); });
         ImageView hpIcon = new ImageView(c);
         hpIcon.setImageDrawable(new DeviceIcon(AudioOutputs.KIND_WIRED, Ui.TEXT_SECONDARY, 20));
         hp.addView(hpIcon, new LinearLayout.LayoutParams(Ui.dpi(20), Ui.dpi(20)));
@@ -152,18 +158,18 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         TextView hpChevron = FxStyle.text(c, 16, Ui.TEXT_META, false);
         hpChevron.setText("  ›");
         hp.addView(hpChevron);
-        root.addView(hp, margins(10, 4, 10, 0, Ui.dpi(46)));
+        extra.addView(hp, margins(0, 0, 0, 8, Ui.dpi(48)));
 
         // ---- graph ----
         graph = new EqGraphView(c);
-        graph.setMinimumHeight(Ui.dpi(186));
+        graph.setMinimumHeight(Ui.dpi(206));
         graph.setBackground(FxStyle.round(FxStyle.CARD, 22));
         graph.setListener(new EqGraphView.Listener() {
             @Override public void onBand(int band, float db) { cancelAnim(); enableOnEdit(); eq.setBand(band, db); }
             @Override public void onBandReset(int band) { animateBand(band); }
             @Override public void onDragState(boolean dragging) { }
         });
-        LinearLayout.LayoutParams glp = margins(14, 2, 14, 0, 0);
+        LinearLayout.LayoutParams glp = margins(16, 14, 16, 0, 0);
         glp.weight = 1;
         root.addView(graph, glp);
 
@@ -171,7 +177,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         LinearLayout tone = new LinearLayout(c);
         tone.setOrientation(LinearLayout.VERTICAL);
         tone.setBackground(FxStyle.round(FxStyle.CARD, 22));
-        tone.setPadding(0, Ui.dpi(8), 0, Ui.dpi(12));
+        tone.setPadding(0, Ui.dpi(12), 0, Ui.dpi(16));
         preamp = new FxSlider(c, "Preamp");
         preamp.setListener(new FxSlider.Listener() {
             @Override public void onSlider(float db) { cancelAnim(); enableOnEdit(); eq.setPreamp(db); }
@@ -193,12 +199,12 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         treble = new KnobView(c, "Treble");
         treble.setListener(kl);
         treble.setContentDescription("Treble");
-        knobs.addView(bass, new LinearLayout.LayoutParams(0, Ui.dpi(116), 1f));
-        knobs.addView(treble, new LinearLayout.LayoutParams(0, Ui.dpi(116), 1f));
+        knobs.addView(bass, new LinearLayout.LayoutParams(0, Ui.dpi(138), 1f));
+        knobs.addView(treble, new LinearLayout.LayoutParams(0, Ui.dpi(138), 1f));
         tone.addView(knobs);
-        root.addView(tone, margins(14, 12, 14, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(tone, margins(16, 14, 16, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---- balance card: title + mono, then balance and width side by side ----
+        // ---- stereo controls ----
         LinearLayout bal = new LinearLayout(c);
         bal.setOrientation(LinearLayout.VERTICAL);
         bal.setBackground(FxStyle.round(FxStyle.CARD, 22));
@@ -213,9 +219,9 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         widthHint.setText("Width is heard on headphones");
         widthHint.setSingleLine(true);
         widthHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        widthHint.setPadding(Ui.dpi(10), 0, Ui.dpi(8), 0);
-        widthHint.setVisibility(INVISIBLE);
-        balHead.addView(widthHint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        widthHint.setPadding(Ui.dpi(18), 0, Ui.dpi(8), 0);
+        widthHint.setVisibility(GONE);
+        balHead.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
         TextView monoText = FxStyle.text(c, 14, Ui.TEXT_SECONDARY, false);
         monoText.setText("Mono");
         balHead.addView(monoText);
@@ -228,7 +234,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         balHead.addView(mono, mlp);
         monoText.setOnClickListener(v -> mono.performClick());
         bal.addView(balHead, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(40)));
-        LinearLayout balRow = new LinearLayout(c);
         balance = new FxSlider(c, "Balance", -100f, 100f, 0f, 4f, 1f, v -> {
             int p = Math.round(Math.abs(v));
             return p == 0 ? "Centre" : (v < 0 ? "L " : "R ") + p;
@@ -244,22 +249,19 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
             @Override public void onSlider(float v) { eq.setWidth(Math.round(v)); }
             @Override public void onSliderReset() { eq.setWidth(100); }
         });
-        balRow.addView(balance, new LinearLayout.LayoutParams(0, Ui.dpi(56), 1f));
-        balRow.addView(width, new LinearLayout.LayoutParams(0, Ui.dpi(56), 1f));
-        bal.addView(balRow);
-        root.addView(bal, margins(14, 12, 14, 0, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bal.addView(balance, margins(0, 4, 0, 0, Ui.dpi(60)));
+        bal.addView(width, margins(0, 4, 0, 0, Ui.dpi(60)));
+        bal.addView(widthHint);
+        extra.addView(bal, margins(0, 0, 0, 6, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---- footer: limiter and reset ----
-        LinearLayout footer = new LinearLayout(c);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        footer.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+        // ---- limiter ----
         LinearLayout lim = new LinearLayout(c);
         lim.setGravity(Gravity.CENTER_VERTICAL);
-        lim.setPadding(Ui.dpi(8), 0, Ui.dpi(4), 0);
+        lim.setPadding(0, 0, 0, 0);
         lim.setBackground(FxStyle.pressable(null, 20));
         TextView limText = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, true);
         limText.setText("Limiter");
-        lim.addView(limText);
+        lim.addView(limText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         limiter = new FxSwitch(c);
         limiter.setContentDescription("Limiter");
         limiter.setListener((s, on) -> eq.setLimiter(on));
@@ -268,13 +270,24 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         llp.leftMargin = Ui.dpi(8);
         lim.addView(limiter, llp);
         lim.setOnClickListener(v -> limiter.performClick());
-        footer.addView(lim, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dpi(44)));
+        extra.addView(lim, margins(0, 0, 0, 0, Ui.dpi(48)));
+        TextView done = FxDialog.button(c, "Done", Ui.TEXT_PRIMARY);
+        done.setOnClickListener(v -> moreDialog.dismiss());
+        extra.addView(FxDialog.buttons(c, done));
+
+        LinearLayout footer = new LinearLayout(c);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        TextView more = FxDialog.button(c, "More", Ui.TEXT_PRIMARY);
+        more.setCompoundDrawablesRelative(Icons.make(c, Icons.MORE, Ui.TEXT_PRIMARY, 18), null, null, null);
+        more.setCompoundDrawablePadding(Ui.dpi(8));
+        more.setBackground(FxStyle.pressable(FxStyle.round(FxStyle.CARD, 24), 24));
+        more.setOnClickListener(v -> moreDialog.show());
+        footer.addView(more, new LinearLayout.LayoutParams(-2, Ui.dpi(48)));
         footer.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView reset = FxDialog.button(c, "Reset", Ui.TEXT_PRIMARY);
-        reset.setBackground(FxStyle.pressable(FxStyle.round(FxStyle.CARD, 22), 22));
+        TextView reset = FxDialog.button(c, "Reset", Ui.TEXT_SECONDARY);
         reset.setOnClickListener(v -> resetAll());
-        footer.addView(reset);
-        root.addView(footer, margins(0, 6, 0, 0, Ui.dpi(48)));
+        footer.addView(reset, new LinearLayout.LayoutParams(-2, Ui.dpi(48)));
+        root.addView(footer, margins(16, 14, 16, 10, Ui.dpi(48)));
 
         setOnApplyWindowInsetsListener((v, in) -> {
             insetsSeen = true;
@@ -378,6 +391,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     }
 
     @Override protected void onDetachedFromWindow() {
+        moreDialog.dismiss();
         eq.removeListener(this);
         cancelAnim();
         super.onDetachedFromWindow();
@@ -389,11 +403,10 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
 
     private void sync() { sync(isAttachedToWindow() && !snapping); }
 
-    private boolean snapping, chipsSmooth;
+    private boolean snapping;
 
     /** State to views; animate = let the switches slide (off while the screen opens). */
     private void sync(boolean animate) {
-        chipsSmooth = animate;
         boolean on = eq.isEnabled();
         power.setChecked(on, animate);
         limiter.setChecked(eq.isLimiter(), animate);
@@ -409,7 +422,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         width.setValue(eq.width());
         width.setOn(eq.widthAvailable());
         boolean speakerNow = !AudioOutputs.isHeadset(eq.isEditingActive() ? AudioOutputs.get(getContext()).key() : eq.editingProfile());
-        widthHint.setVisibility(eq.width() > 100 && speakerNow ? VISIBLE : INVISIBLE);
+        widthHint.setVisibility(eq.width() > 100 && speakerNow ? VISIBLE : GONE);
         preamp.setValue(eq.preamp());
         bass.setValue(eq.bass());
         treble.setValue(eq.treble());
@@ -419,7 +432,8 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
             iconKey = key;
             deviceIcon.setImageDrawable(new DeviceIcon(AudioOutputs.kind(key), Ui.TEXT_PRIMARY, 24));
         }
-        String label = animLabel != null ? animLabel : eq.presetLabel();
+        String label = animLabel != null ? animLabel : eq.isModified() ? "Custom" : eq.presetLabel();
+        if (!label.contentEquals(presetValue.getText())) presetValue.setText(label);
         deviceIcon.setContentDescription("Device profiles, " + AudioOutputs.label(key) + ", " + (on ? label : "Off"));
         if (eq.isEditingActive()) {
             deviceHint.setVisibility(GONE);
@@ -431,78 +445,33 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         String err = eq.error();
         errorText.setVisibility(err == null ? GONE : VISIBLE);
         if (err != null) errorText.setText(err + ".");
-        syncChips();
     }
 
-    private void syncChips() {
-        List<EqPreset> list = eq.presets();
-        StringBuilder k = new StringBuilder();
-        for (EqPreset p : list) k.append(p.name).append('\n');
-        if (!k.toString().equals(chipsKey)) {
-            chipsKey = k.toString();
-            buildChips(list);
-        }
-        String sel = animLabel != null ? animLabel : (eq.isModified() ? null : eq.presetName());
-        for (int i = 0; i < chips.size(); i++) {
-            TextView chip = chips.get(i);
-            boolean selected = sel != null && chipPresets.get(i).name.equalsIgnoreCase(sel);
-            if (chip.isSelected() != selected) {
-                chip.setSelected(selected);
-                FxStyle.setChipSelected(chip, selected);
-            }
-        }
-        if (sel != null && !sel.equalsIgnoreCase(selectedName == null ? "" : selectedName)) {
-            selectedName = sel;
-            boolean smooth = chipsSmooth;
-            post(() -> scrollToSelected(smooth));
-        } else if (sel == null) {
-            selectedName = null;
-        }
-    }
-
-    private void buildChips(List<EqPreset> list) {
-        presetRow.removeAllViews();
-        chips.clear();
-        chipPresets.clear();
+    private void showPresets() {
         Context c = getContext();
-        for (EqPreset p : list) {
-            TextView t = FxStyle.chip(c, p.name);
-            t.setOnClickListener(v -> choosePreset(p));
-            t.setOnLongClickListener(v -> { presetMenu(p); return true; });
-            presetRow.addView(t, chipLp());
-            chips.add(t);
-            chipPresets.add(p);
+        LinearLayout list = new LinearLayout(c);
+        list.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(c);
+        scroll.addView(list);
+        Dialog dialog = FxDialog.card(c, scroll);
+        TextView save = FxDialog.button(c, "Save preset", Ui.TEXT_PRIMARY);
+        save.setBackground(FxStyle.pressable(FxStyle.round(FxStyle.CARD_HI, 24), 24));
+        save.setOnClickListener(v -> { dialog.dismiss(); savePreset(); });
+        list.addView(save, margins(0, 0, 0, 10, Ui.dpi(48)));
+        for (EqPreset p : eq.presets()) {
+            TextView row = FxDialog.button(c, p.name, Ui.TEXT_PRIMARY);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setSingleLine(true);
+            row.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (!eq.isModified() && p.name.equalsIgnoreCase(eq.presetName())) {
+                row.setSelected(true);
+                row.setCompoundDrawablesRelative(null, null, Icons.make(c, Icons.CHECK, Ui.TEXT_PRIMARY, 20), null);
+            }
+            row.setOnClickListener(v -> { dialog.dismiss(); choosePreset(p); });
+            row.setOnLongClickListener(v -> { dialog.dismiss(); presetMenu(p); return true; });
+            list.addView(row, margins(0, 0, 0, 0, Ui.dpi(48)));
         }
-        TextView save = FxStyle.chip(c, "+");
-        save.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 20);
-        save.setPadding(0, 0, 0, Ui.dpi(2));
-        save.setTextColor(Ui.TEXT_SECONDARY);
-        save.setBackground(FxStyle.pressable(FxStyle.outline(0xFF3A3A3A, 19), 19));
-        save.setContentDescription("Save as a new preset");
-        save.setOnClickListener(v -> savePreset());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dpi(38), Ui.dpi(38));
-        lp.rightMargin = Ui.dpi(8);
-        presetRow.addView(save, lp);
-    }
-
-    private LinearLayout.LayoutParams chipLp() {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dpi(38));
-        lp.rightMargin = Ui.dpi(8);
-        return lp;
-    }
-
-    private void scrollToSelected() { scrollToSelected(true); }
-
-    private void scrollToSelected(boolean smooth) {
-        if (selectedName == null) return;
-        for (int i = 0; i < chips.size(); i++) {
-            if (!chipPresets.get(i).name.equalsIgnoreCase(selectedName)) continue;
-            TextView t = chips.get(i);
-            int target = t.getLeft() - (presetScroll.getWidth() - t.getWidth()) / 2;
-            if (smooth) presetScroll.smoothScrollTo(Math.max(0, target), 0);
-            else presetScroll.scrollTo(Math.max(0, target), 0);
-            return;
-        }
+        dialog.show();
     }
 
     // ---- presets and values ----
