@@ -310,7 +310,7 @@ public final class Udp {
         private long srtt = 100_000_000L, rttvar = 50_000_000L; // ns
         private int finSeq = -1;
         private boolean finAcked;
-        private long lastIn = System.nanoTime(), lastLossAt;
+        private long lastIn = System.nanoTime(), lastLossAt, lastPulse = lastIn;
 
         // receiving
         private int expect;                                    // next packet number to hand over
@@ -418,7 +418,9 @@ public final class Udp {
                     cwnd = Math.max(MIN_WINDOW, cwnd / 2);
                 }
             }
-            if (unacked > 0) sendAck();
+            // Long Opus conversions can leave both ends waiting longer than IDLE_NS.
+            // Repeat the current acknowledgement so the peer knows this stream is alive.
+            if (unacked > 0 || (open && finSeq < 0 && now - lastPulse >= KEEP_NS)) sendAck();
         }
 
         // -- receiving side --
@@ -456,6 +458,7 @@ public final class Udp {
         }
 
         private void sendAck() {
+            lastPulse = System.nanoTime();
             unacked = 0;
             long sack = 0;
             for (int q : early.keySet()) {
