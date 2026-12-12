@@ -886,7 +886,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void onLibraryLoaded() {
         library.refresh();
-        cover.notifyChanged();
         onTrackChanged(player.getCurrent(), 0);
     }
 
@@ -1181,6 +1180,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         if (!Library.hasPermission(getContext())) { hint("Allow access to music first", Icons.WARNING); return; }
         if (!dev.player.library.MusicFolders.isChosen(getContext())) { pickMusicFolder(); return; }
         hint("Scanning music folders…", Icons.REFRESH);
+        art.clear(); // Pick up new folder covers and retry missing artwork.
         Library.get().rescanFolders(getContext(), success -> {
             if (!success) { hint("Could not scan all music folders", Icons.WARNING); return; }
             int n = Library.get().songs().size();

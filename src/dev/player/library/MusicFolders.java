@@ -11,6 +11,7 @@ import android.util.Log;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import dev.player.Prefs;
 
@@ -150,6 +151,9 @@ public final class MusicFolders {
         return false;
     }
 
+    private static final Pattern RECORDING = Pattern.compile(
+            "(rec|call|voice)([ _-]?[0-9]|[_-]).*|"
+            + "(recording|call recording|call with|call from|voice note|voice message|voice recording).*");
     private static final String[] JUNK_FOLDERS = {"whatsapp", "voice notes", "voicenotes", "voice_notes", "recordings",
             "call", "calls", "telegram audio"};
 
@@ -164,9 +168,7 @@ public final class MusicFolders {
         String name = lower.substring(slash + 1);
         if (name.startsWith("aud-") || name.startsWith("ptt-") || name.startsWith("vid-")) return true;
         // recorder-style names only, so songs like "Reckless" or "Call Me Maybe" stay
-        if (name.matches("(rec|call|voice)[ _\\-]?[0-9].*") || name.matches("(rec|call|voice)[_\\-].*")
-                || name.matches("(recording|call recording|call with|call from|voice note|voice message|voice recording).*"))
-            return true;
+        if (RECORDING.matcher(name).matches()) return true;
         String[] parts = lower.substring(0, Math.max(0, slash)).split("/");
         for (String part : parts) {
             if (part.isEmpty()) continue;

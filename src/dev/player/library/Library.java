@@ -310,19 +310,21 @@ public final class Library {
                 MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.DATA,
                 MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ARTIST_ID,
                 MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.BITRATE, MediaStore.Audio.Media.MIME_TYPE,
-                MediaStore.Audio.Media.OWNER_PACKAGE_NAME,
+                MediaStore.Audio.Media.OWNER_PACKAGE_NAME, MediaStore.Audio.Media.DATE_MODIFIED,
+                MediaStore.Audio.Media.GENERATION_MODIFIED,
             };
             try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
                     MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)) {
                 if (q != null) {
                     all.ensureCapacity(q.getCount());
                     while (q.moveToNext()) {
+                        String path = q.getString(10);
+                        if (!MusicFolders.insideAny(path, chosen) || MusicFolders.isJunk(path)) continue;
                         Song s = new Song(q.getLong(0), q.getString(1), q.getString(2), q.getString(3),
                                 q.getString(4), q.getString(5), q.getInt(6), q.getInt(7), q.getInt(8),
-                                q.getLong(9), q.getString(10), q.getLong(11), q.getLong(12),
-                                q.getLong(13), q.getInt(14), q.getString(15));
-                        if (!MusicFolders.insideAny(s.folder, chosen)) continue; // not in a chosen music folder
-                        if (MusicFolders.isJunk(s.path) || pendingDelete.contains(s.id)) continue;
+                                q.getLong(9), path, q.getLong(11), q.getLong(12),
+                                q.getLong(13), q.getInt(14), q.getString(15), q.getLong(17), q.getLong(18));
+                        if (pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }
                         all.add(s);
                         if (c.getPackageName().equals(q.getString(16)) && MusicFolders.receivedFolder(c, s.folder))

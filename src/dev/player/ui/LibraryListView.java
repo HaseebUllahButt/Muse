@@ -7,8 +7,6 @@ import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
-import android.os.Looper;
-import android.util.LruCache;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -25,7 +23,9 @@ import android.widget.ListView;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.function.Consumer;
+
+import dev.player.library.ArtLoader;
+import dev.player.library.Song;
 
 /**
  * Library list (spec 6.3, 6.4): a ListView of custom-drawn rows under a fixed top bar, a header that scrolls with
@@ -45,7 +45,7 @@ public class LibraryListView extends FrameLayout {
         public String title, subtitle, meta;
         public int artShape = TRACK;
         /** Key handed to the ArtLoader; null = no art (placeholder icon). */
-        public Object artKey;
+        public Song artKey;
         /** Identity used by setNowPlaying; falls back to artKey when null. */
         public Object id;
         /** Track number shown in a 28 sp column; 0 = none. */
@@ -71,7 +71,7 @@ public class LibraryListView extends FrameLayout {
         public Row() {}
 
         /** Row with the common fields. */
-        public Row(String title, String subtitle, String meta, int artShape, Object artKey) {
+        public Row(String title, String subtitle, String meta, int artShape, Song artKey) {
             this.title = title; this.subtitle = subtitle; this.meta = meta; this.artShape = artShape; this.artKey = artKey;
         }
 
@@ -82,12 +82,6 @@ public class LibraryListView extends FrameLayout {
             r.isHeader = true;
             return r;
         }
-    }
-
-    /** Loads art off the main thread and calls cb (from any thread) with the bitmap, or null if there is none. */
-    public interface ArtLoader {
-        /** Loads art for key, about sizePx square. */
-        void load(Object key, int sizePx, Consumer<Bitmap> cb);
     }
 
     /** Row actions. pos is the index into the list given to setRows. */
@@ -118,9 +112,6 @@ public class LibraryListView extends FrameLayout {
     private static final long NP_FADE_MS = 250;
     private static final LinearInterpolator LINEAR = new LinearInterpolator();
     private static final int STATUS_SCRIM = 0x50000000;
-    @SuppressWarnings("unchecked")
-    private static final LruCache<Object, Bitmap>[] CACHES = new LruCache[2];
-
     private final LibRowStyle style;
     private final ListView list;
     private final LibHeaderView titleHeader;
@@ -670,27 +661,15 @@ public class LibraryListView extends FrameLayout {
 
     // ---------------- art ----------------
 
-    private static LruCache<Object, Bitmap> cache(int bucket) {
-        synchronized (CACHES) {
-            if (CACHES[bucket] == null) {
-                long max = Runtime.getRuntime().maxMemory() / 8;
-                int size = (int) Math.min(max * (bucket == 0 ? 3 : 1) / 4, 96L * 1024 * 1024);
-                CACHES[bucket] = new LruCache<Object, Bitmap>(Math.max(size, 4 * 1024 * 1024)) {
-                    @Override protected int sizeOf(Object k, Bitmap v) { return v.getAllocationByteCount(); }
-                };
-            }
-            return CACHES[bucket];
-        }
-    }
-
     private static int bucketOf(int type) { return type == LibRowStyle.TYPE_SMALL ? 1 : 0; }
 
     private Bitmap cachedFor(Row r, int type) {
         boolean wantsArt = type == LibRowStyle.TYPE_NORMAL || type == LibRowStyle.TYPE_SMALL;
-        return wantsArt && r != null && r.artKey != null ? cache(bucketOf(type)).get(r.artKey) : null;
+        return wantsArt && loader != null && r != null && r.artKey != null
+                ? loader.getCached(r.artKey, Math.round(style.artSizeOf(type))) : null;
     }
 
-    private void requestArt(Object key, int type) {
+    private void requestArt(Song key, int type) {
         if (loader == null || key == null) return;
         int b = bucketOf(type);
         if (pending[b].contains(key) || missing[b].contains(key)) return;
@@ -699,11 +678,9 @@ public class LibraryListView extends FrameLayout {
     }
 
     private void deliver(int bucket, Object key, Bitmap bmp) {
-        if (Looper.myLooper() != Looper.getMainLooper()) { post(() -> deliver(bucket, key, bmp)); return; }
         pending[bucket].remove(key);
         if (bmp == null) { missing[bucket].add(key); return; }
         missing[bucket].remove(key); // a downloaded cover arrived later: never blank it again
-        cache(bucket).put(key, bmp);
         for (int i = 0, n = list.getChildCount(); i < n; i++) {
             View v = list.getChildAt(i);
             if (v instanceof LibRowView) {

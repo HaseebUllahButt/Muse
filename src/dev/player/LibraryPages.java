@@ -495,10 +495,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
     private LibraryListView makeList() {
         LibraryListView v = new LibraryListView(getContext());
-        v.setArtLoader((key, size, cb) -> {
-            if (key instanceof Song) art.load((Song) key, size, cb::accept);
-            else cb.accept(null);
-        });
+        v.setArtLoader(art);
         v.setInsets(topInset, bottomInset);
         v.setBottomReserve(bottomReserve);
         v.setOnRowPressed(pos -> {

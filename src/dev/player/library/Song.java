@@ -19,6 +19,8 @@ public final class Song {
     public final long dateAdded;
     /** File size in bytes, bit rate in bits per second (0 if unknown) and MIME type ("" if unknown). */
     public final long size;
+    /** Shared by all sizes of the same version of this file. */
+    final String artKey;
     public final int bitrate;
     public final String mime;
     /** Folded (lower-case, no accents) sort keys for title, artist, album and file name. */
@@ -26,7 +28,7 @@ public final class Song {
 
     Song(long id, String title, String artist, String album, String albumArtist, String genre,
          int duration, int trackRaw, int year, long dateAdded, String path, long albumId, long artistId,
-         long size, int bitrate, String mime) {
+         long size, int bitrate, String mime, long modified, long generation) {
         this.id = id;
         this.path = path == null ? "" : path;
         int slash = this.path.lastIndexOf('/');
@@ -47,6 +49,7 @@ public final class Song {
         this.albumId = albumId;
         this.artistId = artistId;
         this.size = size;
+        this.artKey = id + ":" + size + ":" + modified + ":" + generation + ":" + this.path;
         this.bitrate = bitrate;
         this.mime = mime == null ? "" : mime;
         this.titleKey = Text.fold(this.title);
@@ -74,7 +77,7 @@ public final class Song {
     /** A song from a plain file outside the library. id must be negative and unique. */
     public static Song external(long id, java.io.File f, String title, String artist, String album, int durationMs) {
         Song s = new Song(id, title, artist, album, null, null, durationMs, 0, 0, 0, f.getAbsolutePath(), 0, 0,
-                f.length(), 0, "");
+                f.length(), 0, "", f.lastModified(), 0);
         s.fileUri = Uri.fromFile(f);
         return s;
     }

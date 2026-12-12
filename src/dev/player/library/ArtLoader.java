@@ -38,6 +38,8 @@ public final class ArtLoader {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LruCache<String, Bitmap> cache;
+    private final ThumbnailCache thumbnails;
+    private final LruCache<String, Boolean> noEmbedded = new LruCache<>(4096);
     /** Key -> time until which it counts as missing (Long.MAX_VALUE = until clear()). */
     private final HashMap<String, Long> missing = new HashMap<>();         // guarded by itself
     private final HashMap<String, ArrayList<Callback>> pending = new HashMap<>(); // main thread only
@@ -49,6 +51,7 @@ public final class ArtLoader {
     private ArtLoader(Context c) {
         app = c.getApplicationContext();
         fetcher = ArtFetcher.get(app);
+        thumbnails = new ThumbnailCache(app.getCacheDir());
         int maxBytes = (int) Math.min(Runtime.getRuntime().maxMemory() / 6, 64L << 20);
         cache = new LruCache<String, Bitmap>(maxBytes) {
             @Override protected int sizeOf(String k, Bitmap b) { return b.getAllocationByteCount(); }
@@ -78,7 +81,10 @@ public final class ArtLoader {
 
     /** True if a past load found no art for this song and size. */
     public boolean knownMissing(Song s, int size) {
-        String k = key(s, size);
+        return knownMissing(key(s, size));
+    }
+
+    private boolean knownMissing(String k) {
         synchronized (missing) {
             Long until = missing.get(k);
             if (until == null) return false;
@@ -97,7 +103,7 @@ public final class ArtLoader {
     public void load(Song s, int size, Callback cb) {
         String k = key(s, size);
         Bitmap hit = cache.get(k);
-        if (hit != null || knownMissing(s, size)) { cb.onArt(hit); return; }
+        if (hit != null || knownMissing(k)) { cb.onArt(hit); return; }
         ArrayList<Callback> waiting = waitingOnline.get(k);
         if (waiting != null) { waiting.add(cb); cb.onArt(null); return; }
         ArrayList<Callback> list = pending.get(k);
@@ -149,22 +155,23 @@ public final class ArtLoader {
     private Bitmap loadLocal(Song s, int size) {
         String k = key(s, size);
         Bitmap b = cache.get(k);
-        if (b != null || knownMissing(s, size)) return b;
+        if (b != null || knownMissing(k)) return b;
         b = decode(s, size);
         if (b != null) cache.put(k, b);
         return b;
     }
 
-    /** Drops all cached art (for example after a library rescan). */
+    /** Forget in-memory artwork and folder lookups. Versioned thumbnails remain on disk. */
     public void clear() {
         cache.evictAll();
+        noEmbedded.evictAll();
         synchronized (missing) { missing.clear(); }
         synchronized (folderCover) { folderCover.clear(); }
     }
 
     /** Art belongs to the song, never to the album group: many songs share one MediaStore album. */
     private static String key(Song s, int size) {
-        return "s" + s.id + "@" + size;
+        return "s" + s.artKey + "@" + size;
     }
 
     private static final String[] COVER_NAMES = {"cover", "folder", "front", "albumart"};
@@ -176,18 +183,20 @@ public final class ArtLoader {
      * else a cover downloaded earlier, else null.
      */
     private Bitmap decode(Song s, int size) {
-        Bitmap b = embedded(s, size);
-        if (b != null) return b;
-        String cover = coverFile(s.folder);
-        if (cover.isEmpty()) {
-            File online = fetcher.savedImage(s);
-            return online == null ? null : decodeFile(online.getAbsolutePath(), size);
+        boolean thumbnail = ThumbnailCache.supports(size) && !s.isExternal();
+        if (noEmbedded.get(s.artKey) == null) {
+            Bitmap b = thumbnail ? thumbnails.load(key(s, size), () -> embedded(s, size)) : embedded(s, size);
+            if (b != null) return b;
         }
-        String fk = "f" + cover + "@" + size;
+        String cover = coverFile(s.folder);
+        File source = cover.isEmpty() ? fetcher.savedImage(s) : new File(cover);
+        if (source == null) return null;
+        String fk = "f" + source + "@" + size;
         Bitmap hit = cache.get(fk);
         if (hit != null) return hit;
-        b = decodeFile(cover, size);
-        if (b != null) cache.put(fk, b);
+        Bitmap b = thumbnail ? thumbnails.load(fk + ":" + source.length() + ":" + source.lastModified(),
+                () -> decodeFile(source.getPath(), size)) : decodeFile(source.getPath(), size);
+        if (b != null && !cover.isEmpty()) cache.put(fk, b);
         return b;
     }
 
@@ -199,7 +208,10 @@ public final class ArtLoader {
                 try { r.setDataSource(s.path); } catch (RuntimeException e) { r.setDataSource(app, s.uri()); }
             }
             byte[] data = r.getEmbeddedPicture();
-            if (data == null) return null;
+            if (data == null) {
+                noEmbedded.put(s.artKey, true);
+                return null;
+            }
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
