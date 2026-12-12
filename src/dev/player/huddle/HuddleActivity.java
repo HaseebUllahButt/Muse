@@ -54,7 +54,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout body, footer;
-    private TextView banner, timing;
+    private TextView banner, timing, failedSong;
+    private LinearLayout transferError;
     private String shownSig = "";
     private SongPicker chooser;
     private TextView elapsed;
@@ -119,6 +120,21 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         banner.setBackground(round(0xFF3A2A12, 14));
         banner.setVisibility(View.GONE);
         root.addView(banner, matchWrap(0, 0, 0, 14));
+
+        transferError = card(CARD);
+        transferError.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        transferError.addView(text("Transfer stopped", 14, WARN, true));
+        failedSong = text("", 17, WHITE, true);
+        failedSong.setMaxLines(2);
+        failedSong.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        transferError.addView(failedSong, matchWrap(0, 6, 0, 4));
+        transferError.addView(text("No partial copy was saved. Retry to start again.", 14, GREY, false));
+        TextView retry = button("Retry transfer", false, huddle::retryTransfer);
+        retry.setBackground(round(WHITE, 14));
+        retry.setTextColor(BG);
+        transferError.addView(retry, matchWrap(0, 14, 0, 0));
+        transferError.setVisibility(View.GONE);
+        root.addView(transferError, matchWrap(0, 0, 0, 14));
 
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -200,6 +216,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     /** Rebuilds the main part only when something the user sees changed. */
     private void render(boolean force) {
+        String failure = huddle.failedTitle();
+        transferError.setVisibility(failure == null ? View.GONE : View.VISIBLE);
+        if (failure != null && !failure.contentEquals(failedSong.getText())) failedSong.setText(failure);
         String msg = huddle.message();
         if (!msg.contentEquals(banner.getText())) {
             updateBanner(msg);
@@ -248,7 +267,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
-            b.append(huddle.waitCode()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn());
+            b.append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn());
             Song s = huddle.sessionSong();
             b.append(s == null ? "" : s.path).append(Player.get().isPlaying());
         }
@@ -387,7 +406,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private void roomPlayer(LinearLayout c, String status) {
-        body.addView(text("●  " + status, 14, WHITE, false), matchWrap(0, 0, 0, 22));
+        if (huddle.failedTitle() == null)
+            body.addView(text("●  " + status, 14, WHITE, false), matchWrap(0, 0, 0, 22));
         Song s = huddle.sessionSong();
         if (s != null) {
             nowPlaying(c, s);

@@ -12,7 +12,6 @@ import android.media.MediaFormat;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Log;
-import android.webkit.MimeTypeMap;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -51,12 +50,9 @@ final class SaveSong {
     }
 
     static boolean save(Context c, File src, String title, String artist, String directory) {
-        if (!src.isFile() || src.length() == 0 || !audio(src)) return false;
-        String ext = ext(src.getName());
-        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-        if ("opus".equals(ext)) mime = "audio/opus";
-        if ("m4a".equals(ext)) mime = "audio/mp4";
-        if (mime == null || !mime.startsWith("audio/")) return false;
+        if (!dev.player.huddle.core.OpusFile.hasHeader(src) || !audio(src)) return false;
+        String ext = "opus";
+        String mime = "audio/opus";
         ContentValues v = new ContentValues();
         v.put(MediaStore.Audio.Media.DISPLAY_NAME, SongName.fileName(title, artist) + "." + ext);
         v.put(MediaStore.Audio.Media.MIME_TYPE, mime);
@@ -106,10 +102,5 @@ final class SaveSong {
             if (dest != null) try { cr.delete(dest, null, null); } catch (Exception ignored) { }
             return false;
         }
-    }
-
-    private static String ext(String name) {
-        int dot = name.lastIndexOf('.');
-        return dot > 0 ? name.substring(dot + 1).toLowerCase() : "mp3";
     }
 }

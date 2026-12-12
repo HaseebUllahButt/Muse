@@ -9,6 +9,8 @@ import java.io.IOException;
 public final class OpusFile {
     private OpusFile() {}
 
+    // High-rate FLAC can take several minutes on older phones.
+    public static final int PREPARE_MS = 360_000;
     public static final String NORMAL = "opus", COMPACT = "small";
 
     public static boolean audio(String what) {

@@ -1,7 +1,5 @@
 package dev.player.huddle.opus;
 
-import java.io.IOException;
-
 import android.graphics.BitmapFactory;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
@@ -13,6 +11,7 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -23,8 +22,7 @@ import java.util.Base64;
 import java.util.List;
 
 /**
- * Makes a small Opus copy of a lossless song (FLAC, WAV, AIFF) for quick sharing.
- * 160 kbps stereo Opus sounds almost the same as the original at about a tenth of the size.
+ * Makes an Opus copy on the phone that shares the song.
  * Tags, cover art and lyrics go into the new file. Runs on a background thread.
  */
 public final class Transcode {
@@ -103,6 +101,7 @@ public final class Transcode {
             ex.release();
         }
         boolean ok = part.renameTo(dest);
+        if (!ok) part.delete();
         Log.i(TAG, src.getName() + ": " + src.length() / 1024 + " KB -> " + dest.length() / 1024 + " KB in "
                 + (System.nanoTime() - t0) / 1_000_000 + " ms (resample " + Job.rsNs / 1_000_000 + " ms, encoder " + Job.encNs / 1_000_000 + " ms)");
         Job.rsNs = Job.encNs = 0;

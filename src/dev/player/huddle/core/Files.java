@@ -6,6 +6,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Sends and fetches song files over a separate link, so big files never delay control messages. */
 public final class Files {
@@ -57,31 +58,30 @@ public final class Files {
     static boolean receive(Conn upload, Link.Dialer dialer, String token, String key, String what, File dest, Progress p) {
         File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
-        final long[] lastByte = { System.currentTimeMillis() };
-        final boolean[] over = { false };
+        final AtomicLong lastByte = new AtomicLong();
         Thread watch = null;
         try {
             l = upload == null ? dialer.dial() : upload.link;
             // Either phone may be encoding. Give it time before the first byte only.
             boolean audio = OpusFile.audio(what);
-            if (audio) lastByte[0] += 150_000;
+            lastByte.set(System.nanoTime() + (audio ? (OpusFile.PREPARE_MS - 30_000L) * 1_000_000L : 0));
             // Watchdog: a link with no new bytes for 30 s is cut, so a retry can start (Bluetooth has no read timeout).
             final Link wl = l;
             watch = new Thread(() -> {
-                while (!over[0]) {
+                while (!Thread.currentThread().isInterrupted()) {
                     try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
-                    if (!over[0] && System.currentTimeMillis() - lastByte[0] > 30_000) { wl.close(); return; }
+                    if (System.nanoTime() - lastByte.get() > 30_000_000_000L) { wl.close(); return; }
                 }
             }, "huddle-fetch-watch");
             watch.setDaemon(true);
             watch.start();
-            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? 180000 : 15000);
+            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? OpusFile.PREPARE_MS : 15000);
             Conn c = upload == null ? new Conn(l, false) : upload;
             if (upload == null) c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             if (l.slow()) System.err.println("huddle fetch: head " + head);
             if (!"file".equals(head.type)) return false;
-            lastByte[0] = System.currentTimeMillis();
+            lastByte.set(System.nanoTime());
             if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
             long size = head.lng("size"), done = 0, lastTell = 0;
             InputStream in = c.input();
@@ -91,18 +91,18 @@ public final class Files {
                 while (done < size && (n = in.read(buf, 0, (int) Math.min(buf.length, size - done))) > 0) {
                     out.write(buf, 0, n);
                     done += n;
-                    lastByte[0] = System.currentTimeMillis();
+                    lastByte.set(System.nanoTime());
                     if (p != null && done - lastTell >= (l.slow() ? 8192 : Math.max(65536, size / 100))) { p.on(done, size); lastTell = done; }
                 }
             }
             if (done != size || (audio && !OpusFile.hasHeader(part))) return false;
+            if (!part.renameTo(dest)) return false;
             if (p != null) p.on(size, size);
-            return part.renameTo(dest);
+            return true;
         } catch (IOException e) {
             System.err.println("huddle fetch: " + e);
             return false;
         } finally {
-            over[0] = true;
             if (watch != null) watch.interrupt();
             if (l != null) l.close();
             part.delete();

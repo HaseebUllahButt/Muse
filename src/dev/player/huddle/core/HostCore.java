@@ -81,7 +81,11 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     /** Takes a guest link that arrived over Bluetooth. */
     public void acceptLink(Link l) { server.accept(l); }
 
-    public void setTrack(TrackInfo t) { track = t == null ? new Msg("track") : t.into(new Msg("track")); broadcast(track); }
+    public void setTrack(TrackInfo t) {
+        track = t == null ? new Msg("track") : t.into(new Msg("track"));
+        for (Member m : members) if ("failed".equals(m.status)) m.status = "wait";
+        broadcast(track);
+    }
 
     public void setNext(TrackInfo t) { next = t == null ? new Msg("next") : t.into(new Msg("next")); broadcast(next); }
 

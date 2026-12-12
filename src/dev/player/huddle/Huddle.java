@@ -777,7 +777,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 }
                 main.post(() -> {
                     if (role != HOSTING || session != host || selection != offers.get()) return;
-                    if (!session.members.contains(m)) { lastMessage = ""; fire(); return; }
+                    if (!session.members.contains(m)) {
+                        lastMessage = "Could not get " + t.title + ". " + m.name + " disconnected.";
+                        fire();
+                        return;
+                    }
                     if (!ok) {
                         m.conn.send(new dev.player.huddle.core.Msg("offerFailed").put("key", t.key));
                         transferFailed(t.title, () -> {
@@ -823,7 +827,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (role != HOSTING || hostKey == null || host.members.isEmpty()) return false;
         waitingSong = player.getCurrent();
         // A long lossless track may take over a minute to encode on the sender.
-        waitUntil = System.nanoTime() + 180_000_000_000L;
+        waitUntil = System.nanoTime() + (OpusFile.PREPARE_MS + 30_000L) * 1_000_000L;
         main.post(this::checkStart);
         return true;
     }
