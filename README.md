@@ -16,7 +16,8 @@ Anyone in the group can choose the next song.
 4. Open **Library** or **Search** and tap a song to play it.
 
 Change your name in **Settings → Profile**. For a plain dark background, choose **Settings → Color → Onyx**.
-Choose **Classic** to blend the album cover into the background.
+Choose **Classic** to spread the cover colors across Now Playing. Muse shows the full cover in its original shape.
+Open **Library → Queue** to see the upcoming songs.
 
 After you copy songs into a selected folder, tap the circular arrow beside **Settings**
 in **Library**. Muse checks each selected folder and its subfolders. You can also
@@ -28,16 +29,15 @@ songs with an unknown artist. This does not change the audio.
 
 ## Adjust the sound
 
-Open **Now Playing → Sound**. Tap **Preset** to choose or save a preset.
-Drag a point to see and adjust its gain. Double-tap it to reset that band.
-Use **More** for headphones, balance, stereo width, mono, and the limiter.
-For the phone speaker, drag **Speaker boost** up to +6 dB. Muse limits loud peaks automatically.
-Double-tap the slider to turn boost off. This setting does not change your tone controls or headphone volume.
+Tap the **Sound** icon in the bottom bar. Choose a preset or save your own.
+Use **Preamp** to change the overall level. Muse automatically limits peaks when you raise the gain.
+Use **Bass** and **Treble** for broad changes. Drag a point on the graph to adjust one frequency band.
+Double-tap a control to reset it. Open **More** for headphones and stereo settings.
 Tap the device icon beside the power switch to choose an output profile.
 
 ## Follow the lyrics
 
-Swipe up on **Now Playing** or tap **Lyrics**. Muse highlights the current line
+Swipe up on **Now Playing** for lyrics. Muse highlights the current line
 and follows the song. Tap a line to jump to it. Swipe down anywhere to close Lyrics.
 
 Muse uses timed lyrics from the song file or a matching `.lrc` file.

@@ -214,19 +214,13 @@ public class BlurBackgroundView extends View {
         return b == null ? 0 : System.identityHashCode(b) * 31 + b.getGenerationId();
     }
 
-    /** Recipe 5.2 on a worker thread: shrink to 32 px, gradient, 5 blur passes, saturation 1.5. */
+    /** Recipe 5.2 on a worker thread: shrink to 32 px, 5 blur passes, saturation 1.5. */
     static Bitmap build(Bitmap art) {
         Bitmap src = art;
         if (src.getConfig() == Bitmap.Config.HARDWARE) src = src.copy(Bitmap.Config.ARGB_8888, false);
         int w = src.getWidth(), h = src.getHeight();
         if (w <= 0 || h <= 0) return null;
         int size = BlurPixels.SIZE;
-        if (h < size) { // small art: scale up to 32 px tall with no filtering first
-            int nw = Math.max(1, Math.round(w * (size / (float) h)));
-            src = Bitmap.createScaledBitmap(src, nw, size, false);
-            w = nw;
-            h = size;
-        }
         int[] t = BlurPixels.targetSize(w, h, size);
         // Halve with filtering first so the final shrink averages every source pixel.
         while (w / 2 >= t[0] * 2 && h / 2 >= t[1] * 2) {
@@ -237,7 +231,7 @@ public class BlurBackgroundView extends View {
         Bitmap small = (w == t[0] && h == t[1]) ? src : Bitmap.createScaledBitmap(src, t[0], t[1], true);
         int[] px = new int[t[0] * t[1]];
         small.getPixels(px, 0, t[0], 0, 0, t[0], t[1]);
-        BlurPixels.process(px, t[0], t[1], BlurPixels.GRADIENT_SETTING);
+        BlurPixels.process(px, t[0], t[1]);
         Bitmap out = Bitmap.createBitmap(t[0], t[1], Bitmap.Config.ARGB_8888);
         out.setPixels(px, 0, t[0], 0, 0, t[0], t[1]);
         out.setHasAlpha(false);
@@ -279,7 +273,7 @@ public class BlurBackgroundView extends View {
         if (more) postInvalidateOnAnimation();
     }
 
-    /** Draws one background: bitmap centre-cropped with bilinear filtering, or black. */
+    /** Spread all the cover colors across the screen. Only the blurred layer stretches. */
     private void drawLayer(Canvas c, Bitmap bmp, int alpha) {
         if (alpha <= 0) return;
         if (bmp == null || bmp.isRecycled()) {
@@ -287,11 +281,7 @@ public class BlurBackgroundView extends View {
             else { black.setAlpha(alpha); c.drawRect(0f, 0f, getWidth(), getHeight(), black); }
             return;
         }
-        float vw = getWidth(), vh = getHeight();
-        float bw = bmp.getWidth(), bh = bmp.getHeight();
-        float s = Math.max(vw / bw, vh / bh);
-        float dw = bw * s, dh = bh * s;
-        dst.set((vw - dw) * 0.5f, (vh - dh) * 0.5f, (vw + dw) * 0.5f, (vh + dh) * 0.5f);
+        dst.set(0, 0, getWidth(), getHeight());
         paint.setAlpha(alpha);
         c.drawBitmap(bmp, null, dst, paint);
     }

@@ -9,15 +9,7 @@ final class BlurPixels {
     static final int PASSES = 5;
     static final float SATURATION = 1.5f;
     static final float INTENSITY = 1.0f;
-    /** Bottom gradient setting, 0..10 (default 4). */
-    static final int GRADIENT_SETTING = 4;
     static final float LUMA_R = 0.2125f, LUMA_G = 0.7154f, LUMA_B = 0.0721f;
-
-    /** Gradient is clear down to this fraction of the height. */
-    static float gradientStart(int setting) { return 0.75f + (0.10f - 0.75f) * (setting / 10f); }
-
-    /** Gradient is solid black from this fraction of the height. */
-    static float gradientEnd(int setting) { return 1.0f + (0.85f - 1.0f) * (setting / 10f); }
 
     /** Size {w, h} with the longest side equal to {@code longest}, keeping the aspect. */
     static int[] targetSize(int w, int h, int longest) {
@@ -25,8 +17,8 @@ final class BlurPixels {
         return new int[] {Math.max(1, Math.round(w * (float) longest / h)), longest};
     }
 
-    /** Runs gradient, blur passes and colour step in place; output pixels are opaque. */
-    static void process(int[] px, int w, int h, int setting) {
+    /** Runs blur passes and colour step in place; output pixels are opaque. */
+    static void process(int[] px, int w, int h) {
         int n = w * h;
         float[] r = new float[n], g = new float[n], b = new float[n];
         for (int i = 0; i < n; i++) {
@@ -35,14 +27,6 @@ final class BlurPixels {
             r[i] = ((c >> 16) & 255) / 255f * a;
             g[i] = ((c >> 8) & 255) / 255f * a;
             b[i] = (c & 255) / 255f * a;
-        }
-
-        float y0 = gradientStart(setting), y1 = gradientEnd(setting);
-        for (int y = 0; y < h; y++) {
-            float yc = (y + 0.5f) / h;
-            float k = y1 > y0 ? Math.max(0f, Math.min(1f, (yc - y0) / (y1 - y0))) : (yc >= y0 ? 1f : 0f);
-            float m = 1f - k;
-            for (int x = 0, i = y * w; x < w; x++, i++) { r[i] *= m; g[i] *= m; b[i] *= m; }
         }
 
         float[] t = new float[n];

@@ -25,7 +25,7 @@ import dev.player.ui.Ui;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Live equalizer with a preset picker and separate controls for headphones, stereo and limiting. */
+/** Live equalizer with a preset picker and separate controls for headphones and stereo. */
 public class EqScreen extends FrameLayout implements Eq.Listener {
     private static final long PRESET_ANIM_MS = 380;
 
@@ -34,10 +34,9 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private final LinearLayout root;
     private final ImageView deviceIcon;
     private final TextView deviceHint, errorText;
-    private final FxSwitch power, limiter, mono;
+    private final FxSwitch power;
     private final TextView hpValue, widthHint;
-    private final FxSlider balance, width, boost;
-    private final TextView limText;
+    private final FxSlider balance, width;
     private HeadphonePicker picker;
     private int padTop, padBottom;
     private final TextView presetValue;
@@ -138,15 +137,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         extraScroll.addView(extra);
         moreDialog = FxDialog.card(c, extraScroll);
 
-        boost = new FxSlider(c, "Speaker boost", 0, Eq.MAX_SPEAKER_BOOST, 0, 0, 1,
-                v -> v == 0 ? "Off" : "+" + Math.round(v) + " dB");
-        boost.setBackground(FxStyle.round(FxStyle.CARD, 22));
-        boost.setListener(new FxSlider.Listener() {
-            @Override public void onSlider(float v) { eq.setSpeakerBoost(Math.round(v)); }
-            @Override public void onSliderReset() { eq.setSpeakerBoost(0); }
-        });
-        extra.addView(boost, margins(0, 0, 0, 8, Ui.dpi(64)));
-
         // ---- headphones: one quiet line that opens the AutoEq search ----
         LinearLayout hp = new LinearLayout(c);
         hp.setGravity(Gravity.CENTER_VERTICAL);
@@ -227,23 +217,18 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         balTitle.setText("Stereo");
         balHead.addView(balTitle);
         widthHint = FxStyle.text(c, 12, Ui.TEXT_META, false);
-        widthHint.setText("Width is heard on headphones");
+        widthHint.setText("Stereo width applies to headphones");
         widthHint.setSingleLine(true);
         widthHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
         widthHint.setPadding(Ui.dpi(18), 0, Ui.dpi(8), 0);
         widthHint.setVisibility(GONE);
         balHead.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
         TextView monoText = FxStyle.text(c, 14, Ui.TEXT_SECONDARY, false);
-        monoText.setText("Mono");
-        balHead.addView(monoText);
-        mono = new FxSwitch(c);
-        mono.setContentDescription("Mono (phone setting)");
-        mono.setListener((sw, on) -> openMonoSetting());
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        mlp.leftMargin = Ui.dpi(6);
-        balHead.addView(mono, mlp);
-        monoText.setOnClickListener(v -> mono.performClick());
+        monoText.setText("Mono audio  ↗");
+        monoText.setContentDescription("Open phone settings for mono audio");
+        monoText.setGravity(Gravity.CENTER);
+        monoText.setOnClickListener(v -> openMonoSetting());
+        balHead.addView(monoText, new LinearLayout.LayoutParams(-2, -1));
         bal.addView(balHead, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dpi(40)));
         balance = new FxSlider(c, "Balance", -100f, 100f, 0f, 4f, 1f, v -> {
             int p = Math.round(Math.abs(v));
@@ -265,22 +250,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         bal.addView(widthHint);
         extra.addView(bal, margins(0, 0, 0, 6, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---- limiter ----
-        LinearLayout lim = new LinearLayout(c);
-        lim.setGravity(Gravity.CENTER_VERTICAL);
-        lim.setPadding(0, 0, 0, 0);
-        lim.setBackground(FxStyle.pressable(null, 20));
-        limText = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, true);
-        lim.addView(limText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        limiter = new FxSwitch(c);
-        limiter.setContentDescription("Limiter");
-        limiter.setListener((s, on) -> eq.setLimiter(on));
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        llp.leftMargin = Ui.dpi(8);
-        lim.addView(limiter, llp);
-        lim.setOnClickListener(v -> { if (limiter.isEnabled()) limiter.performClick(); });
-        extra.addView(lim, margins(0, 0, 0, 0, Ui.dpi(48)));
         TextView done = FxDialog.button(c, "Done", Ui.TEXT_PRIMARY);
         done.setOnClickListener(v -> moreDialog.dismiss());
         extra.addView(FxDialog.buttons(c, done));
@@ -361,26 +330,12 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
      * The phone has a real Mono audio switch in its accessibility settings; this opens it.
      */
     private void openMonoSetting() {
-        mono.setChecked(systemMono(), true);
         toast("Mono is a phone setting. Turn on “Mono audio” here.");
         try {
             getContext().startActivity(new android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS));
         } catch (RuntimeException e) {
             toast("Can't open the phone's settings");
         }
-    }
-
-    private boolean systemMono() {
-        try {
-            return android.provider.Settings.System.getInt(getContext().getContentResolver(), "master_mono", 0) == 1;
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    @Override public void onWindowFocusChanged(boolean focus) {
-        super.onWindowFocusChanged(focus);
-        if (focus) mono.setChecked(systemMono(), true);
     }
 
     private void close() {
@@ -392,7 +347,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         eq.addListener(this);
-        mono.setChecked(systemMono(), false);
         if (!insetsSeen) applyInsets(getRootWindowInsets());
         requestApplyInsets();
         sync(false);                                // snap: nothing animates while the panel slides in
@@ -431,14 +385,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         width.setValue(eq.width());
         width.setOn(eq.widthAvailable());
         boolean speakerNow = !AudioOutputs.isHeadset(eq.isEditingActive() ? AudioOutputs.get(getContext()).key() : eq.editingProfile());
-        boost.setVisibility(speakerNow ? VISIBLE : GONE);
-        boost.setValue(eq.speakerBoost());
-        boost.setContentDescription("Speaker boost, " + (eq.speakerBoost() == 0 ? "off" : eq.speakerBoost() + " dB"));
-        boolean limited = speakerNow && eq.speakerBoost() > 0;
-        limText.setText(limited ? "Limiter · Auto" : "Limiter");
-        limiter.setEnabled(!limited);
-        limiter.setAlpha(limited ? 0.6f : 1f);
-        limiter.setChecked(limited || eq.isLimiter(), animate);
         widthHint.setVisibility(eq.width() > 100 && speakerNow ? VISIBLE : GONE);
         preamp.setValue(eq.preamp());
         bass.setValue(eq.bass());

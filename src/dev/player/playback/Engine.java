@@ -15,7 +15,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
-import dev.player.fx.Eq;
 import dev.player.library.Song;
 
 /**
@@ -327,7 +326,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     /** Stops and drops all players (released in the background) and cancels a background open. */
     void release() {
         if (pcm != null) { pcm.release(); return; }
-        Eq.get(ctx).followOutput(null);
         loadGen++;
         dropNext(false);
         dropFading();
@@ -382,21 +380,12 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             t.io++;
             IO.execute(() -> {
                 try { t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
-                h.post(() -> {
-                    t.io--;
-                    if (t == cur && wantPlay) {
-                        Eq.get(ctx).followOutput(t.mp);
-                        applySpeed(t);
-                    }
-                });
+                h.post(() -> { t.io--; if (t == cur && wantPlay) applySpeed(t); });
             });
         } else if (!wasRunning) {
             try { cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
         }
-        if (cur.io == 0) {
-            Eq.get(ctx).followOutput(cur.mp);
-            applySpeed(cur);
-        }
+        if (cur.io == 0) applySpeed(cur);
         if (fading != null && !fading.mp.isPlaying()) {
             try { fading.mp.start(); } catch (IllegalStateException ignored) { dropFading(); }
         }
@@ -408,7 +397,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     void pause(boolean fade) {
         if (pcm != null) { pcm.pause(fade); return; }
         if (cur == null) return;
-        Eq.get(ctx).followOutput(null);
         wantPlay = false;
         dropFading();                     // a running crossfade ends at once on pause
         if (cur.io > 0) {                 // a background start may still be running: pause after it, in order
@@ -589,7 +577,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         cur.mp.setLooping(looping);
         applyVolume(cur);
         try { cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "crossfade start", e); }
-        Eq.get(ctx).followOutput(cur.mp);
         applySpeed(cur);
         kick();
         cb.onCompleted(cur.song);
@@ -609,7 +596,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             nextChained = false;
             cur.gain = old.gain;
             applyVolume(cur);
-            Eq.get(ctx).followOutput(cur.mp);
             releaseLater(old.mp);
             applySpeed(cur);
             cb.onCompleted(cur.song);
@@ -618,7 +604,6 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             beginCrossfade(300);                       // too short to fade in time; quick blend
         } else {
             wantPlay = false;
-            Eq.get(ctx).followOutput(null);
             cb.onCompleted(null);
         }
     }

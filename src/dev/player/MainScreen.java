@@ -68,7 +68,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private final View libraryShade, statusScrim;
     private final BlurBackgroundView backdrop;
-    private final ArrayList<View> toolButtons = new ArrayList<>();
     private Palette palette;
     private final LinearLayout playerLayer;
     private final View coverSpace;
@@ -77,9 +76,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final EmptyState empty;
     private final LinearLayout buttons;
     private final SlotButton shuffleBtn, repeatBtn, likeBtn, sleepBtn;
-    private final TextView title, artist, room;
+    private final TextView title, artist;
     private final ImageView play;
-    private final dev.player.huddle.Huddle.Listener roomListener = this::refreshRoom;
     private final WaveBlockView wave;
     private final LibraryPages library;
     private final NavCardView nav;
@@ -115,8 +113,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         backdrop = new BlurBackgroundView(c);
         backdrop.setForeground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xBA000000, 0x83000000, 0x59000000, 0x75000000, 0xFF000000}));
-        addView(backdrop, new LayoutParams(LayoutParams.MATCH_PARENT, 0));
+                new int[]{0x9C000000, 0x46000000, 0x62000000, 0xAD000000, 0xCE000000}));
+        addView(backdrop, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         libraryShade = new View(c);
         libraryShade.setAlpha(0f);
@@ -130,31 +128,14 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         addView(playerLayer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         LinearLayout header = row(c);
-        header.setPadding(Ui.dpi(18), 0, Ui.dpi(18), 0);
+        header.setPadding(Ui.dpi(10), 0, Ui.dpi(10), 0);
         ImageView down = icon(R.drawable.muse_down, "Library", 24, () -> selectTab(TabBar.LIBRARY));
-        toolButtons.add(down);
-        Ui.pressScale(down, .92f);
-        FrameLayout left = new FrameLayout(c);
-        left.addView(down, new LayoutParams(Ui.dpi(42), Ui.dpi(42), Gravity.START | Gravity.CENTER_VERTICAL));
-        header.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
-        TextView heading = label(c, "Now playing", 17, Ui.TEXT_PRIMARY, true);
-        heading.setGravity(Gravity.CENTER);
-        heading.setOnClickListener(v -> showAppMenu());
-        header.addView(heading, new LinearLayout.LayoutParams(-2, -1));
-        room = label(c, "", 14, Ui.TEXT_PRIMARY, true);
-        room.setGravity(Gravity.CENTER);
-        room.setPadding(Ui.dpi(9), 0, Ui.dpi(12), 0);
-        room.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_huddle, 0, 0, 0);
-        room.setCompoundDrawablePadding(Ui.dpi(3));
-        toolButtons.add(room);
-        Ui.pressScale(room, .94f);
-        room.setOnClickListener(v -> selectTab(TabBar.HUDDLE));
-        FrameLayout right = new FrameLayout(c);
-        right.addView(room, new LayoutParams(-2, Ui.dpi(42), Gravity.END | Gravity.CENTER_VERTICAL));
-        header.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
-        playerLayer.addView(header, new LinearLayout.LayoutParams(-1, Ui.dpi(60)));
-        dev.player.huddle.Huddle.get(c).addListener(roomListener);
-        refreshRoom();
+        header.addView(down, square(48));
+        header.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
+        ImageView menuButton = icon(0, "More options", 24, this::showAppMenu);
+        menuButton.setImageDrawable(Icons.make(c, Icons.MORE, Ui.TEXT_PRIMARY, 24));
+        header.addView(menuButton, square(48));
+        playerLayer.addView(header, new LinearLayout.LayoutParams(-1, Ui.dpi(52)));
 
         coverSpace = new View(c); // the cover itself floats above the nav card so it can fly into the mini player
         playerLayer.addView(coverSpace, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(360)));
@@ -208,13 +189,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         details.addView(sleepBtn, new LinearLayout.LayoutParams(-2, Ui.dpi(40)));
         details.addView(likeBtn, square(48));
         playerLayer.addView(buttons, new LinearLayout.LayoutParams(-1, Ui.dpi(82)));
-
-        LinearLayout tools = row(c);
-        tools.setPadding(Ui.dpi(18), 0, Ui.dpi(18), 0);
-        addTool(tools, R.drawable.muse_lyrics, "Lyrics", this::openLyrics);
-        addTool(tools, R.drawable.muse_eq, "Sound", this::openEq);
-        addTool(tools, R.drawable.muse_queue, "Queue", this::openQueue);
-        playerLayer.addView(tools, new LinearLayout.LayoutParams(-1, Ui.dpi(48)));
 
         // ---- library scene ----
         library = new LibraryPages(c);
@@ -319,7 +293,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         dev.player.fx.SleepTimer.get(getContext()).removeListener(sleepListener);
         player.stopSeek();
         waves.shutdown();
-        dev.player.huddle.Huddle.get(getContext()).removeListener(roomListener);
     }
 
     // ---- Player screen gestures (anywhere, not only on the cover) ----
@@ -857,21 +830,20 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         statusScrim.getLayoutParams().height = Math.round(statusTop * 1.6f);
         statusScrim.requestLayout();
         if (w <= 0 || h <= 0) return;
-        int top = statusTop + Ui.dpi(60);
-        int available = h - top - navBottom - debugShrink - Ui.dpi(TabBar.HEIGHT_DP + 66 + 62 + 82 + 48);
-        int size = Math.max(Ui.dpi(100), Math.min(Math.round(.82f * w) + Ui.dpi(16), available));
+        int top = statusTop + Ui.dpi(52);
+        int available = h - top - navBottom - debugShrink - Ui.dpi(TabBar.HEIGHT_DP + 66 + 62 + 82);
+        int size = Math.max(Ui.dpi(100), Math.min(w - Ui.dpi(24), available));
         int gap = Math.max(0, available - size);
         // On tall phones share the extra space between the cover, timeline and controls.
-        int above = gap / 4;
+        int above = gap / 5;
         top += above;
+        ((LinearLayout.LayoutParams) coverSpace.getLayoutParams()).bottomMargin = gap / 5;
         ((LinearLayout.LayoutParams) wave.getLayoutParams()).topMargin = gap / 8;
         ((LinearLayout.LayoutParams) buttons.getLayoutParams()).topMargin = gap / 8;
-        ((LinearLayout.LayoutParams) buttons.getLayoutParams()).bottomMargin = gap / 6;
+        ((LinearLayout.LayoutParams) buttons.getLayoutParams()).bottomMargin = gap / 5;
         buttons.requestLayout();
         if (size != coverH || ((LayoutParams) cover.getLayoutParams()).topMargin != top) {
             coverH = size;
-            backdrop.getLayoutParams().height = top + size + Ui.dpi(60);
-            backdrop.requestLayout();
             coverSpace.getLayoutParams().height = size + above;
             coverSpace.requestLayout();
             for (View v : new View[] {cover, empty}) {
@@ -899,13 +871,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         setBackgroundColor(palette.background);
         libraryShade.setBackgroundColor(palette.background);
         library.applyPalette(palette);
-        tabs.setBackgroundColor(palette.background);
+        tabs.setBackgroundColor(0);
         nav.applyPalette(palette);
         title.setTextColor(palette.text);
-        artist.setTextColor(palette.secondary);
+        artist.setTextColor(palette == Palette.CLASSIC ? 0xDAFFFFFF : palette.secondary);
         play.setColorFilter(palette.background);
         play.setBackground(palette.control(true));
-        for (View button : toolButtons) button.setBackground(palette.control(false));
         backdrop.setEnabled(palette == Palette.CLASSIC);
         backdrop.setVisibility(backdrop.isEnabled() && scene < 1f ? VISIBLE : INVISIBLE);
         statusScrim.setVisibility(palette == Palette.CLASSIC ? VISIBLE : GONE);
@@ -945,6 +916,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         libraryShade.setAlpha(t);
         backdrop.setVisibility(backdrop.isEnabled() && t < 1f ? VISIBLE : INVISIBLE);
         statusScrim.setAlpha(library.getAlpha());
+        nav.setAlpha(t);
         nav.setMiniVisible(player.getCurrent() == null ? 0f : t); // no song = no mini player
         empty.setAlpha(Ease.clamp(1 - t * 2.2f, 0, 1));
         empty.setVisibility(empty.active && t < 1f ? VISIBLE : GONE);
@@ -1039,8 +1011,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         if (coverPx > 0) art.load(s, coverPx, b -> { if (b != null) b.prepareToDraw(); });
         art.load(s, MINI_ART_PX, b -> { });
     }
-
-    private void openQueue() { openLibrary(library::showQueue); }
 
     private void openLibrary(Runnable prepare) {
         if (prepare != null) prepare.run();
@@ -1334,20 +1304,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // Wave
     // =====================================================================================
 
-    private void refreshRoom() {
-        dev.player.huddle.Huddle h = dev.player.huddle.Huddle.get(getContext());
-        String value = h.canControl() ? String.valueOf(h.people().size()) : "Join";
-        if (!value.contentEquals(room.getText())) {
-            room.setText(value);
-            room.setContentDescription("Huddle " + value);
-        }
-    }
-
     void selectTab(int which) {
         switch (which) {
             case TabBar.LIBRARY: openLibrary(library::showHome); break;
             case TabBar.PLAYING: library.hideKeyboard(); animateScene(0); break;
             case TabBar.SEARCH: openSearch(); break;
+            case TabBar.SOUND: library.hideKeyboard(); openEq(); return;
             case TabBar.HUDDLE:
                 library.hideKeyboard();
                 getContext().startActivity(new android.content.Intent(getContext(), dev.player.huddle.HuddleActivity.class));
@@ -1410,8 +1372,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void showAppMenu() {
         Rect a = new Rect();
-        int qw = nav.getWidth() / 4;
-        a.set(nav.getRight() - qw, nav.getBottom() - Ui.dpi(52), nav.getRight(), nav.getBottom());
+        a.set(getWidth() - Ui.dpi(58), statusTop, getWidth() - Ui.dpi(10), statusTop + Ui.dpi(52));
         long left = sleepTimerRemainingMs();
         DarkMenu m = new DarkMenu(getContext())
                 .item(Icons.SLEEP, "Sleep timer", left > 0 ? Math.max(1, left / 60000) + " min" : "Off", this::openSleepTimer)
@@ -1455,7 +1416,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 setPadding(x, y, x, y);
             }
         };
-        view.setImageResource(id);
+        if (id != 0) view.setImageResource(id);
         view.setContentDescription(desc);
         view.setScaleType(ImageView.ScaleType.FIT_CENTER);
         view.setAdjustViewBounds(false);
@@ -1477,26 +1438,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             return false;
         });
         return view;
-    }
-
-    private void addTool(LinearLayout tools, int id, String name, Runnable action) {
-        Context c = tools.getContext();
-        LinearLayout button = row(c);
-        button.setGravity(Gravity.CENTER);
-        toolButtons.add(button);
-        button.setOnClickListener(v -> action.run());
-        Ui.pressScale(button, .95f);
-        TextView text = label(c, name, 14, Ui.TEXT_PRIMARY, false);
-        text.setSingleLine();
-        text.setTypeface(Typeface.create("sans-serif-medium", 0));
-        android.graphics.drawable.Drawable icon = c.getDrawable(id);
-        icon.setBounds(0, 0, Ui.dpi(18), Ui.dpi(18));
-        text.setCompoundDrawables(icon, null, null, null);
-        text.setCompoundDrawablePadding(Ui.dpi(6));
-        button.addView(text);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dpi(42), 1);
-        if (tools.getChildCount() > 0) lp.leftMargin = Ui.dpi(8);
-        tools.addView(button, lp);
     }
 
     private SlotButton slot(int icon, String desc, OnClickListener click) {
