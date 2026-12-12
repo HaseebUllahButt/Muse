@@ -32,7 +32,8 @@ public class MainActivity extends Activity {
         WindowInsetsController c = w.getInsetsController();
         if (c != null) c.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        requestPermissionsIfNeeded();
+        if (PlayerProfile.configured(this)) requestPermissionsIfNeeded();
+        else PlayerProfile.edit(this, this::requestPermissionsIfNeeded);
     }
 
     @Override protected void onNewIntent(Intent i) {

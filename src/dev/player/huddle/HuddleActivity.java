@@ -19,7 +19,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ImageButton;
 import android.widget.ListView;
@@ -53,7 +52,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private LinearLayout body, footer;
     private TextView banner, timing;
     private String shownSig = "";
-    private AlertDialog chooser;
+    private SongPicker chooser;
     private TextView elapsed;
     private SeekBar timeline;
     private boolean scrubbing;
@@ -161,6 +160,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         if (!msg.contentEquals(banner.getText())) {
             updateBanner(msg);
         }
+        if (chooser != null) chooser.refresh();
         String sig = signature();
         if (scrubbing && timeline != null && huddle.sessionSong() == timeline.getTag()) return;
         if (force || !sig.equals(shownSig)) {
@@ -454,14 +454,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void pickSong() {
         if (!Library.hasPermission(this)) {
-            List<Song> shared = huddle.choices();
-            if (!shared.isEmpty()) showSongs(shared);
+            if (!huddle.sharedSongs().isEmpty()) showSongs();
             else Huddle.setUp(this, REQ);
             return;
         }
         Library.get().load(this, () -> {
             if (isFinishing() || isDestroyed() || !huddle.canControl() || chooser != null) return;
-            showSongs(huddle.choices());
+            showSongs();
         });
     }
 
@@ -471,91 +470,232 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 && MusicFolders.handleResult(this, data)) {
             Library.get().load(this, () -> {
                 if (!isDestroyed() && !isFinishing() && huddle.canControl() && chooser == null)
-                    showSongs(huddle.choices());
+                    showSongs();
             });
         }
     }
 
-    private void showSongs(List<Song> songs) {
-        LinearLayout pane = card(CARD);
-        pane.addView(text("Play for everyone", 21, WHITE, true));
-        if (songs.isEmpty()) {
-            pane.addView(text("Add music from this phone or replay songs after someone shares them.", 15, GREY, false),
-                    matchWrap(0, 14, 0, 16));
-            pane.addView(button("Add a music folder", false, () -> {
-                chooser.dismiss();
-                startActivityForResult(MusicFolders.pickIntent(), MusicFolders.REQ_PICK);
-            }));
-            openChooser(pane);
-            return;
-        }
-        EditText query = new EditText(this);
-        query.setHint("Search songs or artists");
-        query.setHintTextColor(GREY);
-        query.setSingleLine(true);
-        query.setTextColor(WHITE);
-        query.setTextSize(16);
-        query.setBackground(round(CARD2, 12));
-        query.setPadding(px(12), 0, px(12), 0);
-        pane.addView(query, matchWrap(0, 14, 0, 6, px(48)));
-        ListView list = new ListView(this);
-        ArrayList<Song> shown = new ArrayList<>(songs);
-        BaseAdapter adapter = new BaseAdapter() {
-            @Override public int getCount() { return shown.size(); }
-            @Override public Song getItem(int i) { return shown.get(i); }
-            @Override public long getItemId(int i) { return getItem(i).id; }
-            @Override public View getView(int i, View recycled, ViewGroup parent) {
-                LinearLayout item = (LinearLayout) recycled;
-                if (item == null) {
-                    item = new LinearLayout(HuddleActivity.this);
-                    item.setOrientation(LinearLayout.VERTICAL);
-                    item.setPadding(px(4), px(12), px(4), px(12));
-                    item.addView(text("", 16, WHITE, true));
-                    item.addView(text("", 14, GREY, false));
-                    for (int j = 0; j < 2; j++) {
-                        TextView t = (TextView) item.getChildAt(j);
-                        t.setSingleLine(true);
-                        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    }
-                }
-                ((TextView) item.getChildAt(0)).setText(getItem(i).title);
-                ((TextView) item.getChildAt(1)).setText(getItem(i).artist);
-                return item;
-            }
-        };
-        list.setAdapter(adapter);
-        list.setOnItemClickListener((parent, view, index, id) -> {
-            if (!huddle.canControl()) return;
-            Player.get().play(new ArrayList<>(shown), index);
-            chooser.dismiss();
-            render(true);
-        });
-        TextView empty = text("No songs found", 15, GREY, false);
-        empty.setGravity(Gravity.CENTER);
-        pane.addView(empty, matchWrap(0, 12, 0, 0, px(70)));
-        list.setEmptyView(empty);
-        pane.addView(list, matchWrap(0, 2, 0, 0, px(340)));
-        query.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void afterTextChanged(android.text.Editable e) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                String q = Text.fold(s.toString().trim());
-                shown.clear();
-                for (Song song : songs)
-                    if (song.titleKey.contains(q) || song.artistKey.contains(q) || song.fileKey.contains(q)) shown.add(song);
-                adapter.notifyDataSetChanged();
-            }
-        });
-        openChooser(pane);
+    private void showSongs() {
+        chooser = new SongPicker();
+        chooser.open();
     }
 
-    private void openChooser(LinearLayout pane) {
-        chooser = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setView(pane).setNegativeButton("Cancel", null).create();
-        chooser.setOnDismissListener(d -> chooser = null);
-        chooser.show();
-        chooser.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    private final class SongPicker extends BaseAdapter {
+        private final android.app.Dialog dialog = new android.app.Dialog(HuddleActivity.this,
+                android.R.style.Theme_Material_NoActionBar);
+        private final ListView list = new ListView(HuddleActivity.this);
+        private final EditText search = new EditText(HuddleActivity.this);
+        private final TextView mine = tab(), shared = tab();
+        private final TextView empty = text("", 16, GREY, false);
+        private final TextView add = button("Add a music folder", false, () -> {
+            dismiss();
+            startActivityForResult(MusicFolders.pickIntent(), MusicFolders.REQ_PICK);
+        });
+        private final ArrayList<Song> shown = new ArrayList<>();
+        private List<Song> history = huddle.sharedSongs();
+        private boolean inRoom = library().isEmpty() && !history.isEmpty();
+        private int version = -1;
+        private Song current;
+        private final LinearLayout folders = row();
+        private final android.widget.HorizontalScrollView strip = new android.widget.HorizontalScrollView(HuddleActivity.this);
+        private String folder;
+
+        private void showFolders() {
+            java.util.TreeSet<String> people = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (dev.player.library.Folder f : Library.get().folders())
+                if (huddle.receivedFolder(f.path)) people.add(f.path);
+            if (folder != null && !people.contains(folder)) folder = null;
+            folders.removeAllViews();
+            addFolder(null);
+            for (String path : people) addFolder(path);
+            strip.setVisibility(!inRoom && !people.isEmpty() ? View.VISIBLE : View.GONE);
+        }
+
+        private void addFolder(String path) {
+            boolean selected = java.util.Objects.equals(folder, path);
+            TextView chip = pill(path == null ? "All songs" : new java.io.File(path).getName(),
+                    selected ? 0xFF163A28 : CARD2, selected ? GOOD : WHITE);
+            chip.setOnClickListener(v -> { folder = path; filter(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = px(8);
+            folders.addView(chip, lp);
+        }
+
+        private List<Song> library() {
+            return Library.hasPermission(HuddleActivity.this) ? Library.get().songs() : java.util.Collections.emptyList();
+        }
+
+        private TextView tab() {
+            TextView t = text("", 14, WHITE, true);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine();
+            return t;
+        }
+
+        void open() {
+            LinearLayout pane = card(0xFF101010);
+            pane.setPadding(px(18), px(12), px(18), 0);
+            LinearLayout header = row();
+            header.addView(text("Play for everyone", 23, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
+            ImageButton close = new ImageButton(HuddleActivity.this);
+            close.setImageDrawable(Icons.make(HuddleActivity.this, Icons.CLOSE, WHITE, 21));
+            close.setContentDescription("Close song picker");
+            close.setBackground(round(CARD2, 22));
+            tap(close, this::dismiss);
+            header.addView(close, new LinearLayout.LayoutParams(px(44), px(44)));
+            pane.addView(header);
+
+            search.setHint("Search songs, artists or albums");
+            search.setSingleLine();
+            search.setTextSize(15);
+            search.setTextColor(WHITE);
+            search.setHintTextColor(GREY);
+            search.setBackground(round(CARD2, 14));
+            search.setPadding(px(14), 0, px(12), 0);
+            search.setCompoundDrawablesWithIntrinsicBounds(Icons.make(HuddleActivity.this, Icons.SEARCH, GREY, 20), null, null, null);
+            search.setCompoundDrawablePadding(px(10));
+            search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+            search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            pane.addView(search, matchWrap(0, 14, 0, 14, px(48)));
+
+            LinearLayout tabs = row();
+            tabs.setBackground(round(CARD2, 22));
+            tabs.setPadding(px(3), px(3), px(3), px(3));
+            tabs.addView(mine, new LinearLayout.LayoutParams(0, -1, 1));
+            tabs.addView(shared, new LinearLayout.LayoutParams(0, -1, 1));
+            pane.addView(tabs, matchWrap(0, 0, 0, 12, px(44)));
+            strip.setHorizontalScrollBarEnabled(false);
+            strip.addView(folders);
+            pane.addView(strip, matchWrap(0, 0, 0, 6));
+            mine.setOnClickListener(v -> { inRoom = false; filter(); });
+            shared.setOnClickListener(v -> { inRoom = true; filter(); });
+
+            LinearLayout blank = new LinearLayout(HuddleActivity.this);
+            blank.setOrientation(LinearLayout.VERTICAL);
+            blank.setGravity(Gravity.CENTER);
+            empty.setGravity(Gravity.CENTER);
+            blank.addView(empty, matchWrap(10, 0, 10, 18));
+            blank.addView(add);
+            pane.addView(blank, new LinearLayout.LayoutParams(-1, 0, 1));
+            list.setEmptyView(blank);
+            list.setDivider(null);
+            list.setFastScrollEnabled(true);
+            list.setAdapter(this);
+            list.setOnItemClickListener((parent, view, index, id) -> {
+                if (!huddle.canControl() || index >= shown.size()) return;
+                Player.get().play(new ArrayList<>(shown), index);
+                dismiss();
+                render(true);
+            });
+            pane.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+            search.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int a, int count, int after) {}
+                public void afterTextChanged(android.text.Editable e) { filter(); }
+                public void onTextChanged(CharSequence s, int a, int before, int count) {}
+            });
+            refresh();
+            android.view.Window w = dialog.getWindow();
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+            w.setNavigationBarColor(BG);
+            w.setStatusBarColor(BG);
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            pane.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                        | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
+                v.setPadding(px(18) + bars.left, px(12) + bars.top, px(18) + bars.right, bars.bottom);
+                return insets;
+            });
+            dialog.setContentView(pane);
+            dialog.setOnDismissListener(d -> { if (chooser == this) chooser = null; });
+            dialog.show();
+        }
+
+        void dismiss() { dialog.dismiss(); }
+
+        void refresh() {
+            List<Song> updated = huddle.sharedSongs();
+            if (version == Library.get().version() && history.equals(updated) && current == huddle.sessionSong()) return;
+            current = huddle.sessionSong();
+            history = updated;
+            version = Library.get().version();
+            filter();
+        }
+
+        private void filter() {
+            List<Song> local = library();
+            showFolders();
+            mine.setText("My music  " + local.size());
+            shared.setText("Shared here  " + history.size());
+            for (TextView t : new TextView[]{ mine, shared }) {
+                boolean selected = (t == shared) == inRoom;
+                t.setBackground(round(selected ? WHITE : CARD2, 19));
+                t.setTextColor(selected ? BG : GREY);
+                t.setSelected(selected);
+            }
+            String q = Text.fold(search.getText().toString().trim());
+            List<Song> source = inRoom ? history : local;
+            shown.clear();
+            for (Song s : source) {
+                if (!inRoom && folder != null && !s.folder.equals(folder)) continue;
+                if (s.titleKey.contains(q) || s.artistKey.contains(q) || s.albumKey.contains(q)
+                        || s.fileKey.contains(q) || (inRoom && Text.fold(huddle.sharedBy(s)).contains(q))) shown.add(s);
+            }
+            empty.setText(!source.isEmpty() ? "No matching songs" : inRoom
+                    ? "Songs played in this Huddle will appear here." : "Your music library is empty.");
+            add.setVisibility(!inRoom && local.isEmpty() ? View.VISIBLE : View.GONE);
+            notifyDataSetChanged();
+            list.setSelection(0);
+        }
+
+        @Override public int getCount() { return shown.size(); }
+        @Override public Song getItem(int i) { return shown.get(i); }
+        @Override public long getItemId(int i) { return getItem(i).id; }
+
+        @Override public View getView(int i, View recycled, ViewGroup parent) {
+            Song song = getItem(i);
+            LinearLayout item = (LinearLayout) recycled;
+            if (item == null) {
+                item = row();
+                item.setPadding(0, px(8), px(4), px(8));
+                android.widget.ImageView art = new android.widget.ImageView(HuddleActivity.this);
+                art.setBackground(round(CARD2, 10));
+                art.setClipToOutline(true);
+                art.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+                item.addView(art, new LinearLayout.LayoutParams(px(52), px(52)));
+                LinearLayout words = new LinearLayout(HuddleActivity.this);
+                words.setOrientation(LinearLayout.VERTICAL);
+                words.setPadding(px(13), 0, px(10), 0);
+                for (int line = 0; line < 2; line++) {
+                    TextView t = text("", line == 0 ? 16 : 14, line == 0 ? WHITE : GREY, line == 0);
+                    t.setSingleLine(true);
+                    t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    words.addView(t, matchWrap(0, line == 0 ? 0 : 3, 0, 0));
+                }
+                item.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+                item.addView(text("", 13, GREY, false));
+            }
+            android.widget.ImageView art = (android.widget.ImageView) item.getChildAt(0);
+            if (art.getTag() != song) {
+                art.setTag(song);
+                art.setPadding(px(14), px(14), px(14), px(14));
+                art.setImageResource(R.drawable.ic_note);
+                dev.player.library.ArtLoader.get(HuddleActivity.this).load(song, px(52), bmp -> {
+                    if (bmp == null || art.getTag() != song) return;
+                    art.setPadding(0, 0, 0, 0);
+                    art.setImageBitmap(bmp);
+                });
+            }
+            LinearLayout words = (LinearLayout) item.getChildAt(1);
+            boolean active = current != null && song.path.equals(current.path);
+            TextView title = (TextView) words.getChildAt(0);
+            title.setText(song.title);
+            title.setTextColor(active ? GOOD : WHITE);
+            ((TextView) words.getChildAt(1)).setText(inRoom
+                    ? huddle.sharedBy(song) + "  ·  " + song.artist : song.artist);
+            ((TextView) item.getChildAt(2)).setText(time(song.duration));
+            return item;
+        }
     }
 
     /** A soft colour from a name, so each person keeps the same colour. */
@@ -599,12 +739,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         scroll.addView(pane);
         AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setView(scroll).setPositiveButton("Done", null).create();
-        if (huddle.role() == Huddle.IDLE) {
-            pane.addView(button("Change name  ·  " + huddle.myName(), false, () -> {
-                dialog.dismiss();
-                editName();
-            }), matchWrap(0, 16, 0, 0));
-        }
         if (huddle.role() == Huddle.IDLE || huddle.role() == Huddle.HOSTING) {
             Switch ask = new Switch(this);
             ask.setText("Ask before people join");
@@ -614,6 +748,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             ask.setOnCheckedChangeListener((v, on) -> huddle.setAskFirst(on));
             pane.addView(ask, matchWrap(0, 10, 0, 0, px(52)));
         }
+        Switch keep = new Switch(this);
+        keep.setText("Save received songs");
+        keep.setTextColor(WHITE);
+        keep.setTextSize(16);
+        keep.setChecked(huddle.autoSave());
+        keep.setOnCheckedChangeListener((v, on) -> huddle.setAutoSave(on));
+        pane.addView(keep, matchWrap(0, 8, 0, 0, px(44)));
+        pane.addView(text("Music / sender’s name", 14, GREY, false));
         pane.addView(text("Automatic sync", 16, WHITE, true), matchWrap(0, 16, 0, 4));
         timing = text("", 14, GREY, false);
         updateTiming();
@@ -637,24 +779,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         String label = huddle.outputName();
         if (huddle.role() == Huddle.JOINED && huddle.syncText().equals("In sync"))
             label += "  ·  Estimated gap " + Math.abs(huddle.syncErrorMs()) + " ms";
+        String link = huddle.connectionName();
+        if (!link.isEmpty()) label += "\n" + link;
         if (!label.contentEquals(timing.getText())) timing.setText(label);
     }
 
     // ---- Small actions ----
-
-    private void editName() {
-        EditText e = new EditText(this);
-        e.setText(huddle.myName());
-        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        e.setSelectAllOnFocus(true);
-        FrameLayout f = new FrameLayout(this);
-        f.setPadding(px(20), px(8), px(20), 0);
-        f.addView(e);
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Your name").setView(f)
-                .setPositiveButton("Save", (d, w) -> { if (!e.getText().toString().trim().isEmpty()) huddle.setMyName(e.getText().toString()); })
-                .setNegativeButton("Cancel", null).show();
-    }
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (code != REQ) return;

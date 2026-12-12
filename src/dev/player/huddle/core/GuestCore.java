@@ -13,6 +13,8 @@ public final class GuestCore implements Conn.Handler {
         void onJoined(String room);
         /** why: "ended", "removed", "denied", "version", "lost" or "left". */
         void onLeft(String why);
+        default void onHotspot(GuestCore source, Msg offer) {}
+        default void onFallback(GuestCore source) {}
         default void onOfferFailed() {}
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
@@ -26,7 +28,8 @@ public final class GuestCore implements Conn.Handler {
     public final int port;
     public final ClockSync clock = new ClockSync();
     private final Events events;
-    private Conn conn;
+    private volatile Conn conn, standby;
+    private volatile Link.Dialer local;
     private volatile boolean leaving;
     private volatile String why = "lost";
     private volatile String token = "";
@@ -45,7 +48,43 @@ public final class GuestCore implements Conn.Handler {
     }
 
     /** True if the link is slow (Bluetooth): ask for small song copies. */
-    public boolean slow() { return slow; }
+    public boolean slow() { return slow && local == null; }
+
+    public boolean usingHotspot() { return local != null; }
+
+    public void requestHotspot() { send(new Msg("hotspotRequest")); }
+
+    private Link.Dialer transfer() {
+        Link.Dialer active = local;
+        return active != null ? active : dialer != null ? dialer : Link.Tcp.to(host, port, 5000);
+    }
+
+    /** Run off the UI thread. Switch only after the host confirms this session. */
+    public boolean upgrade(Link.Dialer path, String ticket) {
+        Link link = null;
+        try {
+            link = path.dial();
+            Conn fresh = new Conn(link, false);
+            if (!fresh.sendNow(new Msg("upgrade").put("ticket", ticket))
+                    || !"upgraded".equals(fresh.readOne().type)) return false;
+            synchronized (this) {
+                if (leaving || conn == null || conn.isClosed() || local != null) return false;
+                standby = conn;
+                conn = fresh;
+                local = path;
+                fresh.setIdleLimit(8000);
+                fresh.start(this);
+                link = null;
+                return true;
+            }
+        } catch (IOException e) { return false; }
+        finally { if (link != null) link.close(); }
+    }
+
+    public void hotspotLost() {
+        Conn current = conn;
+        if (local != null && current != null) current.close();
+    }
 
     /** Connects and says hello. Blocking: call off the main thread. */
     public void connect(String name, String id, int filePort) throws IOException { connect(name, id, filePort, 6000); }
@@ -104,7 +143,7 @@ public final class GuestCore implements Conn.Handler {
         new Thread(() -> {
             Link link = null;
             try {
-                link = (dialer != null ? dialer : Link.Tcp.to(host, port, 5000)).dial();
+                link = transfer().dial();
                 Conn upload = new Conn(link, false);
                 upload.sendNow(new Msg("upload").put("id", request.str("id")).put("tok", token));
                 Files.serve(upload, request, (key, what) -> file);
@@ -115,12 +154,13 @@ public final class GuestCore implements Conn.Handler {
     }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
-        return Files.fetch(dialer != null ? dialer : Link.Tcp.to(host, port, 5000), token, key, what, dest, p);
+        return Files.fetch(transfer(), token, key, what, dest, p);
     }
 
-    public void leave() {
+    public synchronized void leave() {
         leaving = true;
         why = "left";
+        if (standby != null) standby.close();
         if (conn != null) conn.sendAndClose(new Msg("bye"));
     }
 
@@ -130,16 +170,19 @@ public final class GuestCore implements Conn.Handler {
         int n = 0;
         while (conn != null && !conn.isClosed()) {
             conn.send(new Msg("ping").put("t0", System.nanoTime()));
+            Conn backup = standby;
+            if (backup != null) backup.send(new Msg("ping").put("t0", System.nanoTime()));
             try { Thread.sleep(n++ < 20 ? 150 : 1000); } catch (InterruptedException e) { return; }
         }
     }
 
     @Override public void onMsg(Conn c, Msg m) {
         switch (m.type) {
+            case "hotspot": events.onHotspot(this, m); break;
             case "sendFile": sendFile(m); break;
             case "offerFailed": events.onOfferFailed(); break;
             case "pong":
-                clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
+                if (c == conn) clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;
             case "wait": events.onWaiting(c.code); break;
             case "welcome":
@@ -161,5 +204,16 @@ public final class GuestCore implements Conn.Handler {
         }
     }
 
-    @Override public void onClosed(Conn c) { events.onLeft(leaving ? "left" : why); }
+    @Override public synchronized void onClosed(Conn c) {
+        if (c != conn) { if (c == standby) standby = null; return; }
+        if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {
+            conn = standby;
+            standby = null;
+            local = null;
+            events.onFallback(this);
+            return;
+        }
+        if (standby != null) standby.close();
+        events.onLeft(leaving ? "left" : why);
+    }
 }

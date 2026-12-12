@@ -20,6 +20,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public interface Events {
         void onMembersChanged();
+        default void onHotspotRequest(Member member) {}
         /** A phone asks to join. Call allow() or deny(). */
         void onJoinRequest(Member m);
         /** A guest pressed play, pause, next, prev or seek (arg = ms). */
@@ -30,7 +31,17 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public static final class Member {
         public final String id, name;
-        public final Conn conn;
+        public volatile Conn conn;
+        private volatile Conn standby;
+        private String upgradeKey;
+        public volatile boolean hotspot;
+
+        public synchronized void offerHotspot(String ssid, String password, int port, boolean wpa3) {
+            upgradeKey = ssid == null ? null : randomToken();
+            conn.send(new Msg("hotspot").put("ssid", ssid).put("password", password)
+                    .put("port", port).put("wpa3", wpa3).put("ticket", upgradeKey));
+        }
+
         public final int filePort;
         final String token = randomToken();
         /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
@@ -86,12 +97,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     /** Lets a waiting phone in. */
     public void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
+        members.add(m);
         m.conn.send(new Msg("welcome").put("room", roomName).put("rid", roomId).put("tok", m.token).put("htok", hostToken));
         m.conn.send(track);
         m.conn.send(next);
         Msg s = state;
         if (s != null) m.conn.send(s);
-        members.add(m);
         sendMembers();
     }
 
@@ -102,7 +113,36 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         events.onMembersChanged();
     }
 
-    public void kick(Member m) { m.conn.sendAndClose(new Msg("bye").put("why", "removed")); }
+    public void kick(Member m) { end(m, "removed"); }
+
+    private void end(Member m, String why) {
+        synchronized (m) {
+            if (m.standby != null) m.standby.close();
+            m.conn.sendAndClose(new Msg("bye").put("why", why));
+        }
+    }
+
+    // Attach a second transport to the approved member. The original connection
+    // stays available until the session ends or its radio goes away.
+    @Override public void onUpgrade(Conn c, Msg upgrade) {
+        for (Member m : members) {
+            synchronized (m) {
+                if (!upgrade.str("ticket").equals(m.upgradeKey) || m.hotspot || m.conn.isClosed()) continue;
+                m.upgradeKey = null;
+                if (!c.sendNow(new Msg("upgraded"))) return;
+                c.tag = m;
+                m.standby = m.conn;
+                m.conn = c;
+                m.hotspot = true;
+                m.slow = false;
+                c.setIdleLimit(10000);
+                c.start(this);
+                events.onMembersChanged();
+                return;
+            }
+        }
+        c.close();
+    }
 
     private record Request(Member member, CompletableFuture<Conn> link) {}
     private final ConcurrentHashMap<String, Request> requests = new ConcurrentHashMap<>();
@@ -134,7 +174,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public void close() {
-        for (Member m : members) m.conn.sendAndClose(new Msg("bye").put("why", "ended"));
+        for (Member m : members) end(m, "ended");
         for (Member m : waiting) m.conn.sendAndClose(new Msg("bye").put("why", "ended"));
         server.close();
     }
@@ -187,6 +227,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("bye".equals(m.type)) { c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
+            case "hotspotRequest":
+                if (!who.hotspot && c == who.conn) events.onHotspotRequest(who);
+                break;
             case "primed":
                 int lead = m.integer("lead");
                 who.leadMs = lead <= 0 ? 900 : Math.min(2000, lead);
@@ -214,6 +257,17 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     @Override public void onClosed(Conn c) {
         Member m = (Member) c.tag;
+        synchronized (m) {
+            if (c != m.conn) { if (c == m.standby) m.standby = null; return; }
+            if (m.standby != null && !m.standby.isClosed()) {
+                m.conn = m.standby;
+                m.standby = null;
+                m.slow = m.conn.link.slow();
+                m.hotspot = false;
+                events.onMembersChanged();
+                return;
+            }
+        }
         if (waiting.remove(m)) events.onMembersChanged();
         if (members.remove(m)) sendMembers();
     }

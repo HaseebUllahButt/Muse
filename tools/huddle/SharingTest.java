@@ -9,10 +9,15 @@ import java.util.concurrent.TimeUnit;
 public class SharingTest implements HostCore.Events, GuestCore.Events {
     private final CompletableFuture<HostCore.Member> joined = new CompletableFuture<>();
     private final CompletableFuture<TrackInfo> offered = new CompletableFuture<>();
+    private final CompletableFuture<String> ticket = new CompletableFuture<>();
+    private final CompletableFuture<Void> restored = new CompletableFuture<>();
     private final CompletableFuture<String> command = new CompletableFuture<>();
 
     public void onJoinRequest(HostCore.Member m) { joined.complete(m); }
     public void onMembersChanged() {}
+    public void onHotspotRequest(HostCore.Member m) { m.offerHotspot("Test", "test-only", 1, false); }
+    public void onHotspot(GuestCore source, Msg offer) { ticket.complete(offer.str("ticket")); }
+    public void onFallback(GuestCore source) { restored.complete(null); }
     public void onOffer(HostCore.Member m, TrackInfo track) { offered.complete(track); }
     public void onCommand(HostCore.Member m, String cmd, int arg) { command.complete(cmd); }
     public void onWaiting(int code) {}
@@ -35,17 +40,26 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
             guest.connect("Guest", "test-guest", 0);
             HostCore.Member member = joined.get(5, TimeUnit.SECONDS);
             host.allow(member);
+            guest.requestHotspot();
+            String keyOnce = ticket.get(5, TimeUnit.SECONDS);
+            Link.Dialer path = Link.Tcp.to("127.0.0.1", host.port(), 2000);
+            if (guest.upgrade(path, "invalid") || !guest.upgrade(path, keyOnce) || host.members.size() != 1)
+                throw new AssertionError("local link upgrade");
             TrackInfo track = new TrackInfo("song", "Song", "Artist", "", "bin", 1000, song.length(), false);
             guest.offer(track, song, null);
             String key = offered.get(5, TimeUnit.SECONDS).key;
             if (!host.fetchFrom(member, key, "file", copy, null)
                     || Files.mismatch(song.toPath(), copy.toPath()) != -1)
                 throw new AssertionError("guest song transfer");
+            guest.hotspotLost();
+            restored.get(5, TimeUnit.SECONDS);
+            if (guest.usingHotspot() || guest.upgrade(path, keyOnce))
+                throw new AssertionError("lost link or reused ticket");
             guest.primed(123, 835);
             guest.sendCmd("pause", 0);
             if (!"pause".equals(command.get(5, TimeUnit.SECONDS)) || member.primed != 123 || member.leadMs != 835)
                 throw new AssertionError("timing or guest control");
-            System.out.println("Guest song transfer, speaker timing and pause passed");
+            System.out.println("Hotspot transfer, fallback, speaker timing and pause passed");
         } finally {
             guest.leave();
             host.close();

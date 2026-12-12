@@ -6,11 +6,22 @@ public final class TrackInfo {
     public final int durationMs;
     public final long size;
     public final boolean hasLrc;
+    public final String sharedBy;
 
     public TrackInfo(String key, String title, String artist, String album, String ext, int durationMs,
                      long size, boolean hasLrc) {
+        this(key, title, artist, album, ext, durationMs, size, hasLrc, "");
+    }
+
+    private TrackInfo(String key, String title, String artist, String album, String ext, int durationMs,
+                      long size, boolean hasLrc, String sharedBy) {
+        this.sharedBy = sharedBy;
         this.key = key; this.title = title; this.artist = artist; this.album = album; this.ext = ext;
         this.durationMs = durationMs; this.size = size; this.hasLrc = hasLrc;
+    }
+
+    public TrackInfo fromPerson(String name) {
+        return new TrackInfo(key, title, artist, album, ext, durationMs, size, hasLrc, name);
     }
 
     /** Same file gives the same key on every phone. */
@@ -21,13 +32,13 @@ public final class TrackInfo {
 
     public Msg into(Msg m) {
         return m.put("key", key).put("title", title).put("artist", artist).put("album", album).put("ext", ext)
-                .put("dur", durationMs).put("size", size).put("lrc", hasLrc);
+                .put("dur", durationMs).put("size", size).put("lrc", hasLrc).put("by", sharedBy);
     }
 
     public static TrackInfo from(Msg m) {
         if (m.str("key").isEmpty()) return null;
         return new TrackInfo(m.str("key"), m.str("title"), m.str("artist"), m.str("album"), m.str("ext"),
-                m.integer("dur"), m.lng("size"), m.bool("lrc"));
+                m.integer("dur"), m.lng("size"), m.bool("lrc"), m.str("by"));
     }
 
     @Override public String toString() { return artist + " - " + title; }

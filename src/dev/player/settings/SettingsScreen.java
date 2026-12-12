@@ -25,6 +25,7 @@ import java.util.TreeSet;
 import java.util.function.IntFunction;
 
 import dev.player.Prefs;
+import dev.player.PlayerProfile;
 import dev.player.library.Folder;
 import dev.player.library.Library;
 import dev.player.playback.Player;
@@ -52,6 +53,20 @@ public class SettingsScreen extends PanelFrame {
         super(c, "Settings", onClose);
         prefs = Prefs.get(c);
         LinearLayout b = body();
+
+        section(b, "Profile");
+        LinearLayout profile = row();
+        profile.setBackground(Ui.ripple(0, 0));
+        LinearLayout identity = textBlock(PlayerProfile.name(c), "Your name");
+        profile.addView(identity, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        TextView edit = new TextView(c);
+        edit.setText("Edit");
+        edit.setTextColor(Ui.TEXT_PRIMARY);
+        edit.setTextSize(15);
+        profile.addView(edit);
+        profile.setOnClickListener(v -> PlayerProfile.edit(c,
+                () -> ((TextView) identity.getChildAt(0)).setText(PlayerProfile.name(c))));
+        card(b).addView(profile);
 
         section(b, "Library");
         LinearLayout card = card(b);

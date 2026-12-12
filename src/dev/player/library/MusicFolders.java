@@ -69,6 +69,14 @@ public final class MusicFolders {
         return new LinkedHashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
     }
 
+    /** Include a folder written by the app without replacing the user's other music folders. */
+    public static void include(Context c, String path) {
+        Set<String> folders = get(c);
+        if (insideAny(path, folders)) return;
+        folders.add(path);
+        Prefs.get(c).edit().putStringSet(Prefs.MUSIC_FOLDERS, folders).apply();
+    }
+
     /** True once at least one folder is chosen. */
     public static boolean isChosen(Context c) { return !get(c).isEmpty(); }
 

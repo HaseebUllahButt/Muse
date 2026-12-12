@@ -9,6 +9,7 @@ import java.net.Socket;
 public final class Server {
     public interface Control {
         void onHello(Conn c, Msg hello);
+        default void onUpgrade(Conn c, Msg upgrade) { c.close(); }
         default void onUpload(Conn c, Msg upload) { c.close(); }
     }
     /** Says if a pass may get files. */
@@ -87,6 +88,7 @@ public final class Server {
             else { c.sendNow(new Msg("nofile")); c.close(); }
             return;
         }
+        if ("upgrade".equals(first.type) && control != null) { control.onUpgrade(c, first); return; }
         if ("upload".equals(first.type) && control != null) { control.onUpload(c, first); return; }
         if ("hello".equals(first.type) && control != null) { control.onHello(c, first); return; }
         c.close();

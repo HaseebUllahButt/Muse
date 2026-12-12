@@ -331,7 +331,7 @@ public final class Discovery {
     private void refreshGroup(String rid, BleLink.Info info) {
         if (!rid.equals(ownRid) || ch == null || !directAllowed()) return;
         p2p.requestGroupInfo(ch, group -> {
-            if (group != null || !rid.equals(ownRid)) return;
+            if (group != null || !rid.equals(ownRid) || groupSsid == null) return;
             WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(info.ssid)
                     .setPassphrase(info.pass).enablePersistentMode(false);
             if (info.freq > 0) b.setGroupOperatingFrequency(info.freq);
@@ -403,6 +403,28 @@ public final class Discovery {
         }
     };
 
+    // Some chips cannot broadcast a hotspot while an empty Direct group is
+    // reserving the radio. Never remove a group that has connected listeners.
+    @SuppressLint("MissingPermission")
+    void prepareHotspot(Runnable ready) {
+        if (ch == null || groupSsid == null || !directAllowed()) { ready.run(); return; }
+        String rid = ownRid;
+        p2p.requestGroupInfo(ch, group -> {
+            if (rid == null || !rid.equals(ownRid)) return;
+            if (group == null || !group.isGroupOwner() || !group.getNetworkName().equals(groupSsid)
+                    || !group.getClientList().isEmpty()) { ready.run(); return; }
+            main.removeCallbacks(stayVisible);
+            if (p2pService != null) p2p.removeLocalService(ch, p2pService, null);
+            p2pService = null;
+            groupSsid = groupPass = null;
+            groupFreq = 0;
+            p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() { main.postDelayed(ready, 450); }
+                @Override public void onFailure(int reason) { ready.run(); }
+            });
+        });
+    }
+
     void stopAdvertise() {
         ownRid = null;
         advOnBtLink = null;
@@ -469,6 +491,17 @@ public final class Discovery {
                 waitForLink(cb, 0, attempt);
             } else if (group == null) {
                 joinGroup(r, cb, attempt, true);
+            } else if (group.getNetworkName() != null && group.getNetworkName().startsWith("DIRECT-hd-")
+                    && (!group.isGroupOwner() || group.getClientList().isEmpty())) {
+                Log.i(TAG, "replacing idle Huddle group");
+                p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
+                    @Override public void onSuccess() {
+                        main.postDelayed(() -> joinGroup(r, cb, attempt, true), 400);
+                    }
+                    @Override public void onFailure(int reason) {
+                        if (attempt == directAttempt) cb.done(null, false);
+                    }
+                });
             } else {
                 // A different group may belong to another app.
                 cb.done(null, false);

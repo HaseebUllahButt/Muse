@@ -4,6 +4,10 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.net.Uri;
+import android.database.Cursor;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
@@ -13,30 +17,68 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** Puts a song (and its lyrics file) into Music/Huddle so it shows in the library. No permission needed. */
+/** Puts a song (and its lyrics file) into the sharer's own folder in Music. */
 final class SaveSong {
-    private static final String DIR = "Music/" + Huddle.NAME + "/";
 
     private SaveSong() { }
 
-    static boolean save(Context c, File src, String title, String artist, String album) {
+    static String directory(String name) {
+        String safe = name.replaceAll("[\\\\/:*?\"<>|\\p{C}]", "_").trim()
+                .replaceAll("^[. ]+|[. ]+$", "");
+        if (safe.isEmpty()) safe = "Huddle";
+        return "Music/" + safe.substring(0, Math.min(40, safe.length())) + "/";
+    }
+
+    static String folder(String directory) {
+        return new File(Environment.getExternalStorageDirectory(), directory).getAbsolutePath();
+    }
+
+    // Verify the received file before publishing it in shared storage.
+    private static boolean audio(File src) {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(src.getAbsolutePath());
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) return true;
+            }
+        } catch (Exception ignored) {
+        } finally { extractor.release(); }
+        return false;
+    }
+
+    static boolean save(Context c, File src, String title, String artist, String directory) {
+        if (!src.isFile() || src.length() == 0 || !audio(src)) return false;
         String ext = ext(src.getName());
         String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-        if (mime == null || !mime.startsWith("audio/")) mime = "audio/" + ext;
+        if ("opus".equals(ext)) mime = "audio/opus";
+        if ("m4a".equals(ext)) mime = "audio/mp4";
+        if (mime == null || !mime.startsWith("audio/")) return false;
         ContentValues v = new ContentValues();
         v.put(MediaStore.Audio.Media.DISPLAY_NAME, fileName(artist, title) + "." + ext);
         v.put(MediaStore.Audio.Media.MIME_TYPE, mime);
-        v.put(MediaStore.Audio.Media.RELATIVE_PATH, DIR);
+        v.put(MediaStore.Audio.Media.RELATIVE_PATH, directory);
         v.put(MediaStore.Audio.Media.IS_PENDING, 1);
-        return copy(c, MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v, src);
+        Uri music = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        // Also find earlier saves after a restart, including names Android numbered.
+        try (Cursor cursor = c.getContentResolver().query(music,
+                new String[]{ MediaStore.Audio.Media._ID },
+                "relative_path LIKE ? AND _size=? AND (_display_name=? OR (title=? AND artist=?))",
+                new String[]{ "Music/%", Long.toString(src.length()), fileName(artist, title) + "." + ext, title, artist }, null)) {
+            if (cursor != null && cursor.moveToFirst()) return true;
+        } catch (RuntimeException e) { Log.w("Huddle", "cannot check existing music", e); return false; }
+        if (!copy(c, music, v, src)) return false;
+        File lyrics = new File(src.getParentFile(), src.getName().replaceFirst("[.][^.]+$", ".lrc"));
+        if (lyrics.isFile()) saveLyrics(c, lyrics, title, artist, directory);
+        return true;
     }
 
     /** Lyrics file next to the song, same base name, so lyrics readers find it. */
-    static void saveLyrics(Context c, File lrc, String title, String artist) {
+    private static void saveLyrics(Context c, File lrc, String title, String artist, String directory) {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName(artist, title) + ".lrc");
         v.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, DIR);
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, directory);
         v.put(MediaStore.MediaColumns.IS_PENDING, 1);
         copy(c, MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v, lrc);
     }
@@ -54,7 +96,7 @@ final class SaveSong {
             }
             ContentValues done = new ContentValues();
             done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            cr.update(dest, done, null, null);
+            if (cr.update(dest, done, null, null) != 1) throw new java.io.IOException("Could not publish song");
             return true;
         } catch (Exception e) {
             Log.w("Huddle", "save failed", e);
