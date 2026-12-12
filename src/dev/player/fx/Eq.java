@@ -333,9 +333,10 @@ public final class Eq implements AudioOutputs.Listener {
     private static DynamicsProcessing.Limiter limiterFx(int mode) {
         if (mode > 1) {
             // Lower the threshold by the same amount as the gain after limiting.
-            // Both channels share one gain envelope. Leave room for transients.
+            // Both channels share one gain envelope. Allow 3 dB for the difference
+            // between a sine wave's average power and peak, plus 1.5 dB of headroom.
             float db = mode - 1;
-            return new DynamicsProcessing.Limiter(true, true, 0, 1f, 100f, 40f, -1.5f - db, db);
+            return new DynamicsProcessing.Limiter(true, true, 0, 1f, 100f, 40f, -4.5f - db, db);
         }
         return new DynamicsProcessing.Limiter(true, mode == 1, 0, 1f, 60f, 10f, -1f, 0f);
     }
