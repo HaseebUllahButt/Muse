@@ -50,12 +50,12 @@ final class FxSlider extends View {
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
         trackP.setStrokeWidth(Ui.dp(4));
         trackP.setStrokeCap(Paint.Cap.ROUND);
-        trackP.setColor(0xFF2C2C2C);
+        trackP.setColor(0xFF393939);
         fillP.setStrokeWidth(Ui.dp(4));
         fillP.setStrokeCap(Paint.Cap.ROUND);
         tickP.setStrokeWidth(Ui.dp(2));
         tickP.setStrokeCap(Paint.Cap.ROUND);
-        tickP.setColor(0xFF4A4A4A);
+        tickP.setColor(0xFF777777);
         textP.setTextSize(Ui.dp(14));
         textP.setColor(Ui.TEXT_PRIMARY);
         textP.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -78,7 +78,12 @@ final class FxSlider extends View {
         float ty = trackY();
         c.drawText(name, left(), Ui.dp(22), textP);
         valueP.setColor(val == zero ? Ui.TEXT_SECONDARY : acc);
-        c.drawText(label.apply(val), right(), Ui.dp(22), valueP);
+        String reading = label.apply(val);
+        float available = right() - left() - textP.measureText(name) - Ui.dp(5);
+        valueP.setTextSize(Ui.dp(14));
+        if (available > 0 && valueP.measureText(reading) > available)
+            valueP.setTextSize(valueP.getTextSize() * available / valueP.measureText(reading));
+        c.drawText(reading, right(), Ui.dp(22), valueP);
         c.drawLine(left(), ty, right(), ty, trackP);
         float zx = xOf(zero);
         c.drawLine(zx, ty - Ui.dp(7), zx, ty + Ui.dp(7), tickP);
@@ -92,7 +97,7 @@ final class FxSlider extends View {
             c.drawCircle(vx, ty, Ui.dp(18), thumbP);
         }
         thumbP.setColor(acc);
-        c.drawCircle(vx, ty, Ui.dp(active ? 10 : 9), thumbP);
+        c.drawCircle(vx, ty, Ui.dp(active ? 9 : 7), thumbP);
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {

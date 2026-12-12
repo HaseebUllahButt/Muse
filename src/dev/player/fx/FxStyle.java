@@ -16,14 +16,12 @@ import dev.player.ui.Ui;
 final class FxStyle {
     private FxStyle() {}
 
-    /** Warm amber accent used for active values. */
-    static final int ACCENT = 0xFFFFA040;
+    static final int ACCENT = 0xFFFFFFFF;
     static final int ACCENT_DIM = 0xFF7A7A7A;
-    static final int BG = 0xFF0E0E0E;
-    static final int CARD = 0xFF181818;
+    static final int BG = 0xFF000000;
+    static final int CARD = 0xFF151515;
     static final int CARD_HI = 0xFF232323;
-    static final int CHIP = 0xFF262626;
-    static final int GRID = 0xFF262626;
+    static final int CHIP = 0xFF202020;
     static final int DANGER = 0xFFFF6B5E;
 
     static GradientDrawable round(int color, float radiusDp) {

@@ -3,9 +3,7 @@ package dev.player.fx;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.RadialGradient;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
@@ -16,8 +14,7 @@ import dev.player.ui.Ui;
 
 /**
  * A rotary knob for -15..+15 dB. Turn it by dragging around the centre; double-tap for 0.
- * Draws a 270 degree scale, a glowing arc from 0 to the value, the knob body with a pointer,
- * the value in the middle and the name underneath.
+ * The white marker follows the value on a 270 degree arc.
  */
 final class KnobView extends View {
     interface Listener {
@@ -34,7 +31,6 @@ final class KnobView extends View {
     private Listener listener;
 
     private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG), tick = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint body = new Paint(Paint.ANTI_ALIAS_FLAG), ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
@@ -49,14 +45,11 @@ final class KnobView extends View {
         arc.setStrokeCap(Paint.Cap.ROUND);
         tick.setStrokeCap(Paint.Cap.ROUND);
         tick.setStrokeWidth(Ui.dp(1.5f));
-        ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(Ui.dp(1));
-        ring.setColor(0xFF3A3A3A);
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         label.setTextAlign(Paint.Align.CENTER);
         label.setColor(Ui.TEXT_SECONDARY);
-        label.setTextSize(Ui.dp(13));
+        label.setTextSize(Ui.dp(15));
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
     }
 
@@ -69,59 +62,40 @@ final class KnobView extends View {
     void setOn(boolean v) { if (on != v) { on = v; invalidate(); } }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        float labelH = Ui.dp(24);
+        float labelH = Ui.dp(20);
         r = Math.min(w, h - labelH) / 2f - Ui.dp(4);
         cx = w / 2f;
         cy = r + Ui.dp(4);
-        body.setShader(new RadialGradient(cx, cy - r * 0.35f, r * 1.1f, 0xFF3A3A3A, 0xFF1A1A1A, Shader.TileMode.CLAMP));
     }
 
     @Override protected void onDraw(Canvas c) {
         if (r <= 0) return;
         int acc = on ? FxStyle.ACCENT : FxStyle.ACCENT_DIM;
-        float scaleR = r - Ui.dp(3);
-        // ticks around the scale
-        for (int i = 0; i <= 30; i++) {
-            float a = (float) Math.toRadians(-90 - SWEEP + i * (2 * SWEEP / 30));
-            float v = -MAX + i;
-            boolean lit = (val > 0 && v > 0 && v <= val) || (val < 0 && v < 0 && v >= val);
-            boolean major = i % 5 == 0;
-            tick.setColor(lit ? acc : (major ? 0xFF4A4A4A : 0xFF303030));
-            float r1 = scaleR - (major ? Ui.dp(7) : Ui.dp(4)), r2 = scaleR;
-            c.drawLine(cx + (float) Math.cos(a) * r1, cy + (float) Math.sin(a) * r1,
-                    cx + (float) Math.cos(a) * r2, cy + (float) Math.sin(a) * r2, tick);
-        }
-        // value arc
-        float ar = scaleR - Ui.dp(12);
-        oval.set(cx - ar, cy - ar, cx + ar, cy + ar);
-        arc.setStrokeWidth(Ui.dp(3));
-        arc.setColor(0xFF2A2A2A);
+        float radius = r - Ui.dp(6);
+        oval.set(cx - radius, cy - radius, cx + radius, cy + radius);
+        arc.setStrokeWidth(Ui.dp(4));
+        arc.setColor(0xFF373737);
         c.drawArc(oval, -90 - SWEEP, 2 * SWEEP, false, arc);
-        if (val != 0) {
-            arc.setColor(acc);
-            c.drawArc(oval, -90, val / MAX * SWEEP, false, arc);
-        }
-        // knob body
-        float br = ar - Ui.dp(8);
-        c.drawCircle(cx, cy, br, body);
-        ring.setColor(active ? (acc & 0x00FFFFFF) | 0x90000000 : 0xFF3A3A3A);
-        c.drawCircle(cx, cy, br, ring);
-        // pointer: a short line at the rim of the knob
-        double a = Math.toRadians(-90 + val / MAX * SWEEP);
-        float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
+        float sweep = val / MAX * SWEEP;
+        arc.setColor(acc);
+        c.drawArc(oval, -90, sweep, false, arc);
+        tick.setColor(0xFF999999);
+        c.drawLine(cx, cy - radius - Ui.dp(6), cx, cy - radius - Ui.dp(4), tick);
+
+        double a = Math.toRadians(-90 + sweep);
+        float x = cx + (float) Math.cos(a) * radius, y = cy + (float) Math.sin(a) * radius;
+        dot.setColor(FxStyle.CARD);
+        c.drawCircle(x, y, Ui.dp(active ? 10 : 8), dot);
         dot.setColor(acc);
-        dot.setStrokeWidth(Ui.dp(3));
-        dot.setStrokeCap(Paint.Cap.ROUND);
-        c.drawLine(cx + cos * (br - Ui.dp(9)), cy + sin * (br - Ui.dp(9)), cx + cos * (br - Ui.dp(3)),
-                cy + sin * (br - Ui.dp(3)), dot);
-        // value and name
-        text.setColor(val == 0 ? Ui.TEXT_SECONDARY : Ui.TEXT_PRIMARY);
-        text.setTextSize(Ui.dp(15));
-        c.drawText(FxStyle.db(val), cx, cy + Ui.dp(4), text);
-        text.setTextSize(Ui.dp(10));
-        text.setColor(Ui.TEXT_META);
-        c.drawText("dB", cx, cy + Ui.dp(17), text);
-        label.setColor(active ? Ui.TEXT_PRIMARY : Ui.TEXT_SECONDARY);
+        c.drawCircle(x, y, Ui.dp(active ? 8 : 6), dot);
+
+        text.setColor(acc);
+        text.setTextSize(Ui.dp(20));
+        c.drawText(FxStyle.db(val), cx, cy + Ui.dp(2), text);
+        text.setTextSize(Ui.dp(11));
+        text.setColor(Ui.TEXT_SECONDARY);
+        c.drawText("dB", cx, cy + Ui.dp(18), text);
+        label.setColor(Ui.TEXT_PRIMARY);
         c.drawText(name, cx, getHeight() - Ui.dp(6), label);
     }
 

@@ -45,7 +45,7 @@ final class EqGraphView extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), track = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint thumb = new Paint(Paint.ANTI_ALIAS_FLAG), halo = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG), value = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint scale = new Paint(Paint.ANTI_ALIAS_FLAG), hole = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path(), fillPath = new Path(), totalPath = new Path();
     private final RectF plot = new RectF();
     private float colW;
@@ -65,30 +65,27 @@ final class EqGraphView extends View {
     EqGraphView(Context c) {
         super(c);
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
-        grid.setColor(FxStyle.GRID);
-        grid.setStrokeWidth(Ui.dp(1));
+        grid.setColor(0xFF252525);
+        grid.setStrokeWidth(Ui.dp(.75f));
         zero.setColor(0xFF3A3A3A);
         zero.setStrokeWidth(Ui.dp(1.25f));
         curve.setStyle(Paint.Style.STROKE);
-        curve.setStrokeWidth(Ui.dp(2.75f));
+        curve.setStrokeWidth(Ui.dp(2.2f));
         curve.setStrokeCap(Paint.Cap.ROUND);
         curve.setStrokeJoin(Paint.Join.ROUND);
         total.setStyle(Paint.Style.STROKE);
-        total.setStrokeWidth(Ui.dp(1.5f));
+        total.setStrokeWidth(Ui.dp(1.25f));
         total.setPathEffect(new DashPathEffect(new float[] {Ui.dp(5), Ui.dp(4)}, 0));
-        track.setColor(0xFF2C2C2C);
-        track.setStrokeWidth(Ui.dp(2));
+        track.setColor(0xFF555555);
+        track.setStrokeWidth(Ui.dp(1));
         track.setStrokeCap(Paint.Cap.ROUND);
-        hole.setColor(FxStyle.CARD);
+        rim.setColor(FxStyle.CARD);
         label.setColor(Ui.TEXT_META);
         label.setTextSize(Ui.dp(11.5f));
         label.setTextAlign(Paint.Align.CENTER);
         value.setTextSize(Ui.dp(12));
         value.setTextAlign(Paint.Align.CENTER);
         value.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        scale.setColor(Ui.TEXT_DISABLED);
-        scale.setTextSize(Ui.dp(9.5f));
-        scale.setTextAlign(Paint.Align.LEFT);
         setHapticFeedbackEnabled(true);
     }
 
@@ -108,7 +105,7 @@ final class EqGraphView extends View {
     private int accent() { return on ? FxStyle.ACCENT : FxStyle.ACCENT_DIM; }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-        float left = Ui.dp(30), right = Ui.dp(10), top = Ui.dp(38), bottom = Ui.dp(34);
+        float left = Ui.dp(8), right = Ui.dp(8), top = Ui.dp(41), bottom = Ui.dp(38);
         plot.set(left, top, w - right, h - bottom);
         colW = plot.width() / Eq.BANDS;
         shaderH = -1;
@@ -125,26 +122,13 @@ final class EqGraphView extends View {
             shaderColor = acc;
             int a = (acc & 0x00FFFFFF);
             fill.setShader(new LinearGradient(0, plot.top, 0, plot.bottom,
-                    new int[] {a | 0x50000000, a | 0x08000000, a | 0x50000000}, new float[] {0f, 0.5f, 1f},
+                    a | 0x56000000, a | 0x00000000,
                     Shader.TileMode.CLAMP));
         }
 
-        // grid every 5 dB, scale on the left
-        for (int db = -15; db <= 15; db += 5) {
-            float yy = y(db);
-            if (db == 0) c.drawLine(plot.left, yy, plot.right, yy, zero);
-            else c.drawLine(plot.left, yy, plot.right, yy, grid);
-            if (db % 15 == 0 || db == 0) {
-                String s = db == 0 ? "0" : (db > 0 ? "+" + db : String.valueOf(db));
-                c.drawText(s, Ui.dp(6), yy + Ui.dp(3.5f), scale);
-            }
-        }
-        // band tracks
-        for (int i = 0; i < Eq.BANDS; i++) {
-            float xx = x(i);
-            track.setColor(i == active ? 0xFF3E3E3E : 0xFF262626);
-            c.drawLine(xx, plot.top, xx, plot.bottom, track);
-        }
+        for (int db = -10; db <= 10; db += 5)
+            c.drawLine(plot.left, y(db), plot.right, y(db), db == 0 ? zero : grid);
+        if (active >= 0) c.drawLine(x(active), plot.top, x(active), plot.bottom, track);
 
         // curve through the band points
         path.reset();
@@ -155,10 +139,10 @@ final class EqGraphView extends View {
         for (float xx = plot.left; xx <= plot.right + 0.5f; xx += step) {
             float t = (Math.max(x0, Math.min(x9, xx)) - x0) / colW;    // band index
             float yy = y(Eq.interp(vals, t));
-            if (first) { path.moveTo(xx, yy); fillPath.moveTo(xx, y(0)); fillPath.lineTo(xx, yy); first = false; }
+            if (first) { path.moveTo(xx, yy); fillPath.moveTo(xx, plot.bottom); fillPath.lineTo(xx, yy); first = false; }
             else { path.lineTo(xx, yy); fillPath.lineTo(xx, yy); }
         }
-        fillPath.lineTo(plot.right, y(0));
+        fillPath.lineTo(plot.right, plot.bottom);
         fillPath.close();
         c.drawPath(fillPath, fill);
 
@@ -171,7 +155,7 @@ final class EqGraphView extends View {
                 float yy = y(Eq.response(vals, bass, treble, hz));
                 if (first) { totalPath.moveTo(xx, yy); first = false; } else totalPath.lineTo(xx, yy);
             }
-            total.setColor((acc & 0x00FFFFFF) | 0xA0000000);
+            total.setColor((acc & 0x00FFFFFF) | 0x77000000);
             c.save();
             c.clipRect(plot.left, plot.top - Ui.dp(2), plot.right, plot.bottom + Ui.dp(2));
             c.drawPath(totalPath, total);
@@ -191,13 +175,17 @@ final class EqGraphView extends View {
                 c.drawCircle(xx, yy, Ui.dp(10) + Ui.dp(12) * grow, halo);
             }
             thumb.setColor(acc);
-            c.drawCircle(xx, yy, Ui.dp(8) + Ui.dp(2) * grow, thumb);
-            c.drawCircle(xx, yy, Ui.dp(3.5f) * (1 - grow), hole);
+            float radius = Ui.dp(5.5f + 2.5f * grow);
+            c.drawCircle(xx, yy, radius + Ui.dp(1.5f), rim);
+            c.drawCircle(xx, yy, radius, thumb);
 
-            value.setColor(act ? acc : (vals[i] == 0 ? Ui.TEXT_META : Ui.TEXT_PRIMARY));
-            value.setTextSize(Ui.dp(12) + Ui.dp(2) * grow);
-            c.drawText(FxStyle.db(vals[i]), xx, Ui.dp(22), value);
-            label.setColor(act ? Ui.TEXT_PRIMARY : Ui.TEXT_META);
+            String db = FxStyle.db(vals[i]);
+            value.setColor(act ? acc : Ui.TEXT_SECONDARY);
+            value.setTextSize(Ui.dp(12 + 2 * grow));
+            value.setTextScaleX(1);
+            value.setTextScaleX(Math.min(1f, (colW - Ui.dp(2)) / value.measureText(db)));
+            c.drawText(db, xx, Ui.dp(23), value);
+            label.setColor(act ? Ui.TEXT_PRIMARY : Ui.TEXT_SECONDARY);
             c.drawText(Eq.LABELS[i], xx, getHeight() - Ui.dp(12), label);
         }
         if (releasing || (active >= 0 && ap < 1f)) postInvalidateOnAnimation();

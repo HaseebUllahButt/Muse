@@ -24,7 +24,6 @@ final class FxSwitch extends View {
 
     FxSwitch(Context c) {
         super(c);
-        knob.setColor(0xFFFFFFFF);
         knob.setShadowLayer(Ui.dp(2), 0, Ui.dp(1), 0x60000000);
         setOnClickListener(v -> {
             setChecked(!on, true);
@@ -49,17 +48,18 @@ final class FxSwitch extends View {
     }
 
     @Override protected void onMeasure(int w, int h) {
-        setMeasuredDimension(Ui.dpi(52), Ui.dpi(32));
+        setMeasuredDimension(Ui.dpi(52), resolveSize(Ui.dpi(44), h));
     }
 
     @Override protected void onDraw(Canvas c) {
-        float h = Ui.dp(28), w = Ui.dp(48);
+        float h = Ui.dp(26), w = Ui.dp(46);
         float left = (getWidth() - w) / 2, top = (getHeight() - h) / 2;
         r.set(left, top, left + w, top + h);
         track.setColor(blend(0xFF3A3A3A, FxStyle.ACCENT, p));
         c.drawRoundRect(r, h / 2, h / 2, track);
         float kr = h / 2 - Ui.dp(3);
         float kx = left + h / 2 + (w - h) * p;
+        knob.setColor(blend(0xFFF2F2F2, 0xFF121212, p));
         c.drawCircle(kx, top + h / 2, kr, knob);
     }
 
