@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Keep the cassette inside Android's adaptive icon mask. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_cassette"
+    android:drawable="@drawable/ic_orbit"
     android:insetLeft="17%" android:insetRight="17%"
     android:insetTop="17%" android:insetBottom="17%" />

@@ -22,9 +22,9 @@ public final class LibHomeHeader extends LinearLayout {
         LinearLayout heading = new LinearLayout(c);
         heading.setGravity(Gravity.CENTER_VERTICAL);
         heading.setPadding(Ui.dpi(13), 0, Ui.dpi(12), 0);
-        ImageView cassette = new ImageView(c);
-        cassette.setImageResource(dev.player.R.drawable.ic_cassette);
-        heading.addView(cassette, new LayoutParams(Ui.dpi(44), Ui.dpi(44)));
+        ImageView logo = new ImageView(c);
+        logo.setImageResource(dev.player.R.drawable.ic_orbit);
+        heading.addView(logo, new LayoutParams(Ui.dpi(44), Ui.dpi(44)));
         LinearLayout labels = new LinearLayout(c);
         labels.setOrientation(VERTICAL);
         labels.setPadding(Ui.dpi(5), 0, 0, 0);
