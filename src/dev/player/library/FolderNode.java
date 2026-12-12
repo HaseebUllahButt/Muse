@@ -12,7 +12,7 @@ public final class FolderNode {
     public final FolderNode parent;
     /** Sub-folders by name; filled while the tree is built, read-only afterwards. */
     public final List<FolderNode> children = new ArrayList<>();
-    /** Songs directly in this folder, in file name order (empty if none). */
+    /** Songs directly in this folder, in playback order. */
     public List<Song> songs = Collections.emptyList();
     /** Songs in this folder and all sub-folders. */
     int total;

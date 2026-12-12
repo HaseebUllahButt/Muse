@@ -155,7 +155,7 @@ public final class Library {
     /** All artists, by name. */
     public List<Artist> artists() { return artists; }
 
-    /** All folders that hold music, by name. Songs inside are in file name order. */
+    /** All folders that hold music, by name. */
     public List<Folder> folders() { return folders; }
 
     /** Songs saved by this player, grouped by sender. Other files in those folders stay private. */
@@ -371,9 +371,7 @@ public final class Library {
         ArrayList<Folder> folders = new ArrayList<>();
         HashMap<String, Folder> folderByPath = new HashMap<>();
         for (Map.Entry<String, ArrayList<Song>> e : folderSongs.entrySet()) {
-            ArrayList<Song> list = e.getValue();
-            list.sort(Sort.PATH);
-            Folder f = new Folder(e.getKey(), Collections.unmodifiableList(list));
+            Folder f = new Folder(e.getKey(), e.getValue(), received.containsKey(e.getKey()), null);
             folders.add(f);
             folderByPath.put(f.path, f);
         }
@@ -390,9 +388,8 @@ public final class Library {
         Set<String> labels = new HashSet<>();
         shared.replaceAll(f -> {
             List<Song> tracks = received.get(f.path);
-            tracks.sort(Sort.RECEIVED);
             String label = SharedSender.label(f.name, senders.get(f.path), labels);
-            return new Folder(f.path, Collections.unmodifiableList(tracks), label);
+            return new Folder(f.path, tracks, true, label);
         });
         s.sharedFolders = Collections.unmodifiableList(shared);
 

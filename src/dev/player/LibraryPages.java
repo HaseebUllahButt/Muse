@@ -1059,7 +1059,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         }
         if (!n.songs.isEmpty()) {
             if (subs > 0) headerRow(p, "Songs");
-            for (Song s : n.songs) songItem(p, s, null); // file name order
+            for (Song s : n.songs) songItem(p, s, null);
         }
         if (subs > 0 && !n.songs.isEmpty()) p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
         if (n.totalSongs() > 0) h.addButton(Icons.PLAY, "Play", true, () -> playFolder(n));
