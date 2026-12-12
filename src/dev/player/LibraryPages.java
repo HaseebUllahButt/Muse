@@ -834,7 +834,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
 
     // ---------------- home ----------------
 
-    Runnable settings, appMenu;
+    Runnable settings, appMenu, rescan;
     boolean searching() { return top() != null && top().kind == SEARCH; }
 
     private void buildHome(Page p) {
@@ -842,13 +842,14 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         if (p.home == null) {
             p.list.setTopBarVisible(false, Ui.dpi(10));
             p.home = new LibHomeHeader(getContext());
-            p.home.setSettings(settings, appMenu);
+            p.home.setActions(settings, appMenu, rescan);
             p.list.setHeaderView(p.home);
         }
         LibHomeHeader h = p.home;
         Library lib = Library.get();
         Context c = getContext();
         h.clearTiles();
+        h.showRescan(Library.hasPermission(c) && MusicFolders.isChosen(c));
         if (!Library.hasPermission(c)) {
             h.setSubtitle(null);
             h.setMessage(Icons.LIBRARY, "Allow access to your music",
@@ -1411,6 +1412,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             p.items.add(it);
         }
         p.header.addButton(LibIcons.PLUS, "Add folder", true, actions::pickMusicFolder);
+        if (!p.items.isEmpty()) p.header.addButton(Icons.REFRESH, "Rescan", false, rescan);
         if (p.items.isEmpty()) p.list.setEmpty(Icons.FOLDER, "No music folder yet", "Add the folder that holds your songs.", null, null);
     }
 

@@ -204,6 +204,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library = new LibraryPages(c);
         library.settings = this::openSettings;
         library.appMenu = this::showAppMenu;
+        library.rescan = this::rescan;
         // Tapping a song opens the player: the cover grows out of the tapped row's art.
         library.setOnPlayStarted(() -> {
             boolean fromRow = scene > 0.5f && library.takeLaunchRect(this, launchRect);
@@ -729,7 +730,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     }
 
     /** Opens the settings page. */
-    public void openSettings() { showPanel(new SettingsScreen(getContext(), this::closePanel, this::openEq, this::openSleepTimer)); }
+    public void openSettings() { showPanel(new SettingsScreen(getContext(), this::closePanel, this::openEq, this::openSleepTimer, this::rescan)); }
 
     // =====================================================================================
     // First launch: permission screen
@@ -1159,7 +1160,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             empty.show(Icons.FOLDER, "No music folder yet", null, "Choose music folder", this::pickMusicFolder, null, null);
         else if (!lib.isLoaded()) empty.show(Icons.REFRESH, "Looking for music…", null, null, null, null, null);
         else if (lib.songs().isEmpty()) empty.show(Icons.SONG, "No music found",
-                "Copy songs into the Music or Download folder, then rescan.",
+                "Copy songs into your chosen music folder, then tap Rescan.",
                 "Rescan", this::rescan, null, null);
         else empty.show(Icons.SONG, "Nothing playing",
                 "Pick something from your library.",
@@ -1178,8 +1179,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void rescan() {
         if (!Library.hasPermission(getContext())) { hint("Allow access to music first", Icons.WARNING); return; }
-        hint("Scanning…", Icons.REFRESH);
-        Library.get().reload(getContext(), () -> {
+        if (!dev.player.library.MusicFolders.isChosen(getContext())) { pickMusicFolder(); return; }
+        hint("Scanning music folders…", Icons.REFRESH);
+        Library.get().rescanFolders(getContext(), success -> {
+            if (!success) { hint("Could not scan all music folders", Icons.WARNING); return; }
             int n = Library.get().songs().size();
             hint(n == 0 ? "No songs found" : n + (n == 1 ? " song found" : " songs found"), n == 0 ? Icons.WARNING : Icons.CHECK);
         });

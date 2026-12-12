@@ -11,6 +11,11 @@ on nearby phones. Anyone in the group can choose the next song.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
 
+After you copy songs into a selected folder or its subfolders, open **Library**
+and tap **Rescan** beside the settings icon. Muse checks all selected folders
+and shows the total song count. You can also tap **Rescan music folders**
+in **Settings** under **Library**.
+
 Local playback works offline. Online features such as cover art and lyrics
 can send song and artist names to external services.
 

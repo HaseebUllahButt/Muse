@@ -10,7 +10,7 @@ import android.widget.TextView;
 
 /** Library home with a compact title, settings and section list. */
 public final class LibHomeHeader extends LinearLayout {
-    private final TextView title, sub;
+    private final TextView title, sub, rescan;
     private final ImageView gear;
     private final LinearLayout tiles;
     private final LibEmptyView message;
@@ -33,6 +33,13 @@ public final class LibHomeHeader extends LinearLayout {
         sub = LibSheet.text(c, "", 12, Ui.TEXT_SECONDARY, false, 1);
         labels.addView(sub);
         heading.addView(labels, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        rescan = LibSheet.text(c, "Rescan", 14, Ui.TEXT_PRIMARY, true, 1);
+        rescan.setGravity(Gravity.CENTER);
+        rescan.setCompoundDrawablesRelative(Icons.make(c, Icons.REFRESH, Ui.TEXT_PRIMARY, 18), null, null, null);
+        rescan.setCompoundDrawablePadding(Ui.dpi(6));
+        rescan.setPadding(Ui.dpi(10), 0, Ui.dpi(10), 0);
+        rescan.setBackground(Ui.ripple(0, 24));
+        heading.addView(rescan, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(48)));
         gear = new ImageView(c);
         gear.setImageResource(dev.player.R.drawable.muse_settings);
         gear.setScaleType(ImageView.ScaleType.CENTER);
@@ -54,10 +61,13 @@ public final class LibHomeHeader extends LinearLayout {
 
     public void setSubtitle(CharSequence s) { sub.setText(s); sub.setVisibility(s == null || s.length() == 0 ? GONE : VISIBLE); }
 
-    public void setSettings(Runnable settings, Runnable menu) {
+    public void setActions(Runnable settings, Runnable menu, Runnable scan) {
+        rescan.setOnClickListener(v -> scan.run());
         gear.setOnClickListener(v -> settings.run());
         gear.setOnLongClickListener(v -> { menu.run(); return true; });
     }
+
+    public void showRescan(boolean show) { rescan.setVisibility(show ? VISIBLE : GONE); }
 
     /** Shows a message instead of the strip and tiles (iconType -1 = spinner); null title hides it. */
     public void setMessage(int iconType, CharSequence t, CharSequence msg, CharSequence button, Runnable action) {

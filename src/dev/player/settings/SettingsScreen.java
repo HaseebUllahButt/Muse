@@ -44,14 +44,16 @@ import dev.player.ui.Ui;
 public class SettingsScreen extends PanelFrame {
     private final SharedPreferences prefs;
     private final HintToast hint;
+    private final Runnable rescan;
     private boolean libraryDirty;
     private LinearLayout foldersBlock;
     private final SharedPreferences.OnSharedPreferenceChangeListener folderListener = (p, k) -> {
         if (Prefs.MUSIC_FOLDERS.equals(k) && foldersBlock != null) fillMusicFolders();
     };
 
-    public SettingsScreen(Context c, Runnable onClose, Runnable sound, Runnable sleep) {
+    public SettingsScreen(Context c, Runnable onClose, Runnable sound, Runnable sleep, Runnable rescan) {
         super(c, "Settings", onClose);
+        this.rescan = rescan;
         prefs = Prefs.get(c);
         LinearLayout b = body();
 
@@ -364,21 +366,26 @@ public class SettingsScreen extends PanelFrame {
             r.addView(x, new LinearLayout.LayoutParams(Ui.dpi(40), Ui.dpi(40)));
             box.addView(r);
         }
+        if (!set.isEmpty()) folderAction(box, "Rescan music folders", Icons.REFRESH, rescan);
+        folderAction(box, set.isEmpty() ? "Choose music folder" : "Add folder", Icons.FOLDER, () -> {
+            if (getContext() instanceof dev.player.MainActivity) ((dev.player.MainActivity) getContext()).pickMusicFolder();
+        });
+    }
+
+    private void folderAction(LinearLayout box, String title, int icon, Runnable action) {
         LinearLayout add = row();
         add.setMinimumHeight(Ui.dpi(52));
         add.setPadding(Ui.dpi(20), Ui.dpi(6), Ui.dpi(16), Ui.dpi(10));
         add.setBackground(Ui.ripple(0, 0));
         TextView at = new TextView(getContext());
-        at.setText(set.isEmpty() ? "Choose music folder" : "Add folder");
+        at.setText(title);
         at.setTextColor(Ui.TEXT_PRIMARY);
         at.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         at.setTypeface(Typeface.DEFAULT_BOLD);
-        at.setCompoundDrawablesRelative(Icons.make(getContext(), Icons.FOLDER, Ui.TEXT_PRIMARY, 20), null, null, null);
+        at.setCompoundDrawablesRelative(Icons.make(getContext(), icon, Ui.TEXT_PRIMARY, 20), null, null, null);
         at.setCompoundDrawablePadding(Ui.dpi(14));
         add.addView(at);
-        add.setOnClickListener(v -> {
-            if (getContext() instanceof dev.player.MainActivity) ((dev.player.MainActivity) getContext()).pickMusicFolder();
-        });
+        add.setOnClickListener(v -> action.run());
         box.addView(add);
     }
 

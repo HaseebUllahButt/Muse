@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,6 +27,7 @@ import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * The music library read from MediaStore. Loads on a background thread; all getters and
@@ -38,7 +40,7 @@ public final class Library {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayList<Runnable> listeners = new ArrayList<>();
     private final ArrayList<Runnable> waiting = new ArrayList<>();
-    private boolean loaded, loading, reloadAgain;
+    private boolean loaded, loading, reloadAgain, scanningFolders;
     private int version, hidden;
     /** Songs being deleted (Undo still possible): left out of every scan. */
     private static final Set<Long> pendingDelete = java.util.Collections.synchronizedSet(new HashSet<>());
@@ -85,6 +87,46 @@ public final class Library {
 
     /** Rescans MediaStore even if already loaded. */
     public void reload(Context c, Runnable done) { start(c, done); }
+
+    /** Ask Android to index the chosen trees before reading MediaStore again. */
+    public void rescanFolders(Context c, Consumer<Boolean> done) {
+        if (scanningFolders) return;
+        Context context = c.getApplicationContext();
+        Set<String> folders = MusicFolders.get(context);
+        if (folders.isEmpty() || !hasPermission(context)) { done.accept(false); return; }
+        scanningFolders = true;
+        main.removeCallbacks(rescan);
+        class FolderScan implements MediaScannerConnection.OnScanCompletedListener {
+            int remaining = folders.size();
+            boolean success = true;
+            final Runnable timeout = () -> finish(false);
+
+            @Override public void onScanCompleted(String path, Uri uri) {
+                main.post(() -> {
+                    if (remaining == 0) return;
+                    if (uri == null) success = false;
+                    if (--remaining == 0) finish(success);
+                });
+            }
+
+            void finish(boolean ok) {
+                remaining = 0;
+                main.removeCallbacks(timeout);
+                reload(context, () -> {
+                    scanningFolders = false;
+                    done.accept(ok && scannedWithPermission);
+                });
+            }
+        }
+        FolderScan scan = new FolderScan();
+        main.postDelayed(scan.timeout, 120_000);
+        try {
+            MediaScannerConnection.scanFile(context, folders.toArray(new String[0]), null, scan);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot scan music folders", e);
+            scan.finish(false);
+        }
+    }
 
     /** True once the first scan has finished. */
     public boolean isLoaded() { return loaded; }
@@ -182,9 +224,12 @@ public final class Library {
         watch(appCtx);
         if (loading) { reloadAgain = true; return; }
         loading = true;
+        // A reload requested during this query needs the results of the next query.
+        ArrayList<Runnable> callbacks = new ArrayList<>(waiting);
+        waiting.clear();
         Thread t = new Thread(() -> {
             Scan scan = scan(appCtx);
-            main.post(() -> publish(scan));
+            main.post(() -> publish(scan, callbacks));
         }, "library-scan");
         t.setPriority(Thread.NORM_PRIORITY - 1);
         t.start();
@@ -195,6 +240,7 @@ public final class Library {
         if (observer != null) return;
         observer = new ContentObserver(main) {
             @Override public void onChange(boolean self, Uri uri) {
+                if (scanningFolders) return;
                 main.removeCallbacks(rescan);
                 main.postDelayed(rescan, 2000);
             }
@@ -206,7 +252,7 @@ public final class Library {
         }
     }
 
-    private void publish(Scan s) {
+    private void publish(Scan s, List<Runnable> callbacks) {
         songs = s.songs; albums = s.albums; artists = s.artists; folders = s.folders;
         sharedFolders = s.sharedFolders;
         byId = s.byId; albumById = s.albumById; folderByPath = s.folderByPath;
@@ -216,10 +262,8 @@ public final class Library {
         loaded = true;
         loading = false;
         version++;
-        ArrayList<Runnable> run = new ArrayList<>(waiting);
-        waiting.clear();
         for (Runnable r : new ArrayList<>(listeners)) r.run();
-        for (Runnable r : run) r.run();
+        for (Runnable r : callbacks) r.run();
         if (reloadAgain && app != null) { reloadAgain = false; start(app, null); }
     }
 
