@@ -69,6 +69,22 @@ public final class MusicFolders {
         return new LinkedHashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
     }
 
+    private static android.content.SharedPreferences senders(Context c) {
+        return c.getSharedPreferences("shared_music_senders", Context.MODE_PRIVATE);
+    }
+
+    static String sender(Context c, String folder) {
+        return senders(c).getString(SharedSender.key(folder), "");
+    }
+
+    /** Called on the single song save worker. Keep a different phone out of an existing sender's folder. */
+    public static String senderFolder(Context c, String base, String tag) {
+        android.content.SharedPreferences store = senders(c);
+        String name = SharedSender.directory(base, tag, key -> store.getString(key, null));
+        store.edit().putString(SharedSender.key(name), tag).apply();
+        return name;
+    }
+
     public static boolean receivedFolder(Context c, String path) {
         return c.getSharedPreferences("huddle", Context.MODE_PRIVATE).getBoolean("received:" + path, false);
     }

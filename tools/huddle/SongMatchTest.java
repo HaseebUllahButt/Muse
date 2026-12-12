@@ -15,9 +15,11 @@ public final class SongMatchTest {
                 || SongMatch.sameLength(203010, 205000)
                 || SongMatch.sameLength(0, 0)) throw new AssertionError("match");
         TrackInfo sent = new TrackInfo("key", "Song", "Artist", "", "flac", 200000, 4096, false)
-                .fromPerson("Haseeb");
+                .fromPerson("Haseeb", "example-sender");
         TrackInfo received = TrackInfo.from(sent.into(new Msg("track")));
-        if (!received.sharedBy.equals("Haseeb")) throw new AssertionError("sender");
+        if (!received.sharedBy.equals("Haseeb") || !received.senderTag.equals("example-sender")) throw new AssertionError("sender");
+        if (!TrackInfo.from(new Msg("track").put("key", "old")).senderTag.isEmpty())
+            throw new AssertionError("legacy sender");
         System.out.println("Song matching and sender name passed");
     }
 }

@@ -324,12 +324,21 @@ public final class Library {
         }
         folders.sort(Sort.FOLDER_NAME);
         ArrayList<Folder> shared = new ArrayList<>();
+        HashMap<String, String> senders = new HashMap<>();
         for (Folder f : folders) {
-            List<Song> tracks = received.get(f.path);
-            if (tracks == null) continue;
-            tracks.sort(Sort.DATE_ADDED);
-            shared.add(new Folder(f.path, Collections.unmodifiableList(tracks)));
+            if (!received.containsKey(f.path)) continue;
+            senders.put(f.path, MusicFolders.sender(c, f.name));
+            shared.add(f);
         }
+        // Stable sort keeps the other senders in folder name order.
+        shared.sort(Comparator.comparingInt(f -> SharedSender.rank(f.name, senders.get(f.path))));
+        Set<String> labels = new HashSet<>();
+        shared.replaceAll(f -> {
+            List<Song> tracks = received.get(f.path);
+            tracks.sort(Sort.DATE_ADDED);
+            String label = SharedSender.label(f.name, senders.get(f.path), labels);
+            return new Folder(f.path, Collections.unmodifiableList(tracks), label);
+        });
         s.sharedFolders = Collections.unmodifiableList(shared);
 
         // Artists by lower-case name; an artist's albums are those with any of their songs or credited to them.

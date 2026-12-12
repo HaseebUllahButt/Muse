@@ -28,6 +28,7 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import dev.player.library.Folder;
 import dev.player.library.Library;
 import dev.player.library.MusicFolders;
 import dev.player.library.Text;
@@ -80,10 +81,19 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         });
 
         LinearLayout head = row();
+        ImageButton back = new ImageButton(this);
+        back.setImageDrawable(Icons.make(this, Icons.BACK, WHITE, 24));
+        back.setContentDescription("Back to Crate");
+        back.setBackground(round(BG, 24));
+        tap(back, this::backToPlayer);
+        LinearLayout.LayoutParams backSize = new LinearLayout.LayoutParams(px(48), px(48));
+        backSize.leftMargin = -px(10);
+        backSize.rightMargin = px(4);
+        head.addView(back, backSize);
         android.widget.ImageView mark = new android.widget.ImageView(this);
         mark.setImageResource(dev.player.R.drawable.ic_huddle);
-        head.addView(mark, new LinearLayout.LayoutParams(px(40), px(40)));
-        TextView title = text(" " + Huddle.NAME, 34, WHITE, true);
+        head.addView(mark, new LinearLayout.LayoutParams(px(32), px(32)));
+        TextView title = text(" " + Huddle.NAME, 26, WHITE, true);
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         ImageButton settings = new ImageButton(this);
         settings.setContentDescription("Huddle settings");
@@ -107,9 +117,24 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         footer.setOrientation(LinearLayout.VERTICAL);
         root.addView(footer);
         setContentView(scroll);
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::backToPlayer);
+        }
 
         if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(getIntent());
         Huddle.setUp(this, REQ);
+    }
+
+    @Override public void onBackPressed() { backToPlayer(); }
+
+    private void backToPlayer() {
+        // A notification can open Huddle without a player screen beneath it.
+        if (isTaskRoot()) {
+            startActivity(new Intent(this, dev.player.MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        }
+        finish();
     }
 
     @Override protected void onNewIntent(Intent i) {
@@ -493,28 +518,15 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         private boolean inRoom = library().isEmpty() && !history.isEmpty();
         private int version = -1;
         private Song current;
-        private final LinearLayout folders = row();
-        private final android.widget.HorizontalScrollView strip = new android.widget.HorizontalScrollView(HuddleActivity.this);
+        private final ArrayList<Folder> people = new ArrayList<>();
+        private final TextView up = text("", 16, WHITE, true);
         private String folder;
+        private boolean folderList() { return inSaved && folder == null; }
 
-        private void showFolders() {
-            java.util.TreeSet<String> people = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-            for (dev.player.library.Folder f : Library.get().sharedFolders()) people.add(f.path);
-            if (folder != null && !people.contains(folder)) folder = null;
-            folders.removeAllViews();
-            addFolder(null);
-            for (String path : people) addFolder(path);
-            strip.setVisibility(inSaved && !people.isEmpty() ? View.VISIBLE : View.GONE);
-        }
-
-        private void addFolder(String path) {
-            boolean selected = java.util.Objects.equals(folder, path);
-            TextView chip = pill(path == null ? "All songs" : new java.io.File(path).getName(),
-                    selected ? 0xFF163A28 : CARD2, selected ? GOOD : WHITE);
-            chip.setOnClickListener(v -> { folder = path; filter(); });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-            lp.rightMargin = px(8);
-            folders.addView(chip, lp);
+        private void openFolder(String path) {
+            folder = path;
+            if (search.length() > 0) search.setText("");
+            else filter();
         }
 
         private List<Song> library() {
@@ -561,11 +573,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             tabs.addView(saved, new LinearLayout.LayoutParams(0, -1, 1));
             tabs.addView(shared, new LinearLayout.LayoutParams(0, -1, 1));
             pane.addView(tabs, matchWrap(0, 0, 0, 12, px(44)));
-            strip.setHorizontalScrollBarEnabled(false);
-            strip.addView(folders);
-            pane.addView(strip, matchWrap(0, 0, 0, 6));
+            up.setCompoundDrawablesWithIntrinsicBounds(Icons.make(HuddleActivity.this, Icons.BACK, WHITE, 20), null, null, null);
+            up.setCompoundDrawablePadding(px(10));
+            up.setGravity(Gravity.CENTER_VERTICAL);
+            up.setOnClickListener(v -> openFolder(null));
+            pane.addView(up, matchWrap(0, 0, 0, 6, px(44)));
+            dialog.setOnKeyListener((d, key, event) -> {
+                if (key != android.view.KeyEvent.KEYCODE_BACK || !inSaved || folder == null) return false;
+                if (event.getAction() == android.view.KeyEvent.ACTION_UP) openFolder(null);
+                return true;
+            });
             mine.setOnClickListener(v -> { inSaved = inRoom = false; filter(); });
-            saved.setOnClickListener(v -> { inRoom = false; inSaved = true; filter(); });
+            saved.setOnClickListener(v -> { inRoom = false; inSaved = true; openFolder(null); });
             shared.setOnClickListener(v -> { inSaved = false; inRoom = true; filter(); });
 
             LinearLayout blank = new LinearLayout(HuddleActivity.this);
@@ -580,6 +599,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             list.setFastScrollEnabled(true);
             list.setAdapter(this);
             list.setOnItemClickListener((parent, view, index, id) -> {
+                if (folderList()) {
+                    if (index < people.size()) openFolder(people.get(index).path);
+                    return;
+                }
                 if (!huddle.canControl() || index >= shown.size()) return;
                 Player.get().play(new ArrayList<>(shown), index);
                 dismiss();
@@ -622,7 +645,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         private void filter() {
             List<Song> local = library();
-            showFolders();
             mine.setText("My music");
             saved.setText("Shared songs");
             shared.setText("This Huddle");
@@ -633,18 +655,25 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 t.setSelected(selected);
             }
             String q = Text.fold(search.getText().toString().trim());
-            List<Song> source = inRoom ? history : local;
-            if (inSaved) {
-                source = new ArrayList<>();
-                if (!local.isEmpty()) for (dev.player.library.Folder f : Library.get().sharedFolders())
-                    if (folder == null || f.path.equals(folder)) source.addAll(f.songs);
-            }
+            people.clear();
             shown.clear();
-            for (Song s : source) {
-                if (s.titleKey.contains(q) || s.artistKey.contains(q) || s.albumKey.contains(q)
-                        || s.fileKey.contains(q) || (inRoom && Text.fold(huddle.sharedBy(s)).contains(q))) shown.add(s);
+            Folder selected = null;
+            if (inSaved && !local.isEmpty()) {
+                for (Folder f : Library.get().sharedFolders()) {
+                    if (f.path.equals(folder)) selected = f;
+                    if (q.isEmpty() || Text.fold(f.label).contains(q) || Text.fold(f.name).contains(q)
+                            || f.songs.stream().anyMatch(song -> matches(song, q))) people.add(f);
+                }
             }
-            empty.setText(!source.isEmpty() ? "No matching songs" : inRoom
+            if (selected == null) folder = null;
+            up.setVisibility(selected == null ? View.GONE : View.VISIBLE);
+            if (selected != null) up.setText(selected.label);
+            search.setHint(folderList() ? "Search senders or songs" : "Search songs, artists or albums");
+            List<Song> source = inRoom ? history : selected != null ? selected.songs : local;
+            if (!folderList()) for (Song song : source) {
+                if (matches(song, q) || (inRoom && Text.fold(huddle.sharedBy(song)).contains(q))) shown.add(song);
+            }
+            empty.setText(!q.isEmpty() ? "No matching results" : inRoom
                     ? "Songs played in this Huddle will appear here." : inSaved
                     ? "Songs you save from a Huddle appear here." : "Your music library is empty.");
             add.setVisibility(!inRoom && !inSaved && local.isEmpty() ? View.VISIBLE : View.GONE);
@@ -652,12 +681,41 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             list.setSelection(0);
         }
 
-        @Override public int getCount() { return shown.size(); }
-        @Override public Song getItem(int i) { return shown.get(i); }
-        @Override public long getItemId(int i) { return getItem(i).id; }
+        private boolean matches(Song s, String q) {
+            return s.titleKey.contains(q) || s.artistKey.contains(q) || s.albumKey.contains(q) || s.fileKey.contains(q);
+        }
+
+        @Override public int getCount() { return folderList() ? people.size() : shown.size(); }
+        @Override public Object getItem(int i) { return folderList() ? people.get(i) : shown.get(i); }
+        @Override public long getItemId(int i) { return folderList() ? i : shown.get(i).id; }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int i) { return folderList() ? 1 : 0; }
+
+        private View folderRow(Folder f, View recycled) {
+            LinearLayout item = (LinearLayout) recycled;
+            if (item == null) {
+                item = row();
+                item.setPadding(0, px(9), px(8), px(9));
+                android.widget.ImageView icon = new android.widget.ImageView(HuddleActivity.this);
+                icon.setBackground(round(CARD2, 12));
+                icon.setImageDrawable(Icons.make(HuddleActivity.this, Icons.FOLDER, WHITE, 24));
+                item.addView(icon, new LinearLayout.LayoutParams(px(48), px(48)));
+                TextView name = text("", 17, WHITE, true);
+                name.setPadding(px(14), 0, px(10), 0);
+                name.setMaxLines(2);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                item.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                item.addView(text("", 14, GREY, false));
+            }
+            ((TextView) item.getChildAt(1)).setText(f.label);
+            int n = f.songs.size();
+            ((TextView) item.getChildAt(2)).setText(n + (n == 1 ? " song" : " songs"));
+            return item;
+        }
 
         @Override public View getView(int i, View recycled, ViewGroup parent) {
-            Song song = getItem(i);
+            if (folderList()) return folderRow(people.get(i), recycled);
+            Song song = shown.get(i);
             LinearLayout item = (LinearLayout) recycled;
             if (item == null) {
                 item = row();

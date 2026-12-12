@@ -24,11 +24,12 @@ final class SaveSong {
 
     private SaveSong() { }
 
-    static String directory(String name) {
+    static String directory(Context c, String name, String tag) {
         String safe = name.replaceAll("[\\\\/:*?\"<>|\\p{C}]", "_").trim()
                 .replaceAll("^[. ]+|[. ]+$", "");
         if (safe.isEmpty()) safe = "Huddle";
-        return "Music/" + safe.substring(0, Math.min(40, safe.length())) + "/";
+        String base = safe.substring(0, Math.min(40, safe.length()));
+        return "Music/" + dev.player.library.MusicFolders.senderFolder(c, base, tag) + "/";
     }
 
     static String folder(String directory) {

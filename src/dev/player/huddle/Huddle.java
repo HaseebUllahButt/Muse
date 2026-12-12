@@ -18,6 +18,7 @@ import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.library.Library;
 import dev.player.library.Song;
+import dev.player.library.SharedSender;
 import dev.player.lyrics.Lyrics;
 import dev.player.playback.Player;
 
@@ -92,7 +93,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final java.util.concurrent.ConcurrentHashMap<String, Song> ready = new java.util.concurrent.ConcurrentHashMap<>();      // key -> playable song here
     private final HashSet<String> loading = new HashSet<>();
     private volatile SongIndex libraryByKey;
-    private final HashMap<Song, String> sharers = new HashMap<>();
+    private static final class Sharer {
+        final String name, tag;
+        Sharer(String name, String tag) { this.name = name; this.tag = tag; }
+    }
+    private final HashMap<Song, Sharer> sharers = new HashMap<>();
     private List<String> names = new ArrayList<>();
     private int progress = -1, errMs;
     private boolean inSync;
@@ -145,7 +150,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public String myName() { return dev.player.PlayerProfile.name(app); }
 
     public String sharedBy(Song song) {
-        return sharers.getOrDefault(song, role == HOSTING ? myName() : room);
+        Sharer sender = sharers.get(song);
+        return sender != null ? sender.name : role == HOSTING ? myName() : room;
+    }
+
+    private String senderTag(Song song) {
+        Sharer sender = sharers.get(song);
+        return sender != null ? sender.tag : role == HOSTING ? SharedSender.tag(deviceId()) : "";
     }
 
 
@@ -637,8 +648,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (local.size == src.length() && local.title.equals(song.title) && local.artist.equals(song.artist)
                     && new File(local.path).isFile()) return;
         }
-        String directory = SaveSong.directory(sharedBy(song));
+        String name = sharedBy(song), tag = senderTag(song);
         saves.execute(() -> {
+            String directory = SaveSong.directory(app, name, tag);
             boolean ok = SaveSong.save(app, src, song.title, song.artist, directory);
             if (ok) Lyrics.keepReceived(app, song);
             main.post(() -> {
@@ -736,7 +748,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     }
                     Song s = known != null ? known : external(t, f);
                     served.put(t.key, s);
-                    sharers.put(s, m.name);
+                    sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id)));
                     keep(s, true);
                     if (player.getCurrent() == null) player.play(List.of(s), 0);
                     else {
@@ -843,7 +855,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         TrackInfo t = toSend(cur);
         hostKey = t == null ? null : t.key;
         remember(hostKey, cur);
-        host.setTrack(t == null ? null : t.fromPerson(sharedBy(cur)));
+        host.setTrack(t == null ? null : t.fromPerson(sharedBy(cur), senderTag(cur)));
         announceNext();
         main.post(this::sendHostState);
     }
@@ -1186,7 +1198,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void received(TrackInfo t, Song song) {
-        sharers.put(song, t.sharedBy.isEmpty() ? room : t.sharedBy);
+        sharers.put(song, new Sharer(t.sharedBy.isEmpty() ? room : t.sharedBy, t.senderTag));
         keep(song, true);
     }
 

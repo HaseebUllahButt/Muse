@@ -194,6 +194,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             showHome();
             Page p = newPage(kind, key);
             if (indexOf(p.songs, cur) >= 0) {
+                if (kind == SHARED && key != null) showOnTop(newPage(SHARED, null), null);
                 if (kind == PLAYLIST || kind == MIX) showOnTop(newPage(PLAYLISTS, null), null);
                 showOnTop(p, cur);
                 return;
@@ -838,7 +839,11 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             return;
         }
         ArrayList<String> labels = new ArrayList<>();
-        for (String f : MusicFolders.get(c)) labels.add(MusicFolders.label(f));
+        for (String path : MusicFolders.get(c)) {
+            String label = MusicFolders.label(path);
+            for (Folder f : lib.sharedFolders()) if (f.path.equals(path)) { label = f.label; break; }
+            labels.add(label);
+        }
         h.setFooter("Music folders · " + android.text.TextUtils.join(", ", labels), () -> push(newPage(SETTINGS, null)));
         if (lib.songs().isEmpty()) {
             h.setSubtitle(null);
@@ -940,22 +945,40 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     }
 
     private void buildShared(Page p) {
-        for (Folder f : Library.get().sharedFolders()) {
-            headerRow(p, "From " + f.name);
-            for (Song song : f.songs) {
-                Row row = songItem(p, song, null).row;
-                row.scrollLabel = f.name;
-                if (openLyrics != null) row.lyrics = () -> openLyrics.accept(song);
+        List<Folder> folders = Library.get().sharedFolders();
+        if (p.key == null) {
+            for (Folder f : folders) {
+                Item item = new Item();
+                item.row = new Row(f.label, null, count(f.songs.size()), Row.ALBUM, null);
+                item.row.icon = Icons.FOLDER;
+                item.row.style = Row.SMALL;
+                item.click = () -> push(newPage(SHARED, f.path));
+                p.items.add(item);
+                p.songs.addAll(f.songs);
             }
-        }
-        header(p, "Shared songs", p.songs.isEmpty() ? null : count(p.songs.size()) + " · " + totalTime(p.songs));
-        if (p.songs.isEmpty()) {
-            p.list.setEmpty(Icons.PEOPLE, "No shared songs yet", "Songs you save from a Huddle appear here by sender.",
-                    "Open Huddle", () -> getContext().startActivity(new Intent(getContext(), dev.player.huddle.HuddleActivity.class)));
+            LibPageHeader h = header(p, "Shared songs", folders.isEmpty() ? null : count(p.songs.size()));
+            if (folders.isEmpty()) {
+                p.list.setEmpty(Icons.PEOPLE, "No shared songs yet", "Songs you save from a Huddle appear here by sender.",
+                        "Open Huddle", () -> getContext().startActivity(new Intent(getContext(), dev.player.huddle.HuddleActivity.class)));
+            } else {
+                p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
+                h.addButton(Icons.PLAY, "Play all", true, () -> playFrom(p, 0));
+            }
             return;
         }
-        p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
-        playButton(p);
+        for (Folder f : folders) {
+            if (!f.path.equals(p.key)) continue;
+            header(p, f.label, count(f.songs.size()) + " · " + totalTime(f.songs));
+            for (Song song : f.songs) {
+                Row row = songItem(p, song, null).row;
+                if (openLyrics != null) row.lyrics = () -> openLyrics.accept(song);
+            }
+            p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
+            playButton(p);
+            return;
+        }
+        header(p, "Shared songs", null);
+        p.list.setEmpty(Icons.FOLDER, "Folder unavailable", "No saved songs from this sender are visible.", null, null);
     }
 
     private void buildRecent(Page p) {
