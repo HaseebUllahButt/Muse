@@ -50,7 +50,7 @@ public class PlaybackService extends Service implements Player.Listener {
      *  notification at once if it is not foreground, which would drop the lock-screen controls. */
     private static final long PAUSED_FOREGROUND_MS = 10 * 60 * 1000;
     private static final String ACTION_TOGGLE = "dev.player.TOGGLE", ACTION_NEXT = "dev.player.NEXT",
-            ACTION_PREV = "dev.player.PREV", ACTION_DISMISS = "dev.player.DISMISS";
+            ACTION_PREV = "dev.player.PREV";
     /** Presses closer together than this count as one double or triple press. */
     private static final long MULTI_PRESS_MS = 400;
 
@@ -87,7 +87,7 @@ public class PlaybackService extends Service implements Player.Listener {
         return t;
     });
     private final AtomicReference<Snap> pending = new AtomicReference<>();
-    private volatile boolean destroyed;
+    private volatile boolean closing;
     // BG thread only: what was last sent as metadata.
     private Song sentSong;
     private Bitmap sentArt;
@@ -145,29 +145,47 @@ public class PlaybackService extends Service implements Player.Listener {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (closing) { stopSelf(); return START_NOT_STICKY; }
         String a = intent == null ? null : intent.getAction();
         if (ACTION_TOGGLE.equals(a)) player.toggle();
         else if (ACTION_NEXT.equals(a)) player.next();
         else if (ACTION_PREV.equals(a)) player.prev();
-        else if (ACTION_CLOSE.equals(a)) stopPlayback();
-        else if (ACTION_DISMISS.equals(a) && !player.isPlaying()) stopSelf();
         return START_NOT_STICKY;
     }
 
+    /** A late tap or a second dismiss must never start a new foreground service. */
+    public static final class CloseReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            PlaybackService service = Player.currentService();
+            if (service != null && ACTION_CLOSE.equals(intent.getAction())) service.stopPlayback();
+        }
+    }
+
     private void stopPlayback() {
+        if (closing) return;
+        closing = true;
+        pending.set(null);
+        handler.removeCallbacks(leaveForeground);
         handler.removeCallbacks(pressDone);
+        session.setCallback(null);
         player.stopFromNotification();
+        session.setPlaybackState(new PlaybackState.Builder()
+                .setState(PlaybackState.STATE_STOPPED, player.getPosition(), 0f).build());
+        session.setActive(false);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        foreground = false;
+        nm.cancel(NOTIFICATION_ID);
         stopSelf();
     }
 
     @Override public void onDestroy() {
-        destroyed = true;
+        closing = true;
         handler.removeCallbacks(leaveForeground);
         handler.removeCallbacks(pressDone);
         player.removeListener(this);
         player.detach(this);
         unregisterReceiver(noisy);
-        stopForeground(true);
+        stopForeground(STOP_FOREGROUND_REMOVE);
         final MediaSession s = session;
         BG.execute(() -> {           // after any update still queued, so the notification stays gone
             s.release();
@@ -204,6 +222,7 @@ public class PlaybackService extends Service implements Player.Listener {
 
     /** Refreshes the session state and the notification (sent in the background). */
     void updateState() {
+        if (closing) return;
         if (player.isPlaying()) {
             handler.removeCallbacks(leaveForeground);
             if (!foreground) {      // rare (first play, or long after a pause): must happen here
@@ -225,7 +244,7 @@ public class PlaybackService extends Service implements Player.Listener {
         art = loader.getCached(s, ART_SIZE);
         if (art == null && !loader.knownMissing(s, ART_SIZE)) {
             loader.load(s, ART_SIZE, b -> {
-                if (s != artSong || destroyed) return;
+                if (s != artSong || closing) return;
                 art = b;
                 push();
             });
@@ -249,7 +268,7 @@ public class PlaybackService extends Service implements Player.Listener {
         if (pending.getAndSet(snap()) != null) return;
         BG.execute(() -> {
             Snap n = pending.getAndSet(null);
-            if (n == null || destroyed) return;
+            if (n == null || closing) return;
             try {
                 send(n);
             } catch (RuntimeException e) {
@@ -283,7 +302,7 @@ public class PlaybackService extends Service implements Player.Listener {
             session.setMetadata(m.build());
         }
         // Also updates the foreground notification while the service is foreground.
-        nm.notify(NOTIFICATION_ID, buildNotification(n));
+        if (!closing) nm.notify(NOTIFICATION_ID, buildNotification(n));
     }
 
     // ---- Notification ----
@@ -292,6 +311,8 @@ public class PlaybackService extends Service implements Player.Listener {
         Song s = n.song;
         Bitmap art = n.art;
         boolean playing = n.playing;
+        PendingIntent close = PendingIntent.getBroadcast(this, 5,
+                new Intent(this, CloseReceiver.class).setAction(ACTION_CLOSE), PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_note)
                 .setContentTitle(s == null ? "" : s.title)
@@ -299,7 +320,7 @@ public class PlaybackService extends Service implements Player.Listener {
                 .setSubText(s == null ? null : s.album)
                 .setLargeIcon(art)
                 .setContentIntent(openAppIntent())
-                .setDeleteIntent(action(ACTION_DISMISS, 4))
+                .setDeleteIntent(close)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(playing)
                 .setShowWhen(false)
@@ -307,7 +328,8 @@ public class PlaybackService extends Service implements Player.Listener {
                 .addAction(button(playing ? R.drawable.ic_pause : R.drawable.ic_play,
                         playing ? "Pause" : "Play", ACTION_TOGGLE, 2))
                 .addAction(button(R.drawable.ic_next, "Next", ACTION_NEXT, 3))
-                .addAction(button(R.drawable.muse_close, CLOSE_LABEL, ACTION_CLOSE, 5))
+                .addAction(new Notification.Action.Builder(Icon.createWithResource(this, R.drawable.muse_close),
+                        CLOSE_LABEL, close).build())
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(session == null ? null : session.getSessionToken())
                         .setShowActionsInCompactView(1, 2, 3));

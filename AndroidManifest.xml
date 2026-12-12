@@ -48,6 +48,7 @@
             android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name=".playback.PlaybackService" android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>
+        <receiver android:name=".playback.PlaybackService$CloseReceiver" android:exported="false"/>
         <activity android:name=".huddle.HuddleActivity" android:exported="true" android:launchMode="singleTask"
             android:label="Huddle"/>
         <service android:name=".huddle.HuddleService" android:exported="false"

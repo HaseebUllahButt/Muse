@@ -756,6 +756,8 @@ public final class Player implements Engine.Callback {
 
     void attach(PlaybackService s) { service = s; serviceStarting = false; }
 
+    static PlaybackService currentService() { return instance == null ? null : instance.service; }
+
     void detach(PlaybackService s) { if (service == s) service = null; serviceStarting = false; }
 
     // ---- Audio focus ----
