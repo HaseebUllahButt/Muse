@@ -15,7 +15,7 @@ public final class GuestCore implements Conn.Handler {
         void onLeft(String why);
         default void onHotspot(GuestCore source, Msg offer) {}
         default void onFallback(GuestCore source) {}
-        default void onOfferFailed() {}
+        default void onOfferFailed(String key) {}
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
         /** Song key is heard at posUs when the host clock reads hostNs. */
@@ -127,26 +127,26 @@ public final class GuestCore implements Conn.Handler {
         send(m);
     }
 
-    private final java.util.concurrent.ConcurrentHashMap<String, File> offered = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, Files.Source> offered = new java.util.concurrent.ConcurrentHashMap<>();
 
-    public void offer(TrackInfo t, File file, File lyrics) {
-        offered.put(t.key + "/file", file);
-        if (lyrics != null) offered.put(t.key + "/lrc", lyrics);
+    /** Offer metadata first. Only encode if the host actually requests the audio. */
+    public void offer(TrackInfo t, Files.Source source) {
+        offered.put(t.key, source);
         send(t.into(new Msg("offer")));
     }
 
     // Open a second link in the same direction as the original join. This also
     // works when the host cannot dial the guest directly, including Bluetooth.
     private void sendFile(Msg request) {
-        File file = offered.get(request.str("key") + "/" + request.str("what"));
-        if (file == null || leaving) return;
+        Files.Source source = offered.get(request.str("key"));
+        if (source == null || leaving) return;
         new Thread(() -> {
             Link link = null;
             try {
                 link = transfer().dial();
                 Conn upload = new Conn(link, false);
                 upload.sendNow(new Msg("upload").put("id", request.str("id")).put("tok", token));
-                Files.serve(upload, request, (key, what) -> file);
+                Files.serve(upload, request, source);
             } catch (IOException ignored) {
                 if (link != null) link.close();
             }
@@ -180,7 +180,7 @@ public final class GuestCore implements Conn.Handler {
         switch (m.type) {
             case "hotspot": events.onHotspot(this, m); break;
             case "sendFile": sendFile(m); break;
-            case "offerFailed": events.onOfferFailed(); break;
+            case "offerFailed": events.onOfferFailed(m.str("key")); break;
             case "pong":
                 if (c == conn) clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;

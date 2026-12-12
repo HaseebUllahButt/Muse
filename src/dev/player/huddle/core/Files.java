@@ -18,7 +18,7 @@ public final class Files {
     static void serve(Conn c, Msg get, Source src) {
         try {
             File f = src == null ? null : src.find(get.str("key"), get.str("what"));
-            if (f == null || !f.isFile()) { c.sendNow(new Msg("nofile")); return; }
+            if (f == null || !f.isFile() || (OpusFile.audio(get.str("what")) && !OpusFile.hasHeader(f))) { c.sendNow(new Msg("nofile")); return; }
             long size = f.length();
             c.sendNow(new Msg("file").put("size", size));
             if (c.link.slow()) System.err.println("huddle serve: head sent, " + size + " bytes to go");
@@ -62,7 +62,9 @@ public final class Files {
         Thread watch = null;
         try {
             l = upload == null ? dialer.dial() : upload.link;
-            if (l.slow()) lastByte[0] += 90_000;       // the host may first need up to a minute to make the small copy
+            // Either phone may be encoding. Give it time before the first byte only.
+            boolean audio = OpusFile.audio(what);
+            if (audio) lastByte[0] += 150_000;
             // Watchdog: a link with no new bytes for 30 s is cut, so a retry can start (Bluetooth has no read timeout).
             final Link wl = l;
             watch = new Thread(() -> {
@@ -73,12 +75,14 @@ public final class Files {
             }, "huddle-fetch-watch");
             watch.setDaemon(true);
             watch.start();
-            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(l.slow() ? 60000 : 15000);
+            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? 180000 : 15000);
             Conn c = upload == null ? new Conn(l, false) : upload;
             if (upload == null) c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             if (l.slow()) System.err.println("huddle fetch: head " + head);
             if (!"file".equals(head.type)) return false;
+            lastByte[0] = System.currentTimeMillis();
+            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
             long size = head.lng("size"), done = 0, lastTell = 0;
             InputStream in = c.input();
             byte[] buf = new byte[64 * 1024];
@@ -91,7 +95,7 @@ public final class Files {
                     if (p != null && done - lastTell >= (l.slow() ? 8192 : Math.max(65536, size / 100))) { p.on(done, size); lastTell = done; }
                 }
             }
-            if (done != size) return false;
+            if (done != size || (audio && !OpusFile.hasHeader(part))) return false;
             if (p != null) p.on(size, size);
             return part.renameTo(dest);
         } catch (IOException e) {

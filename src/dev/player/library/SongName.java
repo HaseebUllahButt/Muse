@@ -16,11 +16,44 @@ public final class SongName {
 
     /** Read the two fields separately so search, lyrics and Huddle matching still use the song title. */
     static String[] parse(String base) {
-        int i = base.indexOf(SEP);
-        if (i <= 0 || i != base.lastIndexOf(SEP)) return null;
+        base = base.replace('|', '｜');
+        int i = base.indexOf('｜');
+        if (i <= 0 || i != base.lastIndexOf('｜')) return null;
         String t = translate(base.substring(0, i).trim(), SAFE, UNSAFE);
-        String a = translate(base.substring(i + SEP.length()).trim(), SAFE, UNSAFE);
+        String a = translate(base.substring(i + 1).trim(), SAFE, UNSAFE);
         return t.isEmpty() || a.isEmpty() ? null : new String[]{t, a};
+    }
+
+    /** Use the same fields for new scans, search, Huddle matching and display. Never move the source file. */
+    static String[] fields(String base, String title, String artist) {
+        String[] named = parse(base);
+        if (named != null) return named;
+        String a = artist == null ? "" : artist.trim();
+        if (a.equalsIgnoreCase("<unknown>") || a.equalsIgnoreCase("Unknown artist")) a = "";
+        String t = title == null ? "" : title.trim();
+        boolean fromFile = t.isEmpty() || t.equals(base);
+        if (fromFile) t = base;
+        if (fromFile || (t.contains("_") && !t.contains(" "))) {
+            t = t.replaceAll("_{2,}", " - ").replace('_', ' ')
+                    .replaceAll("(?i)[(\\[]\\s*\\d{2,4}\\s*k(bps)?\\s*[)\\]]", "")
+                    .replaceFirst("^\\d{1,3}\\s*[-.]\\s+", "")
+                    .replaceAll("\\s+", " ").trim();
+        }
+        named = parse(t);
+        if (named != null && (a.isEmpty() || a.equalsIgnoreCase(named[1]))) return named;
+        for (String sep : new String[]{" - ", " – ", " — "}) {
+            int dash = t.indexOf(sep);
+            if (dash <= 0 || dash + sep.length() >= t.length()) continue;
+            String left = t.substring(0, dash).trim(), right = t.substring(dash + sep.length()).trim();
+            if (a.isEmpty() && fromFile) {
+                boolean titleFirst = base.contains("___");
+                a = titleFirst ? right : left;
+                t = titleFirst ? left : right;
+            } else if (a.equalsIgnoreCase(left)) t = right;
+            else if (a.equalsIgnoreCase(right)) t = left;
+            break;
+        }
+        return new String[]{t.isEmpty() ? "Untitled" : t, a.isEmpty() ? "Unknown artist" : a};
     }
 
     public static String fileName(String title, String artist) {

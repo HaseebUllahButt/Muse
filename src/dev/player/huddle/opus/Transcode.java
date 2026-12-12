@@ -1,5 +1,7 @@
 package dev.player.huddle.opus;
 
+import java.io.IOException;
+
 import android.graphics.BitmapFactory;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
@@ -32,12 +34,6 @@ public final class Transcode {
 
     private Transcode() { }
 
-    /** True for lossless files, where Opus saves a lot of space. Lossy files stay as they are. */
-    public static boolean worthIt(File f) {
-        String n = f.getName().toLowerCase();
-        return n.endsWith(".flac") || n.endsWith(".wav") || n.endsWith(".wave") || n.endsWith(".aif") || n.endsWith(".aiff");
-    }
-
     /** Writes dest (.opus). Returns false on any problem; dest is then not created. */
     public static boolean toOpus(File src, File dest) { return toOpus(src, dest, BITRATE); }
 
@@ -55,7 +51,7 @@ public final class Transcode {
                 String m = f.getString(MediaFormat.KEY_MIME);
                 if (m != null && m.startsWith("audio/")) { ex.selectTrack(i); inFmt = f; break; }
             }
-            if (inFmt == null) return false;
+            if (inFmt == null) throw new IOException("No audio track");
             dec = MediaCodec.createDecoderByType(inFmt.getString(MediaFormat.KEY_MIME));
             dec.configure(inFmt, null, null, 0);
             dec.start();
@@ -94,7 +90,7 @@ public final class Transcode {
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
                 }
             }
-            if (enc == null) return false;
+            if (enc == null) throw new IOException("No audio samples");
             job.end();
             out.flush();
         } catch (Exception e) {

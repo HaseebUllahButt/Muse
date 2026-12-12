@@ -28,9 +28,9 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
     public void onState(String key, boolean playing, long us, long ns) {}
     public void onMembers(List<String> names) {}
 
-    public static void main(String[] args) throws Exception { new SharingTest().run(); }
+    public static void main(String[] args) throws Exception { new SharingTest().run(args); }
 
-    private void run() throws Exception {
+    private void run(String[] args) throws Exception {
         File song = File.createTempFile("huddle-source", ".bin");
         File copy = File.createTempFile("huddle-copy", ".bin");
         File lyrics = File.createTempFile("huddle-lyrics", ".lrc");
@@ -48,10 +48,12 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
                 throw new AssertionError("local link upgrade");
             TrackInfo track = new TrackInfo("song", "Song", "Artist", "", "bin", 1000, song.length(), true);
             Files.writeString(lyrics.toPath(), "[00:01.00]Test line");
-            guest.offer(track, song, lyrics);
+            File encoded = args.length > 0 ? new File(args[0]) : song;
+            String request = args.length > 0 ? OpusFile.NORMAL : "file";
+            guest.offer(track, (k, w) -> "lrc".equals(w) ? lyrics : request.equals(w) ? encoded : null);
             String key = offered.get(5, TimeUnit.SECONDS).key;
-            if (!host.fetchFrom(member, key, "file", copy, null)
-                    || Files.mismatch(song.toPath(), copy.toPath()) != -1)
+            if (!host.fetchFrom(member, key, request, copy, null)
+                    || Files.mismatch(encoded.toPath(), copy.toPath()) != -1)
                 throw new AssertionError("guest song transfer");
             if (!host.fetchFrom(member, key, "lrc", copy, null) || Files.mismatch(lyrics.toPath(), copy.toPath()) != -1)
                 throw new AssertionError("guest lyrics transfer");

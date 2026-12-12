@@ -14,7 +14,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * A new phone waits until the host allows it; only allowed phones get songs.
  */
 public final class HostCore implements Server.Control, Server.Gate, Conn.Handler {
-    public static final int VERSION = 2;
+    // Both sides must request Opus. Earlier hosts can respond with an original instead.
+    public static final int VERSION = 3;
     /** Most phones in one Huddle, and most waiting to be let in. */
     public static final int MAX_MEMBERS = 15, MAX_WAITING = 8;
 

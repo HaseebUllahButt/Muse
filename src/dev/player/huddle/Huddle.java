@@ -16,6 +16,8 @@ import dev.player.huddle.core.Files;
 import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
+import dev.player.huddle.core.OpusFile;
+import dev.player.huddle.opus.Transcode;
 import dev.player.library.Library;
 import dev.player.library.Song;
 import dev.player.library.SharedSender;
@@ -78,9 +80,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // host
     private HostCore host;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> served = new java.util.concurrent.ConcurrentHashMap<>();     // key -> song we can send
-    /** key -> the exact file announced for it (the original, or a small Opus copy). */
-    private final java.util.concurrent.ConcurrentHashMap<String, File> sendFile = new java.util.concurrent.ConcurrentHashMap<>();
-    private final HashSet<String> converting = new HashSet<>();
     private String hostKey, hostNextKey;
 
     // guest
@@ -94,8 +93,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final HashSet<String> loading = new HashSet<>();
     private volatile SongIndex libraryByKey;
     private static final class Sharer {
-        final String name, tag;
-        Sharer(String name, String tag) { this.name = name; this.tag = tag; }
+        final String name, tag, key;
+        Sharer(String name, String tag, String key) { this.name = name; this.tag = tag; this.key = key; }
     }
     private final HashMap<Song, Sharer> sharers = new HashMap<>();
     private List<String> names = new ArrayList<>();
@@ -127,6 +126,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         discovery = new Discovery(app, this::fire);
         cache = new File(app.getCacheDir(), "huddle");
         cache.mkdirs();
+        // A process stop can prevent the transfer worker from reaching its finally block.
+        File[] abandoned = cache.listFiles((dir, name) -> name.endsWith(".part"));
+        if (abandoned != null) for (File f : abandoned) f.delete();
     }
 
     public static Huddle get(Context c) {
@@ -146,6 +148,32 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Last short message for the user (for example why a session ended). */
     public String message() { return lastMessage; }
+
+    // Keep transfer errors separate from connection messages. A status update must not erase Retry.
+    private String failedTitle;
+    private Runnable retryTransfer;
+    private Song offeredSong;
+
+    String failedTitle() { return failedTitle; }
+
+    private void transferFailed(String title, Runnable retry) {
+        lastMessage = "";
+        failedTitle = title;
+        retryTransfer = retry;
+        fire();
+    }
+
+    private void clearFailure() {
+        failedTitle = null;
+        retryTransfer = null;
+    }
+
+    void retryTransfer() {
+        Runnable retry = retryTransfer;
+        clearFailure();
+        if (retry != null && canControl()) retry.run();
+        fire();
+    }
 
     public String myName() { return dev.player.PlayerProfile.name(app); }
 
@@ -204,6 +232,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public String syncText() {
         if (role != JOINED) return "";
         if (want == null) return "Connected";
+        if (failedTitle != null && !ready.containsKey(want.key)) return "Transfer stopped";
+        if (progress == 0 && !ready.containsKey(want.key)) return "Preparing Opus…";
         if (progress >= 0 && !ready.containsKey(want.key)) return "Getting the song… " + progress + "%";
         if (guestWarming != 0 || (stPlay && guest != null && guest.toLocal(stAt) > System.nanoTime())) return "Starting together…";
         if (!stPlay) return "Paused";
@@ -225,7 +255,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private static String memberStatus(HostCore.Member m) {
         switch (m.status) {
-            case "loading": return m.progress >= 0 ? "Getting song " + m.progress + "%" : "Getting song";
+            case "failed": return "Transfer stopped";
+            case "loading": return m.progress == 0 ? "Preparing Opus…" : m.progress > 0 ? "Getting song " + m.progress + "%" : "Getting song";
             case "sync": return "In sync";
             case "catch": return "Catching up";
             case "paused": return "Ready";
@@ -513,7 +544,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
             lookup++;
             offers.incrementAndGet();
             served.clear();
-            sendFile.clear();
         } else {
             GuestCore g = guest;
             guest = null;
@@ -521,6 +551,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (g != null) work.execute(g::leave);
             endGuest();
         }
+        clearFailure();
         role = IDLE;
         lastMessage = "";
         HuddleService.stop(app);
@@ -528,6 +559,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void endGuest() {
+        clearFailure();
+        offeredSong = null;
         hotspot.close();
         requestingHotspot = false;
         fallbackLink = null;
@@ -723,6 +756,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             int selection = offers.incrementAndGet();
             main.post(() -> {
                 if (host == session && offers.get() == selection) {
+                    clearFailure();
                     if (!served.containsKey(t.key)) {
                         lastMessage = "Getting " + t.title + " from " + m.name + "…";
                         fire();
@@ -734,21 +768,28 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 Song local = index == null ? null : index.find(t);
                 Song known = local != null ? local : served.get(t.key);
                 if (known != null) Log.i(TAG, "host reused song without transfer");
-                File f = known == null ? cacheFile(t, t.ext) : new File(known.path);
-                boolean ok = known != null || (f.isFile() && f.length() == t.size) || session.fetchFrom(m, t.key, "file", f, null);
-                if (known == null && ok && t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null);
+                File f = cacheFile(t, "opus");
+                boolean cached = known != null || OpusFile.hasHeader(f);
+                boolean ok = cached || session.fetchFrom(m, t.key, m.slow ? OpusFile.COMPACT : OpusFile.NORMAL, f, null);
+                if (!cached && ok) {
+                    Log.i(TAG, "guest upload received as Opus, " + f.length() + " bytes");
+                    if (t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null);
+                }
                 main.post(() -> {
                     if (role != HOSTING || session != host || selection != offers.get()) return;
                     if (!session.members.contains(m)) { lastMessage = ""; fire(); return; }
                     if (!ok) {
-                        m.conn.send(new dev.player.huddle.core.Msg("offerFailed"));
-                        lastMessage = "Could not get the song from " + m.name + ". Try again on Wi-Fi.";
-                        fire();
+                        m.conn.send(new dev.player.huddle.core.Msg("offerFailed").put("key", t.key));
+                        transferFailed(t.title, () -> {
+                            if (session == host && session.members.contains(m)) onOffer(m, t);
+                            else lastMessage = m.name + " left the Huddle.";
+                        });
                         return;
                     }
+                    clearFailure();
                     Song s = known != null ? known : external(t, f);
                     served.put(t.key, s);
-                    sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id)));
+                    sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
                     keep(s, true);
                     if (player.getCurrent() == null) player.play(List.of(s), 0);
                     else {
@@ -781,7 +822,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     @Override public boolean deferStart() {
         if (role != HOSTING || hostKey == null || host.members.isEmpty()) return false;
         waitingSong = player.getCurrent();
-        waitUntil = System.nanoTime() + 30_000_000_000L;
+        // A long lossless track may take over a minute to encode on the sender.
+        waitUntil = System.nanoTime() + 180_000_000_000L;
         main.post(this::checkStart);
         return true;
     }
@@ -840,7 +882,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 || waitingSong != player.getCurrent()) return;
         if (System.nanoTime() < waitUntil) {
             for (HostCore.Member member : host.members)
-                if (!hostKey.equals(member.readyKey)) return;
+                if (!hostKey.equals(member.readyKey) && !"failed".equals(member.status)) return;
         }
         waitingSong = null;
         schedule(player.getPosition());
@@ -848,6 +890,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void announceTrack() {
+        clearFailure();
         waitingSong = null;
         warming = startAt = 0;
         if (host == null) return;
@@ -864,79 +907,47 @@ public final class Huddle implements Player.Listener, Player.Remote {
         List<Song> q = player.getQueue();
         int i = player.getIndex() + 1;
         Song n = i > 0 && i < q.size() ? q.get(i) : null;
-        TrackInfo t = info(n);
+        TrackInfo t = toSend(n);
         String k = t == null ? null : t.key;
         if (k != null && k.equals(hostNextKey)) return;
         hostNextKey = k;
-        if (t == null || !dev.player.huddle.opus.Transcode.worthIt(new File(n.path)) || small(t).isFile()) {
-            host.setNext(toSend(n));
-            return;
-        }
-        // Lossless next song: make a small Opus copy first (while this song plays), then announce it.
-        host.setNext(null);
-        served.put(k, n);
-        if (!converting.add(k)) return;
-        File out = small(t);
-        work.execute(() -> {
-            File made = smallCopy(k);
-            boolean ok = made != null && made.equals(out);
-            main.post(() -> {
-                converting.remove(k);
-                if (role == HOSTING && k.equals(hostNextKey)) host.setNext(toSend(n));
-                if (!ok) Log.w(TAG, "Opus copy failed, sending the original");
-            });
-        });
+        host.setNext(t);
     }
 
     private final Object smallLock = new Object();
-    /** The next song, fetched once the current one is here. */
     private TrackInfo laterNext;
 
-    /**
-     * The small Opus copy of a song, made now if needed (blocks; call off the main thread).
-     * Lossless songs get 160 kbps, others 128 kbps. Falls back to the original file.
-     */
-    private File smallCopy(String key) { return opusCopy(key, false); }
-
-    /** Bluetooth guests: a 64 kbps copy, about half the size, so a song crosses in about a minute. */
-    private File btCopy(String key) { return opusCopy(key, true); }
-
-    private File opusCopy(String key, boolean bt) {
-        Song s = served.get(key);
-        if (s == null) return null;
-        File src = new File(s.path);
-        String n = src.getName().toLowerCase();
-        if (n.endsWith(".opus")) return src;
-        TrackInfo t = info(s);
-        if (t == null) return null;
-        File o = bt ? cacheFile(t, "btopus") : small(t);
-        synchronized (smallLock) {
-            if (o.isFile() && o.length() > 0) return o;
-            boolean lossless = dev.player.huddle.opus.Transcode.worthIt(src);
-            int rate = bt ? 64_000 : lossless ? 160_000 : 128_000;
-            if (dev.player.huddle.opus.Transcode.toOpus(src, o, rate)) return o;
-        }
-        return src;
-    }
-
-    /** Where the small Opus copy of a song lives. */
-    private File small(TrackInfo t) { return cacheFile(t, "opus"); }
-
-    /**
-     * What to send for a song: the small Opus copy if it is ready, else the original
-     * (sending a big file now is quicker than converting it first on good Wi-Fi).
-     */
+    /** Announce the original identity for matching, without opening a transfer. */
     private TrackInfo toSend(Song s) {
         TrackInfo t = info(s);
-        if (t == null) return null;
-        served.put(t.key, s);
-        File o = small(t);
-        if (o.isFile() && o.length() > 0 && dev.player.huddle.opus.Transcode.worthIt(new File(s.path))) {
-            sendFile.put(t.key, o);
-            return new TrackInfo(t.key, t.title, t.artist, t.album, "opus", t.durationMs, o.length(), t.hasLrc);
-        }
-        sendFile.put(t.key, new File(s.path));
+        if (t != null) served.put(t.key, s);
         return t;
+    }
+
+    /** Called on the file link's worker, never on the playback or control thread. */
+    private File shareFile(Song s, String what) {
+        if ("lrc".equals(what)) return Lyrics.forSharing(app, s);
+        if (!OpusFile.audio(what)) return null;
+        File src = new File(s.path);
+        if (OpusFile.hasHeader(src)) return src;
+        int rate = OpusFile.COMPACT.equals(what) ? 96_000 : 128_000;
+        // The cache name comes only from local metadata, never a peer's path.
+        String id = TrackInfo.keyFor(src.length(), s.duration, s.title, s.artist);
+        File dest = new File(cache, id + "-" + rate + ".opus");
+        synchronized (smallLock) {
+            if (OpusFile.hasHeader(dest)) return dest;
+            if (Transcode.toOpus(src, dest, rate) && OpusFile.hasHeader(dest)) {
+                Log.i(TAG, "Opus ready: " + src.length() + " to " + dest.length() + " bytes at " + rate);
+                trimCache();
+                return dest;
+            }
+        }
+        main.post(() -> {
+            if (role == IDLE) return;
+            lastMessage = "Could not convert " + s.title + " to Opus. No original was sent.";
+            fire();
+        });
+        return null;
     }
 
     private void sendHostState() {
@@ -963,13 +974,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Files other phones may ask for: the songs we announced, and their lyrics files. */
     private File findFile(String key, String what) {
-        if ("small".equals(what)) return btCopy(key);
-        if ("file".equals(what) && sendFile.containsKey(key)) return sendFile.get(key);
         Song s = served.get(key);
-        if (s == null) return null;
-        File f = new File(s.path);
-        if ("lrc".equals(what)) return Lyrics.forSharing(app, s);
-        return f;
+        return s == null ? null : shareFile(s, what);
     }
 
     public String connectionName() {
@@ -1082,11 +1088,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
             });
         }
 
-        @Override public void onOfferFailed() {
+        @Override public void onOfferFailed(String key) {
             main.post(() -> {
-                if (role != JOINED) return;
-                lastMessage = "Could not share this song. Try again.";
-                fire();
+                Song song = offeredSong;
+                TrackInfo pending = info(song);
+                if (role != JOINED || pending == null || !pending.key.equals(key)) return;
+                transferFailed(song.title, () -> offer(song));
             });
         }
 
@@ -1094,6 +1101,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 if (lastMessage.startsWith("Sharing ")) lastMessage = "";
                 guestWarming = 0;
+                clearFailure();
+                offeredSong = null;
                 want = t;
                 progress = -1;
                 readySent = null;
@@ -1155,28 +1164,28 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (libraryByKey == null) return;
         GuestCore g = guest;
         if (g == null) return;
-        File original = cacheFile(t, t.ext);
-        if (original.isFile() && original.length() == t.size) { markReady(t, external(t, original)); return; }
-        boolean small = g.slow();
-        File f = small ? cacheFile(t, "opus") : original;
-        if (small && f.isFile() && f.length() > 0) { markReady(t, external(t, f)); return; }
-        if (requestingHotspot || hotspot.joining()) return;
+        File f = cacheFile(t, "opus");
+        if (OpusFile.hasHeader(f)) { markReady(t, external(t, f)); return; }
+        if (requestingHotspot || hotspot.joining() || (current && retryTransfer != null)) return;
+        boolean small = g.slow() || g.clock.bestRttNs() > 80_000_000L;
         if (!current && !loading.isEmpty()) { laterNext = t; return; }   // Give the current song all available bandwidth.
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
         long t0 = System.currentTimeMillis();
         work.execute(() -> {
-            boolean ok = false;
-            for (int attempt = 0; attempt < 3 && !ok && guest == g; attempt++) {   // bad networks: try again
-                ok = g.fetch(t.key, small ? "small" : "file", f, (done, total) -> {
-                    if (!current) return;
-                    int p = (int) (done * 100 / Math.max(1, total));
-                    main.post(() -> { if (want == t) { progress = p; sendStatus("loading"); fire(); } });
+            boolean ok = g.fetch(t.key, small ? OpusFile.COMPACT : OpusFile.NORMAL, f, (done, total) -> {
+                int p = (int) (done * 100 / Math.max(1, total));
+                main.post(() -> {
+                    if (guest == g && want != null && want.key.equals(t.key) && progress != p) {
+                        progress = p;
+                        sendStatus("loading");
+                        fire();
+                    }
                 });
-            }
+            });
             if (ok && t.hasLrc) g.fetch(t.key, "lrc", cacheFile(t, "lrc"), null);
             boolean got = ok;
-            Log.i(TAG, (ok ? "got " : "FAILED ") + t.title + " (" + t.ext + ", " + f.length() / 1024 + " KB) in "
+            Log.i(TAG, (ok ? "got " : "FAILED ") + t.title + " (opus, " + f.length() / 1024 + " KB) in "
                     + (System.currentTimeMillis() - t0) + " ms");
             main.post(() -> {
                 loading.remove(t.key);
@@ -1187,10 +1196,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     return;
                 }
                 if (got) markReady(t, external(t, f));
-                else if (want == t) {
-                    lastMessage = "Could not get " + t.title + (small ? ". The Bluetooth link is too weak. Move the phones closer."
-                            : ". The Wi-Fi is too weak or blocks big transfers.");
-                    fire();
+                else if (want != null && want.key.equals(t.key)) {
+                    progress = -1;
+                    sendStatus("failed");
+                    transferFailed(t.title, () -> ensure(want, true));
                 }
             });
         });
@@ -1198,7 +1207,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void received(TrackInfo t, Song song) {
-        sharers.put(song, new Sharer(t.sharedBy.isEmpty() ? room : t.sharedBy, t.senderTag));
+        sharers.put(song, new Sharer(t.sharedBy.isEmpty() ? room : t.sharedBy, t.senderTag, t.key));
         keep(song, true);
     }
 
@@ -1382,9 +1391,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             fire();
             return;
         }
+        clearFailure();
+        offeredSong = s;
         ready.put(t.key, s);
         GuestCore g = guest;
-        g.offer(t, new File(s.path), Lyrics.forSharing(app, s));
+        g.offer(t, (key, what) -> shareFile(s, what));
         lastMessage = "Sharing " + s.title + "…";
         fire();
     }
@@ -1430,7 +1441,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         String name = f.getName();
         int dot = name.lastIndexOf('.');
         String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "bin";
-        return new TrackInfo(TrackInfo.keyFor(size, s.duration, s.title, s.artist), s.title, s.artist, s.album,
+        // A host forwarding a guest song must retain the key the sender already has.
+        Sharer sender = sharers.get(s);
+        String key = sender == null ? TrackInfo.keyFor(size, s.duration, s.title, s.artist) : sender.key;
+        return new TrackInfo(key, s.title, s.artist, s.album,
                 ext, s.duration, size, Lyrics.forSharing(app, s) != null);
     }
 
@@ -1452,6 +1466,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             for (File f : all) total += f.length();
             for (File f : all) {
                 if (total < 1_500_000_000L) break;
+                if (f.getName().endsWith(".part")) continue;
                 total -= f.length();
                 f.delete();
             }
