@@ -315,6 +315,10 @@ public class LibraryListView extends FrameLayout {
         if (key == null ? style.npKey == null : key.equals(style.npKey)) return;
         style.npPrevKey = style.npKey;
         style.npKey = key;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View child = list.getChildAt(i);
+            if (child instanceof LibRowView) ((LibRowView) child).updateLyrics();
+        }
         boolean show = isAttachedToWindow() && isShown();
         if (show) npAnim.start(0, 1, NP_FADE_MS, LINEAR, null);
         else npAnim.snap(1);

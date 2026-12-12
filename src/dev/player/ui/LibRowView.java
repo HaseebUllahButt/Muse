@@ -59,7 +59,20 @@ final class LibRowView extends android.widget.FrameLayout {
     /** Binds row data; cached is the art bitmap if already in memory. */
     void bind(LibraryListView.Row r, Bitmap cached) {
         row = r;
-        if (r.lyrics != null && lyrics == null) {
+        npId = r.id != null ? r.id : r.artKey;
+        updateLyrics();
+        art.setBitmap(cached);
+        artFadeStart = 0;
+        textDirty = true;
+        if (getWidth() > 0) layoutText();
+        invalidate();
+    }
+
+    /** Called on bind and when the current song changes without scrolling. */
+    void updateLyrics() {
+        boolean show = row != null && row.lyrics != null && npId != null && npId.equals(s.npKey);
+        if (!show && (lyrics == null || lyrics.getVisibility() == GONE)) return;
+        if (show && lyrics == null) {
             lyrics = new android.widget.ImageButton(getContext());
             lyrics.setImageResource(dev.player.R.drawable.muse_lyrics);
             lyrics.setColorFilter(Ui.TEXT_SECONDARY);
@@ -73,15 +86,9 @@ final class LibRowView extends android.widget.FrameLayout {
             lp.rightMargin = Ui.dpi(8);
             addView(lyrics, lp);
         }
-        if (lyrics != null) {
-            lyrics.setVisibility(r.lyrics == null ? GONE : VISIBLE);
-            lyrics.setContentDescription("Lyrics for " + r.title);
-        }
-        npId = r.id != null ? r.id : r.artKey;
-        art.setBitmap(cached);
-        artFadeStart = 0;
+        lyrics.setVisibility(show ? VISIBLE : GONE);
+        if (show) lyrics.setContentDescription("Lyrics for " + row.title);
         textDirty = true;
-        if (getWidth() > 0) layoutText();
         invalidate();
     }
 
@@ -151,7 +158,7 @@ final class LibRowView extends android.widget.FrameLayout {
             left += s.numW;
         }
         textX = left;
-        float right = w - (r.lyrics != null ? Ui.dp(60) : r.handle ? s.handleW : s.textRight);
+        float right = w - (lyrics != null && lyrics.getVisibility() == VISIBLE ? Ui.dp(60) : r.handle ? s.handleW : s.textRight);
 
         if (type == LibRowStyle.TYPE_NORMAL) {
             float avail = right - left;

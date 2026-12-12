@@ -39,6 +39,7 @@ import dev.player.library.Library;
 import dev.player.library.Song;
 import dev.player.playback.Player;
 import dev.player.settings.SettingsScreen;
+import dev.player.ui.BlurBackgroundView;
 import dev.player.ui.CoverPagerView;
 import dev.player.ui.DarkMenu;
 import dev.player.ui.Ease;
@@ -65,6 +66,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final dev.player.fx.SleepTimer.Listener sleepListener = this::updateSleepChip;
 
     private final View libraryShade, statusScrim;
+    private final BlurBackgroundView backdrop;
     private final LinearLayout playerLayer;
     private final View coverSpace;
     private final CoverPagerView cover;
@@ -107,6 +109,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         waves = new WaveformExtractor(c);
         prefs = Prefs.get(c);
         setBackgroundColor(0xFF000000);
+
+        backdrop = new BlurBackgroundView(c);
+        backdrop.setForeground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xBA000000, 0x83000000, 0x59000000, 0x75000000, 0xFF000000}));
+        addView(backdrop, new LayoutParams(LayoutParams.MATCH_PARENT, 0));
 
         libraryShade = new View(c);
         libraryShade.setBackgroundColor(0xFF000000);
@@ -876,6 +884,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         buttons.requestLayout();
         if (size != coverH || ((LayoutParams) cover.getLayoutParams()).topMargin != top) {
             coverH = size;
+            backdrop.getLayoutParams().height = top + size + Ui.dpi(60);
+            backdrop.requestLayout();
             coverSpace.getLayoutParams().height = size + above;
             coverSpace.requestLayout();
             for (View v : new View[] {cover, empty}) {
@@ -920,6 +930,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library.setAlpha(Ease.clamp(t * 1.4f - 0.2f, 0, 1));
         library.setTranslationY(Ui.dp(60) * inv);
         libraryShade.setAlpha(t);
+        backdrop.setVisibility(t >= 1f ? INVISIBLE : VISIBLE);
         statusScrim.setAlpha(library.getAlpha());
         nav.setMiniVisible(player.getCurrent() == null ? 0f : t); // no song = no mini player
         empty.setAlpha(Ease.clamp(1 - t * 2.2f, 0, 1));
@@ -1040,6 +1051,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         updateEmptyState();
 
         if (song == null) {
+            backdrop.clearPeek();
+            backdrop.setArt(null, null, false);
             nav.setTrack("", "", null);
             wave.setWave(null);
             wave.setPosition(0, 0);
@@ -1054,8 +1067,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
         Bitmap mini = art.getCached(song, MINI_ART_PX);
         nav.setTrack(song.title, song.artist, mini);
-        if (mini == null) art.load(song, MINI_ART_PX, b -> {
-            if (song == player.getCurrent()) nav.setTrack(song.title, song.artist, b);
+        // Use the mini player's existing bitmap. The main cover stays at full resolution.
+        if (mini != null) backdrop.setArt(song.id, mini, false);
+        else art.load(song, MINI_ART_PX, b -> {
+            if (song != player.getCurrent()) return;
+            nav.setTrack(song.title, song.artist, b);
+            if (pendingSwipe < 0) backdrop.setArt(song.id, b, true);
         });
 
         wave.setWave(null);
@@ -1076,7 +1093,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         for (int d : new int[] {1, -1}) {
             Song s = at(i + d);
             if (s == null) continue;
-            art.load(s, MINI_ART_PX, b -> { });
+            art.load(s, MINI_ART_PX, b -> backdrop.prefetch(s.id, b));
         }
         // The wave means decoding the whole song: only for the next one, and later, so it never competes with
         // an animation for the processor.
@@ -1250,6 +1267,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
         @Override public void onTrackSelected(int index, int direction) {
             pendingSwipe = index; // played in onSettled
+            Song target = at(index);
+            if (target != null) backdrop.setArt(target.id, art.getCached(target, MINI_ART_PX), false);
         }
         @Override public void onSettled() {
             int i = pendingSwipe;
@@ -1277,6 +1296,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         }
         @Override public void onSwipeUp() { openLyrics(); }
         @Override public void onPageOffset(float offset) {
+            Song next = offset == 0 ? null : at(shownIndex() + (offset > 0 ? 1 : -1));
+            if (next == null) backdrop.clearPeek();
+            else backdrop.setPeek(next.id, art.getCached(next, MINI_ART_PX), Math.abs(offset));
         }
         @Override public void onVerticalProgress(float progress) {
             if (progress <= 0) {
