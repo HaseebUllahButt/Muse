@@ -11,6 +11,12 @@ import java.util.List;
 public final class LrcParser {
     private LrcParser() {}
 
+    /** Only timed lines can follow playback. */
+    static LyricsDoc parseTimed(String text) {
+        LyricsDoc doc = parse(text);
+        return doc != null && doc.synced ? doc : null;
+    }
+
     /** Parses text. Returns null if there is nothing to show. */
     public static LyricsDoc parse(String text) {
         if (text == null) return null;

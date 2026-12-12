@@ -14,6 +14,7 @@ public final class LrcParserTest {
         offsetTag();
         metadataIgnored();
         enhancedWords();
+        playbackTiming();
         plainText();
         gapsCollapsed();
         indexAt();
@@ -82,6 +83,26 @@ public final class LrcParserTest {
         // Offset applies to words too.
         d = LrcParser.parse("[offset:1000]\n[00:05.00]<00:05.00>a <00:06.00>b");
         eq("word offset", 5000, d.lines.get(0).wordTime[1]);
+    }
+
+    static void playbackTiming() {
+        check("ignore plain lyrics for playback", LrcParser.parseTimed("One two") == null);
+        check("ignore metadata without timing", LrcParser.parseTimed("[ar:Artist]\nWords") == null);
+        LyricsDoc d = LrcParser.parseTimed("[00:01]One  two three\n[00:04]♪\n[00:20]Last line");
+        LyricsDoc.Line first = d.lines.get(0).forPlayback(22000);
+        eq("first word follows line cue", 1000, first.wordTime[0]);
+        eq("second word after spaces", 5, first.wordStart[1]);
+        check("words progress inside line", first.wordTime[0] < first.wordTime[1]
+                && first.wordTime[1] < first.wordTime[2] && first.wordTime[2] < first.end);
+        eq("stop at gap", 4000, first.end);
+        check("no words in gap", !d.lines.get(1).forPlayback(22000).hasWords());
+        eq("final phrase ends with track", 22000, d.lines.get(2).forPlayback(22000).end);
+        check("original timing unchanged", !d.lines.get(0).hasWords());
+        LyricsDoc.Line exact = LrcParser.parse("[00:01]One <00:01.75>two<00:02>").lines.get(0);
+        check("use supplied word timing", exact.forPlayback(3000) == exact);
+        check("no invented line cues", !LrcParser.parse("One two").lines.get(0).forPlayback(3000).hasWords());
+        check("finish before long break", LrcParser.parse("[00:01]Hey\n[00:30]End")
+                .lines.get(0).forPlayback(40000).end < 30000);
     }
 
     static void plainText() {

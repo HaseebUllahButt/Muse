@@ -24,7 +24,7 @@ import java.util.List;
  * Draws lyrics. Synced: the current line is big, white and bold; others are dimmed and a bit
  * smaller; the list glides so the current line sits about 40% from the top; word timing fills
  * word by word. Tap a line to seek. A manual scroll pauses auto-scroll for 3 s.
- * Plain: simple scrollable text. Pinch changes the text size.
+ * Pinch changes the text size.
  */
 final class LyricsView extends View {
 
@@ -42,10 +42,9 @@ final class LyricsView extends View {
     static final float MIN_SCALE = 0.7f, MAX_SCALE = 1.6f;
     private static final float ANCHOR = 0.4f;
     private static final float DIM_SCALE = 0.9f;
-    private static final float DIM_ALPHA = 0.34f, USER_ALPHA = 0.62f, PLAIN_ALPHA = 0.9f;
+    private static final float DIM_ALPHA = 0.60f, USER_ALPHA = 0.82f;
     private static final long USER_HOLD_MS = 3000;
     private static final long LINE_MS = 620, JUMP_MS = 480, GLIDE_MS = 900, STAGGER_MS = 42;
-    private static final int LEAD_MS = 80;
     /** Add a "..." line before the first line when the intro is at least this long. */
     private static final int INTRO_MIN_MS = 3000;
 
@@ -57,7 +56,7 @@ final class LyricsView extends View {
     private final OverScroller scroller;
     private final GestureDetector gestures;
     private final ScaleGestureDetector pinch;
-    private final float syncedSp, plainSp;
+    private final float syncedSp;
 
     /** A laid-out line. */
     private static final class Row {
@@ -70,7 +69,6 @@ final class LyricsView extends View {
         boolean rtl;
     }
 
-    private LyricsDoc doc;
     private final List<Row> rows = new ArrayList<>();
     private String footer;
     private StaticLayout footLayout;
@@ -105,14 +103,11 @@ final class LyricsView extends View {
         this.clock = clock;
         this.listener = listener;
         syncedSp = Ui.sp(c, 25);
-        plainSp = Ui.sp(c, 19);
         paint.setColor(0xFFFFFFFF);
         footPaint.setColor(Ui.TEXT_META);
         footPaint.setTextSize(Ui.sp(c, 13));
         dotPaint.setColor(0xFFFFFFFF);
         scroller = new OverScroller(c, Ease.DECEL2::getInterpolation);
-        setVerticalFadingEdgeEnabled(true);
-        setFadingEdgeLength(Ui.dpi(56));
         setClickable(true);
         gestures = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) {
@@ -164,7 +159,11 @@ final class LyricsView extends View {
 
     /** Shows doc (null clears). footer is a small source note under the last line. */
     void setDoc(LyricsDoc doc, String footer) {
-        this.doc = doc;
+        setDoc(doc, footer, 0);
+    }
+
+    void setDoc(LyricsDoc doc, String footer, int durationMs) {
+        if (doc != null && !doc.synced) doc = null;
         this.footer = footer;
         rows.clear();
         cur = -1;
@@ -172,10 +171,11 @@ final class LyricsView extends View {
         userBlend = 0;
         animStart = -1;
         seekMs = -1;
+        lastRp = flashIdx = -1;
         scroller.forceFinished(true);
         if (doc != null) {
             List<LyricsDoc.Line> ls = doc.lines;
-            if (doc.synced && !ls.isEmpty() && ls.get(0).time >= INTRO_MIN_MS) {
+            if (!ls.isEmpty() && ls.get(0).time >= INTRO_MIN_MS) {
                 Row r = new Row();
                 r.line = new LyricsDoc.Line(0, "", null, null);
                 r.time = 0;
@@ -185,16 +185,16 @@ final class LyricsView extends View {
             }
             for (LyricsDoc.Line l : ls) {
                 Row r = new Row();
-                r.line = l;
+                r.line = l.forPlayback(durationMs);
                 r.time = l.time;
-                r.end = l.end;
+                r.end = r.line.end;
                 r.gap = l.isGap();
                 rows.add(r);
             }
         }
         laidWidth = -1;
         relayout();
-        if (doc != null && doc.synced) {
+        if (doc != null) {
             cur = indexAt(position());
             for (int i = 0; i < rows.size(); i++) rows.get(i).emph = i == cur ? 1 : 0;
             scroll = target(cur);
@@ -204,8 +204,6 @@ final class LyricsView extends View {
         setContentDescription(doc == null ? null : doc.text());
         invalidate();
     }
-
-    boolean isSynced() { return doc != null && doc.synced; }
 
     float textScale() { return textScale; }
 
@@ -218,7 +216,7 @@ final class LyricsView extends View {
         textScale = s;
         laidWidth = -1;
         relayout();
-        if (isSynced() && !user) {
+        if (!user) {
             animStart = -1;
             scroll = target(cur);
         } else {
@@ -234,7 +232,7 @@ final class LyricsView extends View {
         super.onSizeChanged(w, h, ow, oh);
         laidWidth = -1;
         relayout();
-        if (isSynced() && !user) { animStart = -1; scroll = target(cur); }
+        if (!user) { animStart = -1; scroll = target(cur); }
         else scroll = clampScroll(scroll);
     }
 
@@ -242,29 +240,28 @@ final class LyricsView extends View {
         super.setPadding(l, t, r, b);
         laidWidth = -1;
         relayout();
-        if (isSynced() && !user) { animStart = -1; scroll = target(cur); }
+        if (!user) { animStart = -1; scroll = target(cur); }
     }
 
     private void relayout() {
         int w = getWidth() - getPaddingLeft() - getPaddingRight();
         if (w <= 0 || w == laidWidth) return;
         laidWidth = w;
-        boolean synced = isSynced();
-        float size = (synced ? syncedSp : plainSp) * textScale;
+        float size = syncedSp * textScale;
         paint.setTextSize(size);
-        paint.setTypeface(synced ? Typeface.create("sans-serif", Typeface.BOLD) : Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        paint.setLetterSpacing(synced ? -0.01f : 0f);
-        float gapBetween = synced ? size * 0.62f : size * 0.32f;
+        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setLetterSpacing(-0.01f);
+        float gapBetween = size * 0.62f;
         float y = 0;
         for (Row r : rows) {
             if (r.gap) {
                 r.layout = null;
-                r.height = synced ? size * 0.9f : size * 0.55f;
+                r.height = size * 0.9f;
                 r.rtl = false;
             } else {
                 r.layout = StaticLayout.Builder.obtain(r.line.text, 0, r.line.text.length(), paint, w)
                         .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                        .setLineSpacing(0, synced ? 1.04f : 1.15f)
+                        .setLineSpacing(0, 1.04f)
                         .setIncludePad(false)
                         .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
                         .build();
@@ -276,7 +273,7 @@ final class LyricsView extends View {
         }
         footLayout = null;
         if (footer != null && !rows.isEmpty()) {
-            footTop = y + gapBetween * (synced ? 0.6f : 1.5f);
+            footTop = y + gapBetween * 0.6f;
             footLayout = StaticLayout.Builder.obtain(footer, 0, footer.length(), footPaint, w).build();
             y = footTop + footLayout.getHeight();
         }
@@ -293,13 +290,11 @@ final class LyricsView extends View {
     }
 
     private float minScroll() {
-        if (isSynced()) return target(0);
-        return 0;
+        return target(0);
     }
 
     private float maxScroll() {
-        if (isSynced()) return Math.max(target(rows.size() - 1), contentHeight - viewportHeight());
-        return Math.max(0, contentHeight - viewportHeight() + Ui.dp(24));
+        return Math.max(target(rows.size() - 1), contentHeight - viewportHeight());
     }
 
     private float clampScroll(float s) { return Ease.clamp(s, minScroll(), Math.max(minScroll(), maxScroll())); }
@@ -330,7 +325,7 @@ final class LyricsView extends View {
     // ---------------------------------------------------------------- scrolling
 
     private void startUser() {
-        if (!isSynced()) return;
+        if (rows.isEmpty()) return;
         if (!user) {
             scroll = uniformScroll(SystemClock.uptimeMillis());
             animStart = -1;
@@ -365,7 +360,7 @@ final class LyricsView extends View {
     }
 
     private void tap(float y) {
-        if (!isSynced() || rows.isEmpty()) return;
+        if (rows.isEmpty()) return;
         long now = SystemClock.uptimeMillis();
         float gapHalf = paint.getTextSize() * 0.31f;
         for (int i = 0; i < rows.size(); i++) {
@@ -407,11 +402,6 @@ final class LyricsView extends View {
         return true;
     }
 
-    // ---------------------------------------------------------------- fading edges
-
-    @Override protected float getTopFadingEdgeStrength() { return rows.isEmpty() ? 0 : 1; }
-    @Override protected float getBottomFadingEdgeStrength() { return rows.isEmpty() ? 0 : 1; }
-
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         removeCallbacks(poll);
@@ -425,37 +415,32 @@ final class LyricsView extends View {
         long now = SystemClock.uptimeMillis();
         float dt = lastFrame == 0 ? 16 : Math.min(64, now - lastFrame);
         lastFrame = now;
-        boolean synced = isSynced();
         boolean busy = false;
-        int pos = 0;
-
-        if (synced) {
-            pos = position();
-            int idx = indexAt(pos + LEAD_MS);
-            if (idx != cur) {
-                int old = cur;
-                cur = idx;
-                if (!user) {
-                    boolean step = idx == old + 1;
-                    animateTo(target(idx), step ? LINE_MS : JUMP_MS, step, idx);
-                }
+        int pos = position();
+        int idx = indexAt(pos);
+        if (idx != cur) {
+            int old = cur;
+            cur = idx;
+            if (!user) {
+                boolean step = idx == old + 1;
+                animateTo(target(idx), step ? LINE_MS : JUMP_MS, step, idx);
             }
-            if (user && !touching && scroller.isFinished() && now >= userUntil) {
-                user = false;
-                animateTo(target(cur), GLIDE_MS, false, cur);
-            }
-            // Ease each row's emphasis towards its target.
-            float k = 1 - (float) Math.exp(-dt / 140f);
-            for (int i = 0; i < rows.size(); i++) {
-                Row r = rows.get(i);
-                float want = i == cur ? 1 : 0;
-                if (Math.abs(r.emph - want) > 0.002f) { r.emph += (want - r.emph) * k; busy = true; }
-                else r.emph = want;
-            }
-            float wantBlend = user ? 1 : 0;
-            if (Math.abs(userBlend - wantBlend) > 0.002f) { userBlend += (wantBlend - userBlend) * (1 - (float) Math.exp(-dt / 180f)); busy = true; }
-            else userBlend = wantBlend;
         }
+        if (user && !touching && scroller.isFinished() && now >= userUntil) {
+            user = false;
+            animateTo(target(cur), GLIDE_MS, false, cur);
+        }
+        // Ease each row's emphasis towards its target.
+        float k = 1 - (float) Math.exp(-dt / 140f);
+        for (int i = 0; i < rows.size(); i++) {
+            Row r = rows.get(i);
+            float want = i == cur ? 1 : 0;
+            if (Math.abs(r.emph - want) > 0.002f) { r.emph += (want - r.emph) * k; busy = true; }
+            else r.emph = want;
+        }
+        float wantBlend = user ? 1 : 0;
+        if (Math.abs(userBlend - wantBlend) > 0.002f) { userBlend += (wantBlend - userBlend) * (1 - (float) Math.exp(-dt / 180f)); busy = true; }
+        else userBlend = wantBlend;
         if (scroller.computeScrollOffset()) {
             scroll = clampScroll(scroller.getCurrY());
             if (user) userUntil = now + USER_HOLD_MS;
@@ -476,17 +461,6 @@ final class LyricsView extends View {
             float y = getPaddingTop() + r.top - rowScroll(i, now);
             if (y > viewBottom) break;
             if (y + r.height < viewTop) continue;
-            if (!synced) {
-                if (!r.gap) {
-                    paint.setColor(0xFFFFFFFF);
-                    paint.setAlpha(Math.round(255 * PLAIN_ALPHA));
-                    c.save();
-                    c.translate(left, y);
-                    r.layout.draw(c);
-                    c.restore();
-                }
-                continue;
-            }
             float e = r.emph;
             float flash = 0;
             if (i == flashIdx) {
@@ -505,7 +479,6 @@ final class LyricsView extends View {
                 busy |= drawDots(c, r, i == cur, pos, alpha, now);
             } else if (i == cur && r.line.hasWords()) {
                 drawWords(c, r, pos, alpha);
-                busy = true;
             } else {
                 paint.setColor(0xFFFFFFFF);
                 paint.setAlpha(Math.round(255 * alpha));
@@ -525,8 +498,8 @@ final class LyricsView extends View {
         c.restoreToCount(save);
 
         removeCallbacks(poll);
-        if (busy || user || touching || (synced && clock.playing())) postInvalidateOnAnimation();
-        else if (synced) postDelayed(poll, 250); // catch seeks made elsewhere while paused
+        if (busy || user || touching || clock.playing()) postInvalidateOnAnimation();
+        else postDelayed(poll, 250); // catch seeks made elsewhere while paused
     }
 
     /** Word-by-word fill for the current line. */
@@ -534,7 +507,7 @@ final class LyricsView extends View {
         StaticLayout l = r.layout;
         LyricsDoc.Line line = r.line;
         paint.setColor(0xFFFFFFFF);
-        paint.setAlpha(Math.round(255 * Math.min(alpha, 0.42f)));
+        paint.setAlpha(Math.round(255 * Math.min(alpha, 0.72f)));
         l.draw(c);
         paint.setAlpha(Math.round(255 * alpha));
         int n = line.wordStart.length;
@@ -542,7 +515,7 @@ final class LyricsView extends View {
         for (int k = 0; k < n; k++) {
             int t0 = line.wordTime[k];
             if (pos < t0) break;
-            int t1 = k + 1 < n ? line.wordTime[k + 1] : Math.min(r.end, t0 + 1500);
+            int t1 = k + 1 < n ? line.wordTime[k + 1] : r.end == Integer.MAX_VALUE ? t0 + 1500 : r.end;
             float p = t1 <= t0 ? 1 : Ease.clamp((pos - t0) / (float) (t1 - t0), 0, 1);
             int s = line.wordStart[k];
             int e = k + 1 < n ? line.wordStart[k + 1] : textLen;
@@ -597,6 +570,6 @@ final class LyricsView extends View {
             float x = startX + (r.rtl ? -d : d) * step;
             c.drawCircle(x, cy, rad * (current ? Ease.lerp(0.85f, 1.05f, fill) * breathe : 1), dotPaint);
         }
-        return current;
+        return current && clock.playing();
     }
 }

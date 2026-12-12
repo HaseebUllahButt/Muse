@@ -34,13 +34,9 @@ final class LrcLib {
     /** Debug hook for the test screen: pretend the network is down. */
     static volatile boolean simulateOffline;
 
-    /** A match. synced or plain may be null; instrumental means "no words, on purpose". */
     static final class Hit {
-        String synced, plain;
+        String synced;
         boolean instrumental;
-
-        /** Best text to keep: synced if present. */
-        String text() { return notBlank(synced) ? synced : plain; }
     }
 
     /**
@@ -53,7 +49,7 @@ final class LrcLib {
         String cleanTitle = cleanTitle(title);
         String mainArtist = artist == null ? null : mainArtist(artist);
 
-        // 1. Exact lookup (needs everything).
+        // A different release of the same recording may include timing.
         if (notBlank(artist) && notBlank(album) && durationS > 0) {
             Hit h = get(artist, title, album, durationS);
             if (h != null) return h;
@@ -72,7 +68,7 @@ final class LrcLib {
         }
         for (String q : queries) {
             if (!tried.add(q)) continue;
-            Hit h = search(q, durationS, artist != null);
+            Hit h = search(q, durationS);
             if (h != null) return h;
         }
         return null;
@@ -91,7 +87,7 @@ final class LrcLib {
         }
     }
 
-    private static Hit search(String query, int durationS, boolean artistKnown) throws IOException {
+    private static Hit search(String query, int durationS) throws IOException {
         Response r = http(BASE + "search?" + query);
         if (r.code == 404) return null;
         if (r.code != 200) throw new IOException("HTTP " + r.code);
@@ -110,10 +106,8 @@ final class LrcLib {
             if (h == null) continue;
             double d = o.optDouble("duration", 0);
             int diff = durationS > 0 && d > 0 ? (int) Math.round(Math.abs(d - durationS)) : -1;
-            // Without a known artist, only trust a close length match.
-            if (durationS > 0 && (diff < 0 || diff > DURATION_SLACK_S)) {
-                if (!artistKnown || diff > 20 || diff < 0) continue;
-            }
+            // A longer edit can have the same words but different timing.
+            if (durationS > 0 && (diff < 0 || diff > DURATION_SLACK_S)) continue;
             int score = (notBlank(h.synced) ? 100 : 0) - (diff < 0 ? 10 : diff * 8) - i;
             if (score > bestScore) { bestScore = score; best = h; }
         }
@@ -123,9 +117,8 @@ final class LrcLib {
     private static Hit hit(JSONObject o) {
         Hit h = new Hit();
         h.synced = str(o, "syncedLyrics");
-        h.plain = str(o, "plainLyrics");
         h.instrumental = o.optBoolean("instrumental", false);
-        if (!notBlank(h.synced) && !notBlank(h.plain) && !h.instrumental) return null;
+        if (h.synced == null && !h.instrumental) return null;
         return h;
     }
 

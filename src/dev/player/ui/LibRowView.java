@@ -18,8 +18,7 @@ import android.view.animation.AnimationUtils;
  * One custom-drawn library row (normal, small, text-only or section header). Text is
  * ellipsised on bind, not in onDraw, so long titles never overlap.
  */
-final class LibRowView extends android.widget.FrameLayout {
-    private android.widget.ImageButton lyrics;
+final class LibRowView extends View {
     private static final long ART_FADE_MS = 200;
     private static final String[] NUMS = new String[1000];
     private static final int[] EMPTY_STATE = new int[0];
@@ -39,7 +38,6 @@ final class LibRowView extends android.widget.FrameLayout {
 
     LibRowView(android.content.Context c, LibRowStyle style, int type) {
         super(c);
-        setWillNotDraw(false);
         s = style;
         this.type = type;
         if (type != LibRowStyle.TYPE_HEADER) {
@@ -60,35 +58,10 @@ final class LibRowView extends android.widget.FrameLayout {
     void bind(LibraryListView.Row r, Bitmap cached) {
         row = r;
         npId = r.id != null ? r.id : r.artKey;
-        updateLyrics();
         art.setBitmap(cached);
         artFadeStart = 0;
         textDirty = true;
         if (getWidth() > 0) layoutText();
-        invalidate();
-    }
-
-    /** Called on bind and when the current song changes without scrolling. */
-    void updateLyrics() {
-        boolean show = row != null && row.lyrics != null && npId != null && npId.equals(s.npKey);
-        if (!show && (lyrics == null || lyrics.getVisibility() == GONE)) return;
-        if (show && lyrics == null) {
-            lyrics = new android.widget.ImageButton(getContext());
-            lyrics.setImageResource(dev.player.R.drawable.muse_lyrics);
-            lyrics.setColorFilter(Ui.TEXT_SECONDARY);
-            lyrics.setBackground(Ui.ripple(0, 24));
-            lyrics.setPadding(Ui.dpi(14), Ui.dpi(14), Ui.dpi(14), Ui.dpi(14));
-            Ui.pressScale(lyrics, .91f);
-            lyrics.setFocusable(false);
-            lyrics.setOnClickListener(v -> { if (row.lyrics != null) row.lyrics.run(); });
-            LayoutParams lp = new LayoutParams(Ui.dpi(48), Ui.dpi(48),
-                    android.view.Gravity.RIGHT | android.view.Gravity.CENTER_VERTICAL);
-            lp.rightMargin = Ui.dpi(8);
-            addView(lyrics, lp);
-        }
-        lyrics.setVisibility(show ? VISIBLE : GONE);
-        if (show) lyrics.setContentDescription("Lyrics for " + row.title);
-        textDirty = true;
         invalidate();
     }
 
@@ -158,7 +131,7 @@ final class LibRowView extends android.widget.FrameLayout {
             left += s.numW;
         }
         textX = left;
-        float right = w - (lyrics != null && lyrics.getVisibility() == VISIBLE ? Ui.dp(60) : r.handle ? s.handleW : s.textRight);
+        float right = w - (r.handle ? s.handleW : s.textRight);
 
         if (type == LibRowStyle.TYPE_NORMAL) {
             float avail = right - left;

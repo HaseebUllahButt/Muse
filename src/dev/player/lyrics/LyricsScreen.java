@@ -76,11 +76,6 @@ public class LyricsScreen extends FrameLayout {
         this(c, onClose, new PlayerSource());
     }
 
-    /** Preview a song without changing playback. Follow the clock only for this song. */
-    public LyricsScreen(Context c, Runnable onClose, Song song) {
-        this(c, onClose, new PlayerSource(song));
-    }
-
     LyricsScreen(Context c, Runnable onClose, Source source) {
         super(c);
         Ui.init(c);
@@ -258,7 +253,7 @@ public class LyricsScreen extends FrameLayout {
         switch (r.status) {
             case Lyrics.FOUND:
                 message.setVisibility(GONE);
-                lyrics.setDoc(r.doc, footer(r.source));
+                lyrics.setDoc(r.doc, footer(r.source), song.duration);
                 lyrics.setTranslationY(Ui.dp(24));
                 fadeIn(lyrics);
                 lyrics.animate().translationY(0).setDuration(420).setInterpolator(Ease.OUT_CUBIC).start();
@@ -274,9 +269,9 @@ public class LyricsScreen extends FrameLayout {
                 break;
             default:
                 lyrics.setDoc(null, null);
-                String body = r.onlineTried || onlineOn ? "We couldn't find lyrics for this song."
-                        : "This song has no lyrics on the phone.";
-                showMessage(Icons.LYRICS, "No lyrics found", body, "Search online", v -> load(true));
+                String body = r.onlineTried || onlineOn ? ""
+                        : "Search online for timed lyrics.";
+                showMessage(Icons.LYRICS, "No timed lyrics available", body, "Search online", v -> load(true));
                 break;
         }
     }
@@ -297,6 +292,7 @@ public class LyricsScreen extends FrameLayout {
         fadeOut(lyrics);
         msgIcon.setImageDrawable(Icons.make(getContext(), icon, 0x99FFFFFF, 44));
         msgTitle.setText(t);
+        msgBody.setVisibility(body.isEmpty() ? GONE : VISIBLE);
         msgBody.setText(body);
         msgBody.setVisibility(body == null ? GONE : VISIBLE);
         msgButton.setText(button);
@@ -369,19 +365,11 @@ public class LyricsScreen extends FrameLayout {
     /** The app's player as the source. */
     private static final class PlayerSource implements Source, Player.Listener {
         private Runnable onTrack, onTick;
-        private final Song preview;
-        PlayerSource() { this(null); }
-        PlayerSource(Song preview) { this.preview = preview; }
 
-        private boolean active() {
-            Song now = Player.get().getCurrent();
-            return preview == null || (now != null && preview.path.equals(now.path));
-        }
-
-        @Override public Song current() { return preview == null ? Player.get().getCurrent() : preview; }
-        @Override public int position() { return active() ? Player.get().getPosition() : 0; }
-        @Override public boolean playing() { return active() && Player.get().isPlaying(); }
-        @Override public void seekTo(int ms) { if (active()) Player.get().seekTo(ms); }
+        @Override public Song current() { return Player.get().getCurrent(); }
+        @Override public int position() { return Player.get().getPosition(); }
+        @Override public boolean playing() { return Player.get().isPlaying(); }
+        @Override public void seekTo(int ms) { Player.get().seekTo(ms); }
 
         @Override public void listen(Runnable onTrack, Runnable onTick) {
             this.onTrack = onTrack;

@@ -50,11 +50,13 @@ final class LyricsCache {
 
     /** The entry, or null if missing or an expired "not found". */
     synchronized Entry get(String key) {
-        File f = lyricsFile(key);
+        File f = new File(dir, key);
         try {
-            if (f.isFile()) return new Entry(FOUND, f.lastModified(),
-                    new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
-            f = new File(dir, key);
+            if (!f.isFile()) {
+                f = lyricsFile(key);
+                if (f.isFile()) return new Entry(FOUND, f.lastModified(),
+                        new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+            }
             if (!f.isFile()) return null;
             String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             int a = s.indexOf('\n');
@@ -93,7 +95,8 @@ final class LyricsCache {
         }
         File status = new File(dir, key), lyrics = lyricsFile(key);
         if (!tmp.renameTo(kind == FOUND ? lyrics : status)) { tmp.delete(); return; }
-        (kind == FOUND ? status : lyrics).delete();
+        // An unsuccessful timing lookup must preserve the original text for sharing.
+        if (kind == FOUND) status.delete();
         trim();
     }
 

@@ -694,8 +694,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     private Runnable onPlayStarted;
-    private java.util.function.Consumer<Song> songPressed, openLyrics;
-    public void setOpenLyrics(java.util.function.Consumer<Song> action) { openLyrics = action; }
+    private java.util.function.Consumer<Song> songPressed;
     private Page launchPage;
     private int launchPos = -1;
     private long launchAt;
@@ -925,7 +924,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private Item songItem(Page p, Song s, String meta) {
         Row r = songRow(s, meta);
         r.id = s.id;
-        if (p.field != null && openLyrics != null) r.lyrics = () -> { hideKeyboard(); openLyrics.accept(s); };
         Item it = new Item();
         it.row = r;
         it.song = s;

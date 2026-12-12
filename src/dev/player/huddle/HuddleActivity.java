@@ -791,11 +791,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 }
                 item.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
                 item.addView(text("", 13, GREY, false));
-                ImageButton lyrics = new ImageButton(HuddleActivity.this);
-                lyrics.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-                lyrics.setImageResource(R.drawable.muse_lyrics);
-                lyrics.setFocusable(false);
-                item.addView(lyrics, new LinearLayout.LayoutParams(px(48), px(48)));
             }
             android.widget.ImageView art = (android.widget.ImageView) item.getChildAt(0);
             if (art.getTag() != song) {
@@ -818,15 +813,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             sender.setVisibility(inRoom ? View.VISIBLE : View.GONE);
             sender.setText(inRoom ? huddle.sharedBy(song) : "");
             ((TextView) item.getChildAt(2)).setText(time(song.duration));
-            View lyrics = item.getChildAt(3);
-            lyrics.setVisibility(View.VISIBLE);
-            lyrics.setContentDescription("Lyrics for " + song.label());
-            lyrics.setOnClickListener(v -> {
-                android.app.Dialog preview = new android.app.Dialog(HuddleActivity.this,
-                        android.R.style.Theme_Material_NoActionBar);
-                preview.setContentView(new dev.player.lyrics.LyricsScreen(HuddleActivity.this, preview::dismiss, song));
-                preview.show();
-            });
             return item;
         }
     }

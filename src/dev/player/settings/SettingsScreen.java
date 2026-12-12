@@ -96,7 +96,7 @@ public class SettingsScreen extends PanelFrame {
         sep(card);
         switchRow(card, "Sleep timer fade", "Fade out over the last 30 seconds", Prefs.SLEEP_FADE, true);
         sep(card);
-        switchRow(card, "Lyrics from the internet", "Look up missing lyrics online", Prefs.LYRICS_ONLINE, true);
+        switchRow(card, "Lyrics from the internet", "Find timed lyrics online", Prefs.LYRICS_ONLINE, true);
         sep(card);
         switchRow(card, "Covers from the internet", "Find missing covers online", Prefs.ART_ONLINE, true);
         sep(card);

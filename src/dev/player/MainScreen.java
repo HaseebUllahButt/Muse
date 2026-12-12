@@ -230,7 +230,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             if (fromRow) applyScene(scene);
         });
         library.setOnSongPressed(this::preloadArt);
-        library.setOpenLyrics(song -> showPanel(new dev.player.lyrics.LyricsScreen(getContext(), this::closePanel, song)));
         library.setBackToPlayer(new LibraryPages.BackToPlayer() {
             @Override public void onBackProgress(float p) {
                 if (sceneAnim != null) sceneAnim.cancel();

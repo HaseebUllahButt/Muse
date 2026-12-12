@@ -26,9 +26,9 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
- * Finds lyrics for a song. Sources, in order: embedded tags, a .lrc file with the same name
+ * Finds timed lyrics for a song. Sources, in order: embedded tags, a .lrc file with the same name
  * next to the song, then LRCLIB online (only when Prefs.LYRICS_ONLINE is on, default true).
- * Synced lyrics win over plain ones from an earlier source. Online answers are cached on disk;
+ * Online answers are cached on disk;
  * "not found" is kept for 7 days. All callbacks arrive on the main thread.
  */
 public final class Lyrics {
@@ -155,16 +155,13 @@ public final class Lyrics {
     /** Embedded tags and the .lrc file. Null if neither has lyrics. */
     static Result local(Song s) {
         Tags t = TagReader.read(s.path);
-        LyricsDoc sylt = LrcParser.parse(t.syncedLyrics);
+        LyricsDoc sylt = LrcParser.parseTimed(t.syncedLyrics);
         if (sylt != null && sylt.synced) return new Result(FOUND, SRC_TAGS, sylt, false);
-        LyricsDoc tag = LrcParser.parse(t.lyrics);
+        LyricsDoc tag = LrcParser.parseTimed(t.lyrics);
         if (tag != null && tag.synced) return new Result(FOUND, SRC_TAGS, tag, false);
         // Huddle puts received lyrics next to the audio even before it enters the library.
-        LyricsDoc file = LrcParser.parse(readLrc(s.path));
+        LyricsDoc file = LrcParser.parseTimed(readLrc(s.path));
         if (file != null && file.synced) return new Result(FOUND, SRC_FILE, file, false);
-        if (tag != null) return new Result(FOUND, SRC_TAGS, tag, false);
-        if (sylt != null) return new Result(FOUND, SRC_TAGS, sylt, false);
-        if (file != null) return new Result(FOUND, SRC_FILE, file, false);
         return null;
     }
 
@@ -231,10 +228,8 @@ public final class Lyrics {
         if (e == null) return null;
         switch (e.kind) {
             case LyricsCache.FOUND: {
-                LyricsDoc d = LrcParser.parse(e.text);
-                if (d != null) return new Result(FOUND, SRC_ONLINE, d, true);
-                cache(app).remove(k.key);
-                return null;
+                LyricsDoc d = LrcParser.parseTimed(e.text);
+                return d == null ? null : new Result(FOUND, SRC_ONLINE, d, true);
             }
             case LyricsCache.INSTRUMENTAL: return new Result(INSTRUMENTAL, SRC_ONLINE, null, true);
             default: return new Result(NOT_FOUND, SRC_ONLINE, null, true);
@@ -249,16 +244,13 @@ public final class Lyrics {
         }
         try {
             LrcLib.Hit h = LrcLib.find(k.artist, k.title, k.album, k.durationS);
-            if (h == null) {
-                cache(app).put(k.key, LyricsCache.NONE, null);
-                return new Result(NOT_FOUND, SRC_ONLINE, null, true);
-            }
-            LyricsDoc d = LrcParser.parse(h.text());
+            LyricsDoc d = h == null ? null : LrcParser.parseTimed(h.synced);
             if (d == null) {
-                cache(app).put(k.key, LyricsCache.INSTRUMENTAL, null);
-                return new Result(INSTRUMENTAL, SRC_ONLINE, null, true);
+                boolean instrumental = h != null && h.instrumental;
+                cache(app).put(k.key, instrumental ? LyricsCache.INSTRUMENTAL : LyricsCache.NONE, null);
+                return new Result(instrumental ? INSTRUMENTAL : NOT_FOUND, SRC_ONLINE, null, true);
             }
-            cache(app).put(k.key, LyricsCache.FOUND, h.text());
+            cache(app).put(k.key, LyricsCache.FOUND, h.synced);
             return new Result(FOUND, SRC_ONLINE, d, true);
         } catch (IOException | RuntimeException e) {
             return new Result(ERROR, SRC_ONLINE, null, true);
