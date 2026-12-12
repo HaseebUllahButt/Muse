@@ -62,7 +62,7 @@ public final class Ui {
     public static RippleDrawable ripple(int bgColor, float radiusDp) {
         GradientDrawable mask = rounded(0xFFFFFFFF, radiusDp);
         Drawable content = bgColor == 0 ? null : rounded(bgColor, radiusDp);
-        return new RippleDrawable(ColorStateList.valueOf(RIPPLE), content, mask);
+        return new RippleDrawable(ColorStateList.valueOf(bgColor == 0xFFFFFFFF ? 0x33000000 : RIPPLE), content, mask);
     }
 
     /** Press feedback: the view shrinks a little while held (100 ms in, 200 ms out). */

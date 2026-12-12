@@ -59,7 +59,7 @@ public final class LibPageHeader extends LinearLayout {
     /** Adds a pill button with an icon; the first one is usually the filled "Play". */
     public TextView addButton(int iconType, String label, boolean filled, Runnable action) {
         TextView b = LibEmptyView.pill(getContext(), label, filled);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         b.setPadding(Ui.dpi(18), 0, Ui.dpi(20), 0);
         b.setEllipsize(TextUtils.TruncateAt.END);
         b.setTypeface(Typeface.DEFAULT_BOLD);
@@ -68,8 +68,9 @@ public final class LibPageHeader extends LinearLayout {
             b.setCompoundDrawablesRelative(d, null, null, null);
             b.setCompoundDrawablePadding(Ui.dpi(8));
         }
+        Ui.pressScale(b, .95f);
         b.setOnClickListener(v -> action.run());
-        LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(40));
+        LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(46));
         if (buttons.getChildCount() > 0) lp.leftMargin = Ui.dpi(10);
         buttons.addView(b, lp);
         ((android.view.View) buttons.getTag()).setVisibility(VISIBLE);

@@ -39,7 +39,7 @@ public class LibraryListView extends FrameLayout {
     public static class Row {
         /** Art shapes: track (18 dp radius), album (8 dp), circle (artists, genres...). */
         public static final int TRACK = 0, ALBUM = 1, CIRCLE = 2;
-        /** Row sizes: normal 70 dp with art, small 56 dp with 32 dp art, text-only 64 dp. */
+        /** Row styles use minimum heights and grow with the system font size. */
         public static final int NORMAL = 0, SMALL = 1, TEXT_ONLY = 2;
 
         public String title, subtitle, meta;
@@ -60,8 +60,6 @@ public class LibraryListView extends FrameLayout {
         public Runnable lyrics;
         /** Text the letter bar files this row under (defaults to the title). */
         public String sortKey;
-        /** Label for the fast-scroll popup in thumb mode (defaults to the letter). */
-        public String scrollLabel;
         /** Free slot for the owner. */
         public Object tag;
         /** Set while the row is being dragged; it draws as an empty slot. */
@@ -460,14 +458,13 @@ public class LibraryListView extends FrameLayout {
         float exact = f * Math.max(0, count - list.getChildCount());
         int pos = Math.min(count - 1, (int) exact);
         int y = -Math.round((exact - pos) * heightOfPosition(pos));
-        list.setSelectionFromTop(pos, y + list.getPaddingTop());
+        list.setSelectionFromTop(pos, y);
         int i = pos - list.getHeaderViewsCount();
         if (i < 0) i = 0;
         // label of the first real row at or after this position
         for (; i < rows.size(); i++) {
             Row r = rows.get(i);
             if (r.isHeader) continue;
-            if (r.scrollLabel != null) return r.scrollLabel;
             return LibSections.LABELS[LibSections.sectionOf(r.sortKey != null ? r.sortKey : r.title)];
         }
         return null;

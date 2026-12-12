@@ -121,20 +121,28 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         addView(playerLayer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         LinearLayout header = row(c);
-        header.setPadding(Ui.dpi(14), 0, Ui.dpi(20), 0);
-        header.addView(icon(R.drawable.muse_down, "Library", 24, () -> selectTab(TabBar.LIBRARY)), square(48));
-        TextView heading = label(c, "Now playing", 15, Ui.TEXT_PRIMARY, true);
+        header.setPadding(Ui.dpi(18), 0, Ui.dpi(18), 0);
+        ImageView down = icon(R.drawable.muse_down, "Library", 24, () -> selectTab(TabBar.LIBRARY));
+        down.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        Ui.pressScale(down, .92f);
+        FrameLayout left = new FrameLayout(c);
+        left.addView(down, new LayoutParams(Ui.dpi(42), Ui.dpi(42), Gravity.START | Gravity.CENTER_VERTICAL));
+        header.addView(left, new LinearLayout.LayoutParams(0, -1, 1));
+        TextView heading = label(c, "Now playing", 17, Ui.TEXT_PRIMARY, true);
         heading.setGravity(Gravity.CENTER);
         heading.setOnClickListener(v -> showAppMenu());
-        header.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
+        header.addView(heading, new LinearLayout.LayoutParams(-2, -1));
         room = label(c, "", 14, Ui.TEXT_PRIMARY, true);
         room.setGravity(Gravity.CENTER);
         room.setPadding(Ui.dpi(9), 0, Ui.dpi(12), 0);
         room.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_huddle, 0, 0, 0);
         room.setCompoundDrawablePadding(Ui.dpi(3));
-        room.setBackground(Ui.ripple(0xFF181818, 18));
+        room.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        Ui.pressScale(room, .94f);
         room.setOnClickListener(v -> selectTab(TabBar.HUDDLE));
-        header.addView(room, new LinearLayout.LayoutParams(-2, Ui.dpi(34)));
+        FrameLayout right = new FrameLayout(c);
+        right.addView(room, new LayoutParams(-2, Ui.dpi(42), Gravity.END | Gravity.CENTER_VERTICAL));
+        header.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
         playerLayer.addView(header, new LinearLayout.LayoutParams(-1, Ui.dpi(60)));
         dev.player.huddle.Huddle.get(c).addListener(roomListener);
         refreshRoom();
@@ -146,8 +154,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         details.setPadding(Ui.dpi(22), 0, Ui.dpi(15), 0);
         LinearLayout names = new LinearLayout(c);
         names.setOrientation(LinearLayout.VERTICAL);
-        title = label(c, "", 24, Ui.TEXT_PRIMARY, true);
-        title.setLetterSpacing(-.035f);
+        title = label(c, "", 25, Ui.TEXT_PRIMARY, true);
+        title.setLetterSpacing(-.025f);
         artist = label(c, "", 16, Ui.TEXT_SECONDARY, false);
         for (TextView text : new TextView[]{title, artist}) {
             text.setSingleLine();
@@ -178,6 +186,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         });
         play.setColorFilter(0xFF000000);
         play.setBackground(Ui.ripple(0xFFFFFFFF, 36));
+        Ui.pressScale(play, .92f);
         play.setOnLongClickListener(v -> {
             player.pause(); player.seekTo(0); hint("Stopped", Icons.PAUSE); return true;
         });
@@ -194,10 +203,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         playerLayer.addView(buttons, new LinearLayout.LayoutParams(-1, Ui.dpi(82)));
 
         LinearLayout tools = row(c);
-        tools.setPadding(Ui.dpi(24), 0, Ui.dpi(24), 0);
-        tools.addView(tool(R.drawable.muse_lyrics, "Lyrics", Gravity.START, this::openLyrics), flexible());
-        tools.addView(tool(R.drawable.muse_eq, "Sound", Gravity.CENTER, this::openEq), flexible());
-        tools.addView(tool(R.drawable.muse_queue, "Queue", Gravity.END, this::openQueue), flexible());
+        tools.setPadding(Ui.dpi(18), 0, Ui.dpi(18), 0);
+        addTool(tools, R.drawable.muse_lyrics, "Lyrics", this::openLyrics);
+        addTool(tools, R.drawable.muse_eq, "Sound", this::openEq);
+        addTool(tools, R.drawable.muse_queue, "Queue", this::openQueue);
         playerLayer.addView(tools, new LinearLayout.LayoutParams(-1, Ui.dpi(48)));
 
         // ---- library scene ----
@@ -842,20 +851,20 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private void applyInsets() {
         int h = getHeight(), w = getWidth();
-        playerLayer.setPadding(0, statusTop, 0, Ui.dpi(58) + navBottom + debugShrink);
+        playerLayer.setPadding(0, statusTop, 0, Ui.dpi(TabBar.HEIGHT_DP) + navBottom + debugShrink);
         LayoutParams nlp = NavCardView.layoutParams(navBottom);
         nav.setLayoutParams(nlp);
         tabs.setPadding(Ui.dpi(10), 0, Ui.dpi(10), navBottom);
         LayoutParams hl = (LayoutParams) hint.getLayoutParams();
-        hl.bottomMargin = navBottom + Ui.dpi(100 + 16);
+        hl.bottomMargin = navBottom + Ui.dpi(NavCardView.HEIGHT_DP + 8);
         hint.setLayoutParams(hl);
-        library.setInsets(statusTop, navBottom, Ui.dpi(122));
+        library.setInsets(statusTop, navBottom, Ui.dpi(NavCardView.HEIGHT_DP + 8));
         nav.setExpandDistance(h > 0 ? h / 2 : Ui.dpi(400));
         statusScrim.getLayoutParams().height = Math.round(statusTop * 1.6f);
         statusScrim.requestLayout();
         if (w <= 0 || h <= 0) return;
         int top = statusTop + Ui.dpi(60);
-        int available = h - top - navBottom - debugShrink - Ui.dpi(58 + 66 + 62 + 82 + 48);
+        int available = h - top - navBottom - debugShrink - Ui.dpi(TabBar.HEIGHT_DP + 66 + 62 + 82 + 48);
         int size = Math.max(Ui.dpi(100), Math.min(Math.round(.82f * w) + Ui.dpi(16), available));
         int gap = Math.max(0, available - size);
         // On tall phones share the extra space between the cover, timeline and controls.
@@ -1423,7 +1432,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private ImageView skip(boolean next) {
         ImageView view = icon(R.drawable.muse_next, next ? "Next" : "Previous", 32, next ? player::next : player::prev);
         view.setScaleX(next ? 1 : -1);
-        view.setAlpha(.72f);
+        view.setAlpha(.92f);
         view.setOnLongClickListener(v -> {
             if (next) player.startSeekFastForward(); else player.startSeekRewind();
             return true;
@@ -1435,21 +1444,24 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         return view;
     }
 
-    private TextView tool(int id, String name, int gravity, Runnable action) {
-        TextView v = label(getContext(), name, 13, Ui.TEXT_SECONDARY, false);
-        v.setSingleLine();
-        v.setGravity(Gravity.CENTER_VERTICAL);
-        android.graphics.drawable.Drawable icon = getContext().getDrawable(id);
+    private void addTool(LinearLayout tools, int id, String name, Runnable action) {
+        Context c = tools.getContext();
+        LinearLayout button = row(c);
+        button.setGravity(Gravity.CENTER);
+        button.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        button.setOnClickListener(v -> action.run());
+        Ui.pressScale(button, .95f);
+        TextView text = label(c, name, 14, Ui.TEXT_PRIMARY, false);
+        text.setSingleLine();
+        text.setTypeface(Typeface.create("sans-serif-medium", 0));
+        android.graphics.drawable.Drawable icon = c.getDrawable(id);
         icon.setBounds(0, 0, Ui.dpi(18), Ui.dpi(18));
-        v.setCompoundDrawables(icon, null, null, null);
-        v.setCompoundDrawablePadding(Ui.dpi(6));
-        v.setOnClickListener(x -> action.run());
-        v.setBackground(Ui.ripple(0, 16));
-        v.addOnLayoutChangeListener((x,l,t,r,b,ol,ot,or,ob) -> {
-            int space = Math.max(0, r-l-Ui.dpi(28)-(int)Math.ceil(v.getPaint().measureText(name)));
-            v.setPadding(gravity == Gravity.END ? space : gravity == Gravity.CENTER ? space/2 : 0, 0, 0, 0);
-        });
-        return v;
+        text.setCompoundDrawables(icon, null, null, null);
+        text.setCompoundDrawablePadding(Ui.dpi(6));
+        button.addView(text);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dpi(42), 1);
+        if (tools.getChildCount() > 0) lp.leftMargin = Ui.dpi(8);
+        tools.addView(button, lp);
     }
 
     private SlotButton slot(int icon, String desc, OnClickListener click) {

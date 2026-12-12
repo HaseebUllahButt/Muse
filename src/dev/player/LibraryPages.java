@@ -3,9 +3,7 @@ package dev.player;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -24,7 +22,6 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -49,6 +46,7 @@ import dev.player.search.Search;
 import dev.player.ui.Ease;
 import dev.player.ui.Icons;
 import dev.player.ui.LibHomeHeader;
+import dev.player.ui.LibEmptyView;
 import dev.player.ui.LibIcons;
 import dev.player.ui.LibPageHeader;
 import dev.player.ui.LibSheet;
@@ -94,7 +92,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         LibPageHeader header;
         LibHomeHeader home;
         EditText field;
-        TextView heading;
+        TextView heading, songCount;
         ImageView shuffle;
         String title = "";
         final ArrayList<Item> items = new ArrayList<>();
@@ -804,12 +802,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
                 }
                 if (p.items.isEmpty()) p.list.setEmpty(Icons.SEARCH, "No matches", null, null, null);
             }
-            if (p.kind != SEARCH && !p.songs.isEmpty()) {
-                String group = p.kind == SHARED ? "Shared songs" : "On this phone";
-                Item heading = new Item();
-                heading.row = Row.header(group + "  ·  " + count(p.songs.size()));
-                p.items.add(0, heading);
-            }
+            if (p.kind != SEARCH) p.songCount.setText(count(p.songs.size()));
             p.shuffle.setEnabled(!p.songs.isEmpty());
             p.shuffle.setAlpha(p.songs.isEmpty() ? .4f : 1f);
         }
@@ -924,8 +917,13 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         if (p.field == null && !p.songs.isEmpty()) p.header.addButton(Icons.PLAY, "Play", true, () -> playFrom(p, 0));
     }
 
+    private static Row songRow(Song s, String meta) {
+        return new Row(s.title, s.artist.replace("; ", ", "),
+                meta != null ? meta : formatTime(s.duration), Row.TRACK, s);
+    }
+
     private Item songItem(Page p, Song s, String meta) {
-        Row r = new Row(s.label(), null, meta != null ? meta : formatTime(s.duration), Row.TRACK, s);
+        Row r = songRow(s, meta);
         r.id = s.id;
         if (p.field != null && openLyrics != null) r.lyrics = () -> { hideKeyboard(); openLyrics.accept(s); };
         Item it = new Item();
@@ -986,18 +984,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private void buildRecent(Page p) {
         List<Song> list = recentSongs();
         header(p, "Recently added", count(list.size()));
-        long now = System.currentTimeMillis();
-        Calendar cal = Calendar.getInstance();
-        cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0);
-        long today = cal.getTimeInMillis();
-        String last = null;
-        for (Song s : list) {
-            long t = s.dateAdded * 1000;
-            String group = t >= today ? "Today" : t >= today - 6 * DateUtils.DAY_IN_MILLIS ? "This week"
-                    : t >= now - 30 * DateUtils.DAY_IN_MILLIS ? "This month" : "Earlier";
-            if (!group.equals(last)) { headerRow(p, group); last = group; }
-            songItem(p, s, null).row.scrollLabel = group.equals("Earlier") ? shortDate(t) : group;
-        }
+        for (Song song : list) songItem(p, song, null);
         p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
         playButton(p);
         if (list.isEmpty()) p.list.setEmpty(LibIcons.RECENT_ADDED, "Nothing new", "Songs you add to the phone show up here.", null, null);
@@ -1205,7 +1192,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         LibPageHeader h = header(p, "Queue", q.isEmpty() ? null : count(q.size()) + " · " + totalTime(q));
         for (int i = 0; i < q.size(); i++) {
             Song s = q.get(i);
-            Row r = new Row(s.label(), null, formatTime(s.duration), Row.TRACK, s);
+            Row r = songRow(s, null);
             r.id = i;
             r.handle = true;
             Item it = new Item();
@@ -1242,47 +1229,56 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         Context c = getContext();
         FrameLayout root = new FrameLayout(c);
         root.addView(p.list, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        p.list.setTopBarVisible(false, Ui.dpi(166));
+        p.list.setTopBarVisible(false, Ui.dpi(132));
         p.list.setHeaderView(new View(c));
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setPadding(Ui.dpi(18), topInset + Ui.dpi(8), Ui.dpi(18), Ui.dpi(10));
         bar.setBackgroundColor(0xFF000000);
         LinearLayout actions = new LinearLayout(c);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
         ImageView backB = iconButton(c, Icons.BACK, "Back");
         backB.setImageResource(R.drawable.muse_back);
+        backB.setBackground(Ui.ripple(Ui.NAV_CARD, 24));
         backB.setOnClickListener(v -> back());
-        actions.addView(backB, new LinearLayout.LayoutParams(Ui.dpi(44), Ui.dpi(44)));
-        actions.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
-        if (p.kind == RECENT_PLAYED) {
-            TextView most = new TextView(c);
-            most.setText("Most played");
-            most.setTextColor(Ui.TEXT_PRIMARY);
-            most.setGravity(Gravity.CENTER);
-            most.setOnClickListener(v -> push(newPage(MOST, null)));
-            actions.addView(most, new LinearLayout.LayoutParams(Ui.dpi(108), -1));
+        actions.addView(backB, new LinearLayout.LayoutParams(Ui.dpi(46), Ui.dpi(46)));
+
+        LinearLayout labels = new LinearLayout(c);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(Ui.dpi(14), 0, Ui.dpi(8), 0);
+        p.heading = new TextView(c);
+        p.heading.setTextSize(24);
+        p.heading.setLetterSpacing(-.025f);
+        p.heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        p.heading.setTextColor(Ui.TEXT_PRIMARY);
+        p.heading.setSingleLine();
+        p.heading.setIncludeFontPadding(false);
+        p.heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        labels.addView(p.heading);
+        if (p.kind != SEARCH) {
+            p.songCount = new TextView(c);
+            p.songCount.setTextColor(Ui.TEXT_SECONDARY);
+            p.songCount.setTextSize(13);
+            p.songCount.setIncludeFontPadding(false);
+            labels.addView(p.songCount);
         }
+        actions.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         p.shuffle = iconButton(c, Icons.SHUFFLE, "Shuffle songs");
         p.shuffle.setImageResource(R.drawable.muse_shuffle);
+        p.shuffle.setColorFilter(0xFF000000);
+        p.shuffle.setBackground(Ui.ripple(Ui.TEXT_PRIMARY, 24));
         p.shuffle.setOnClickListener(v -> {
             if (p.songs.isEmpty()) return;
             playFrom(p, new java.util.Random().nextInt(p.songs.size()));
             Player.get().setShuffle(true);
         });
-        actions.addView(p.shuffle, new LinearLayout.LayoutParams(Ui.dpi(44), Ui.dpi(44)));
+        actions.addView(p.shuffle, new LinearLayout.LayoutParams(Ui.dpi(46), Ui.dpi(46)));
+        actions.setMinimumHeight(Ui.dpi(56));
         bar.addView(actions);
-        p.heading = new TextView(c);
-        p.heading.setTextSize(26);
-        p.heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        p.heading.setTextColor(Ui.TEXT_PRIMARY);
-        p.heading.setSingleLine();
-        p.heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        p.heading.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(p.heading, new LinearLayout.LayoutParams(-1, Ui.dpi(52)));
+        LinearLayout searchRow = new LinearLayout(c);
         FrameLayout pill = new FrameLayout(c);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(Ui.dp(14));
-        bg.setColor(0xFF151515);
+        GradientDrawable bg = Ui.rounded(Ui.NAV_CARD, 16);
+        bg.setStroke(Ui.dpi(1), 0xFF242424);
         pill.setBackground(bg);
         EditText f = new EditText(c);
         f.setHint("Find a song or artist");
@@ -1302,7 +1298,23 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         clear.setVisibility(GONE);
         clear.setOnClickListener(v -> { f.setText(""); focusSearch(p, 0); });
         pill.addView(clear, new FrameLayout.LayoutParams(Ui.dpi(44), Ui.dpi(44), Gravity.END | Gravity.CENTER_VERTICAL));
-        bar.addView(pill, new LinearLayout.LayoutParams(-1, Ui.dpi(48)));
+        searchRow.addView(pill, new LinearLayout.LayoutParams(0, Ui.dpi(48), 1));
+        if (p.kind == RECENT_PLAYED) {
+            TextView most = LibEmptyView.pill(c, "Most played", false);
+            most.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+            most.setTextSize(14);
+            most.setOnClickListener(v -> push(newPage(MOST, null)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, Ui.dpi(48));
+            lp.leftMargin = Ui.dpi(8);
+            searchRow.addView(most, lp);
+            f.setHint("Search");
+        }
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, -2);
+        searchLp.topMargin = Ui.dpi(10);
+        bar.addView(searchRow, searchLp);
+        bar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (b - t != ob - ot) p.list.setTopBarVisible(false, b - t - topInset);
+        });
         root.addView(bar, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP));
         p.field = f;
         p.view = root;
@@ -1434,10 +1446,8 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         b.setImageDrawable(LibIcons.make(c, icon, Ui.TEXT_PRIMARY, 24));
         b.setScaleType(ImageView.ScaleType.CENTER);
         b.setContentDescription(desc);
-        GradientDrawable mask = new GradientDrawable();
-        mask.setShape(GradientDrawable.OVAL);
-        mask.setColor(0xFFFFFFFF);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), null, mask));
+        b.setBackground(Ui.ripple(0, 24));
+        Ui.pressScale(b, .92f);
         return b;
     }
 
@@ -1455,17 +1465,13 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         return p;
     }
 
-    private static String shortDate(long ms) {
-        return new java.text.SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(new java.util.Date(ms));
-    }
-
-    /** "1 h 20 min" or "45 min" for a list of songs. */
+    /** "1h 20m" or "45 min" for a list of songs. */
     static String totalTime(List<Song> songs) {
         long ms = 0;
         for (Song s : songs) ms += Math.max(0, s.duration);
         long min = Math.round(ms / 60000.0);
         if (min < 60) return Math.max(min, ms > 0 ? 1 : 0) + " min";
-        return (min / 60) + " h " + (min % 60) + " min";
+        return (min / 60) + "h " + (min % 60) + "m";
     }
 
     /** m:ss or h:mm:ss. */

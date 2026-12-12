@@ -36,7 +36,6 @@ final class LibRowView extends android.widget.FrameLayout {
 
     private String tTitle, tSub, tMeta, tNum;
     private float textX, numX, titleY, subY, metaY, metaX, numY;
-    private boolean metaRight;
 
     LibRowView(android.content.Context c, LibRowStyle style, int type) {
         super(c);
@@ -64,7 +63,9 @@ final class LibRowView extends android.widget.FrameLayout {
             lyrics = new android.widget.ImageButton(getContext());
             lyrics.setImageResource(dev.player.R.drawable.muse_lyrics);
             lyrics.setColorFilter(Ui.TEXT_SECONDARY);
-            lyrics.setBackgroundResource(android.R.drawable.list_selector_background);
+            lyrics.setBackground(Ui.ripple(0, 24));
+            lyrics.setPadding(Ui.dpi(14), Ui.dpi(14), Ui.dpi(14), Ui.dpi(14));
+            Ui.pressScale(lyrics, .91f);
             lyrics.setFocusable(false);
             lyrics.setOnClickListener(v -> { if (row.lyrics != null) row.lyrics.run(); });
             LayoutParams lp = new LayoutParams(Ui.dpi(48), Ui.dpi(48),
@@ -153,32 +154,25 @@ final class LibRowView extends android.widget.FrameLayout {
         float right = w - (r.lyrics != null ? Ui.dp(60) : r.handle ? s.handleW : s.textRight);
 
         if (type == LibRowStyle.TYPE_NORMAL) {
-            metaRight = false;
             float avail = right - left;
             tTitle = ell(r.title, s.title, avail);
-            tSub = ell(r.subtitle, s.sub, avail);
-            if (r.artShape == LibraryListView.Row.TRACK && r.title != null && !r.title.equals(tTitle)) {
-                int split = r.title.indexOf(" | ");
-                if (split > 0) {
-                    tTitle = ell(r.title.substring(0, split), s.title, avail);
-                    tSub = ell(r.title.substring(split + 1), s.sub, avail);
-                }
+            tMeta = ell(r.meta, s.meta, r.subtitle == null ? avail : avail * .48f);
+            float reserve = tMeta != null ? s.separatorWidth + s.meta.measureText(tMeta) : 0;
+            tSub = ell(r.subtitle, s.sub, avail - reserve);
+            boolean secondLine = tSub != null || tMeta != null;
+            float block = lineH(s.title) + (secondLine ? s.lineGap + lineH(s.sub) : 0);
+            titleY = (h - block) / 2f - s.title.ascent();
+            subY = titleY + s.title.descent() + s.lineGap - s.sub.ascent();
+            metaY = subY;
+            metaX = textX;
+            if (tSub != null && tMeta != null) {
+                metaX += s.sub.measureText(tSub);
+                tMeta = LibRowStyle.SEPARATOR + tMeta;
             }
-            tMeta = ell(r.meta, s.meta, avail);
-            // stack the present lines and centre the block in the row
-            float block = 0;
-            if (tTitle != null) block += lineH(s.title);
-            if (tSub != null) block += lineH(s.sub);
-            if (tMeta != null) block += s.metaTop + lineH(s.meta);
-            float y = (h - block) / 2f;
-            if (tTitle != null) { titleY = y - s.title.ascent(); y += lineH(s.title); }
-            if (tSub != null) { subY = y - s.sub.ascent(); y += lineH(s.sub); }
-            if (tMeta != null) { y += s.metaTop; metaY = y - s.meta.ascent(); }
             return;
         }
 
         // small and text-only rows: meta sits on the right, 28 dp from the edge
-        metaRight = true;
         TextPaint tp = type == LibRowStyle.TYPE_SMALL ? s.titleS : s.title;
         TextPaint sp = type == LibRowStyle.TYPE_SMALL ? s.subS : s.sub;
         float metaEdge = r.handle ? w - s.handleW : w - s.metaRightSmall;
@@ -225,10 +219,7 @@ final class LibRowView extends android.widget.FrameLayout {
         boolean small = type == LibRowStyle.TYPE_SMALL;
         if (tTitle != null) c.drawText(tTitle, textX, titleY, small ? s.titleS : s.title);
         if (tSub != null) c.drawText(tSub, textX, subY, small ? s.subS : s.sub);
-        if (tMeta != null) {
-            if (metaRight) c.drawText(tMeta, metaX, metaY, s.metaS);
-            else c.drawText(tMeta, textX, metaY, s.meta);
-        }
+        if (tMeta != null) c.drawText(tMeta, metaX, metaY, type == LibRowStyle.TYPE_NORMAL ? s.meta : s.metaS);
         if (row.handle) {
             Drawable d = s.handleIcon;
             int is = Math.round(Ui.dp(24));

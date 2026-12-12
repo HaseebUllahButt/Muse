@@ -10,34 +10,17 @@ final class LibRowStyle {
     static final int TYPE_NORMAL = 0, TYPE_SMALL = 1, TYPE_TEXT = 2, TYPE_HEADER = 3, TYPE_COUNT = 4;
 
     final Context ctx;
-    final int hNormal = Ui.dpi(70), hSmall = Ui.dpi(56), hText = Ui.dpi(64), hHeader = Ui.dpi(32);
+    final int hNormal, hSmall, hText, hHeader;
 
-    // normal row
-    final float artNormal = Ui.dp(52), artLeftNormal = Ui.dp(18), artGapNormal = Ui.dp(12), metaTop = Ui.dp(2);
-    // small row
-    final float artSmall = Ui.dp(32), artLeftSmall = Ui.dp(16), metaRightSmall = Ui.dp(28);
-    /** [proposed] Text gap after the 32 dp art in small rows. */
-    final float artGapSmall = Ui.dp(16);
-    /** [proposed] Text start for text-only and header rows. */
-    final float textOnlyLeft = Ui.dp(20);
-    /** [proposed] Right text limit so text clears the fast-scroll bar. */
-    final float textRight = Ui.dp(28);
-    final float numW;
-
-    final float rTrack = Ui.dp(9), rAlbum = Ui.dp(8), rSmall = Ui.dp(8);
-
-    // now-playing background
-    final float npLeft = Ui.dp(4), npTopBottom = Ui.dp(1), npRight = Ui.dp(14), npRadius = Ui.dp(14);
-
-    final TextPaint title = text(16.5f * 0.9f, true, Ui.TEXT_PRIMARY);
-    final TextPaint sub = text(14.5f * 0.9f, false, Ui.TEXT_SECONDARY);
-    final TextPaint meta = text(11f * 0.9f, true, Ui.TEXT_META);
-    final TextPaint titleS = text(16f, false, Ui.TEXT_PRIMARY);
-    final TextPaint subS = text(14.5f * 0.85f, false, Ui.TEXT_SECONDARY);
-    final TextPaint metaS = text(12f, false, Ui.TEXT_META);
-    final TextPaint num = text(14.5f * 0.85f, false, Ui.TEXT_META);
-    /** [proposed] Section separator text. */
-    final TextPaint header = text(13f, true, Ui.TEXT_SECONDARY);
+    final float artNormal = Ui.dp(58), artLeftNormal = Ui.dp(18), artGapNormal = Ui.dp(13);
+    final float artSmall = Ui.dp(36), artLeftSmall = Ui.dp(18), metaRightSmall = Ui.dp(26);
+    final float artGapSmall = Ui.dp(14), textOnlyLeft = Ui.dp(18), textRight = Ui.dp(26);
+    final float lineGap = Ui.dp(4), numW;
+    final float rTrack = Ui.dp(12), rAlbum = Ui.dp(11), rSmall = Ui.dp(9);
+    final float npLeft = Ui.dp(8), npTopBottom = Ui.dp(2), npRight = Ui.dp(8), npRadius = Ui.dp(18);
+    final TextPaint title, sub, meta, titleS, subS, metaS, num, header;
+    final float separatorWidth;
+    static final String SEPARATOR = "  ·  ";
 
     final Paint np = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -53,9 +36,24 @@ final class LibRowStyle {
 
     LibRowStyle(Context c) {
         ctx = c;
+        title = text(18, true, Ui.TEXT_PRIMARY);
+        title.setLetterSpacing(-.018f);
+        sub = text(14, false, Ui.TEXT_SECONDARY);
+        meta = text(13, false, Ui.TEXT_META);
+        meta.setFontFeatureSettings("tnum");
+        separatorWidth = meta.measureText(SEPARATOR);
+        titleS = text(16, true, Ui.TEXT_PRIMARY);
+        subS = text(13, false, Ui.TEXT_SECONDARY);
+        metaS = text(13, false, Ui.TEXT_META);
+        num = text(13, false, Ui.TEXT_META);
+        header = text(14, true, Ui.TEXT_SECONDARY);
+        hNormal = rowHeight(80, title, sub);
+        hSmall = rowHeight(60, titleS, subS);
+        hText = rowHeight(64, title, sub);
+        hHeader = Math.max(Ui.dpi(36), (int) Math.ceil(header.getFontSpacing() + Ui.dp(8)));
         numW = Ui.sp(c, 28);
         num.setTextAlign(Paint.Align.CENTER);
-        np.setColor(0xFF151515);
+        np.setColor(0xFF1B1B1B);
         noArt.setColor(Ui.NO_ART_BG);
         shadow.setColor(Ui.NO_ART_BG);
         // elevation 2 dp, drawn as a soft shadow (hardware-accelerated shadow layers work on API 28+)
@@ -63,11 +61,16 @@ final class LibRowStyle {
         handleIcon = LibIcons.make(c, LibIcons.DRAG, Ui.TEXT_SECONDARY, 24);
     }
 
-    private static TextPaint text(float sizeDp, boolean bold, int color) {
+    private int rowHeight(int minimum, Paint primary, Paint secondary) {
+        float lines = primary.getFontSpacing() + secondary.getFontSpacing() + lineGap;
+        return Math.max(Ui.dpi(minimum), (int) Math.ceil(lines + Ui.dp(12)));
+    }
+
+    private TextPaint text(float sp, boolean bold, int color) {
         TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        p.setTextSize(Ui.dp(sizeDp));
+        p.setTextSize(Ui.sp(ctx, sp));
         p.setColor(color);
-        if (bold) p.setTypeface(Typeface.DEFAULT_BOLD);
+        if (bold) p.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
         return p;
     }
 

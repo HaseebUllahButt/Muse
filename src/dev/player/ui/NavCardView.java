@@ -68,13 +68,15 @@ public class NavCardView extends View {
     private static final int T_NONE = 0, T_PLAY = 2, T_MINI = 3, T_PAGER = 4, T_EXPAND = 5, T_IGNORE = 6;
 
     // sizes (phone bucket)
-    private final float rowH = Ui.dp(58), miniH = Ui.dp(58), overlap = 0, radius = Ui.dp(14);
-    private final float fullH = miniH + rowH - overlap;
-    private final float miniPadLeft = Ui.dp(6), artMargin = 0, artSize = Ui.dp(44), artR = Ui.dp(7);
+    private static final int MINI_DP = 62, GAP_DP = 6;
+    public static final int HEIGHT_DP = TabBar.HEIGHT_DP + MINI_DP + GAP_DP;
+    private final float rowH = Ui.dp(TabBar.HEIGHT_DP + GAP_DP), miniH = Ui.dp(MINI_DP), radius = Ui.dp(17);
+    private final float fullH = miniH + rowH;
+    private final float miniPadLeft = Ui.dp(8), artMargin = 0, artSize = Ui.dp(46), artR = Ui.dp(10);
     private final float textGap = Ui.dp(10), textRight = Ui.dp(64);
-    private final float playW = Ui.dp(46), playH = Ui.dp(48), playRight = Ui.dp(3);
+    private final float playW = Ui.dp(50), playH = Ui.dp(48), playRight = Ui.dp(3);
     /** [proposed] Play/pause glyph size in the mini row. */
-    private final int playIconPx = Ui.dpi(23);
+    private final int playIconPx = Ui.dpi(26);
     private final float pillPadH = Ui.dp(16), pillPadV = Ui.dp(4), pillR = Ui.dp(24);
 
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -143,11 +145,11 @@ public class NavCardView extends View {
         minFling = ViewConfiguration.get(c).getScaledMinimumFlingVelocity();
         maxFling = ViewConfiguration.get(c).getScaledMaximumFlingVelocity();
 
-        bg.setColor(0xFF151515);
-        titlePaint.setTextSize(Ui.dp(15));
+        bg.setColor(Ui.NAV_CARD);
+        titlePaint.setTextSize(Ui.dp(16));
         titlePaint.setTypeface(Typeface.DEFAULT_BOLD);
         titlePaint.setColor(Ui.TEXT_PRIMARY);
-        artistPaint.setTextSize(Ui.dp(12));
+        artistPaint.setTextSize(Ui.dp(13));
         artistPaint.setColor(Ui.TEXT_SECONDARY);
         noArt.setColor(Ui.NO_ART_BG);
         pillBg.setColor(0xFF000000);
@@ -188,11 +190,11 @@ public class NavCardView extends View {
 
     // ---------------- public API ----------------
 
-    /** Layout params for a FrameLayout parent: full width, bottom, 8 dp sides and 8 dp + extraBottomPx below. */
+    /** Layout params for a FrameLayout parent: full width, bottom, 10 dp sides and extraBottomPx below. */
     public static FrameLayout.LayoutParams layoutParams(int extraBottomPx) {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        int m = Ui.dpi(8);
+        int m = Ui.dpi(10);
         lp.setMargins(m, 0, m, extraBottomPx);
         return lp;
     }
@@ -251,7 +253,7 @@ public class NavCardView extends View {
     /** Current mini row fraction. */
     public float getMiniVisible() { return miniFrac; }
 
-    /** Visible card height in px for the current mini fraction (52 dp to 96 dp). */
+    /** Visible card height in px for the current mini fraction. */
     public int getCardHeight() { return Math.round(cardH()); }
 
     /** Finger travel (px) that equals a full swipe-up expand; default is half the screen height. */
@@ -322,7 +324,9 @@ public class NavCardView extends View {
         c.drawRect(0, top, w, h, black);
         if (miniFrac > 0) {
             c.drawRoundRect(0, top, w, buttonTop(), radius, radius, bg);
-            c.drawRect(Ui.dp(7), buttonTop() - Ui.dp(2), Math.max(Ui.dp(7), w * progress), buttonTop(), titlePaint);
+            float inset = Ui.dp(15);
+            if (progress > 0) c.drawRoundRect(inset, buttonTop() - Ui.dp(2),
+                    inset + (w - 2 * inset) * progress, buttonTop(), Ui.dp(1), Ui.dp(1), titlePaint);
         }
         if (miniFrac > 0.004f) drawMini(c, w);
     }

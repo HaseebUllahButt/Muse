@@ -21,30 +21,35 @@ public final class LibHomeHeader extends LinearLayout {
         setPadding(0, Ui.dpi(8), 0, Ui.dpi(24));
         LinearLayout heading = new LinearLayout(c);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(Ui.dpi(13), 0, Ui.dpi(12), 0);
+        heading.setPadding(Ui.dpi(14), 0, Ui.dpi(8), 0);
         ImageView logo = new ImageView(c);
         logo.setImageResource(dev.player.R.drawable.ic_orbit);
         heading.addView(logo, new LayoutParams(Ui.dpi(44), Ui.dpi(44)));
         LinearLayout labels = new LinearLayout(c);
         labels.setOrientation(VERTICAL);
-        labels.setPadding(Ui.dpi(5), 0, 0, 0);
-        title = LibSheet.text(c, "Library", 21, Ui.TEXT_PRIMARY, true, 1);
+        labels.setPadding(Ui.dpi(8), 0, Ui.dpi(8), 0);
+        title = LibSheet.text(c, "Library", 26, Ui.TEXT_PRIMARY, true, 1);
+        title.setLetterSpacing(-.025f);
+        title.setIncludeFontPadding(false);
         labels.addView(title);
-        sub = LibSheet.text(c, "", 12, Ui.TEXT_SECONDARY, false, 1);
+        sub = LibSheet.text(c, "", 13, Ui.TEXT_SECONDARY, false, 2);
+        sub.setIncludeFontPadding(false);
         labels.addView(sub);
         heading.addView(labels, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         rescan = LibSheet.text(c, "Rescan", 14, Ui.TEXT_PRIMARY, true, 1);
         rescan.setGravity(Gravity.CENTER);
         rescan.setCompoundDrawablesRelative(Icons.make(c, Icons.REFRESH, Ui.TEXT_PRIMARY, 18), null, null, null);
         rescan.setCompoundDrawablePadding(Ui.dpi(6));
-        rescan.setPadding(Ui.dpi(10), 0, Ui.dpi(10), 0);
-        rescan.setBackground(Ui.ripple(0, 24));
-        heading.addView(rescan, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(48)));
+        rescan.setPadding(Ui.dpi(11), 0, Ui.dpi(11), 0);
+        rescan.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        Ui.pressScale(rescan, .95f);
+        heading.addView(rescan, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(42)));
         gear = new ImageView(c);
         gear.setImageResource(dev.player.R.drawable.muse_settings);
         gear.setScaleType(ImageView.ScaleType.CENTER);
         gear.setContentDescription("Settings");
         gear.setBackground(Ui.ripple(0, 24));
+        Ui.pressScale(gear, .92f);
         heading.addView(gear, new LayoutParams(Ui.dpi(48), Ui.dpi(48)));
         addView(heading);
 
@@ -86,7 +91,7 @@ public final class LibHomeHeader extends LinearLayout {
         LinearLayout t = new LinearLayout(c);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(Ui.dpi(9), 0, Ui.dpi(14), 0);
-        t.setBackground(Ui.ripple(iconType == Icons.PEOPLE ? 0xFF151515 : 0, 13));
+        t.setBackground(Ui.ripple(0, 13));
         ImageView i = new ImageView(c);
         int resource = switch (iconType) {
             case LibIcons.RECENT_ADDED -> dev.player.R.drawable.muse_new;
@@ -99,12 +104,13 @@ public final class LibHomeHeader extends LinearLayout {
             default -> dev.player.R.drawable.muse_queue;
         };
         i.setImageResource(resource);
-        t.addView(i, new LayoutParams(Ui.dpi(22), Ui.dpi(22)));
-        TextView nm = LibSheet.text(c, name, 16, Ui.TEXT_PRIMARY, false, 1);
+        t.addView(i, new LayoutParams(Ui.dpi(24), Ui.dpi(24)));
+        TextView nm = LibSheet.text(c, name, 17, Ui.TEXT_PRIMARY, false, 1);
+        nm.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
         LayoutParams nlp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         nlp.leftMargin = Ui.dpi(14);
         t.addView(nm, nlp);
-        TextView cnt = LibSheet.text(c, count, 13, Ui.TEXT_META, false, 1);
+        TextView cnt = LibSheet.text(c, count, 14, Ui.TEXT_SECONDARY, false, 1);
         cnt.setVisibility(count == null || count.isEmpty() ? GONE : VISIBLE);
         t.addView(cnt);
         ImageView arrow = new ImageView(c);
@@ -114,7 +120,7 @@ public final class LibHomeHeader extends LinearLayout {
         end.leftMargin = Ui.dpi(14);
         t.addView(arrow, end);
         t.setOnClickListener(v -> click.run());
-        tiles.addView(t, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(56)));
+        tiles.addView(t, new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(60)));
     }
 
 }
