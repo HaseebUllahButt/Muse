@@ -23,6 +23,12 @@ With **All files access**, Muse renames new music files in the selected folders
 to `Title ｜ Artist` and keeps the original extension. It skips name conflicts and
 songs with an unknown artist. This does not change the audio.
 
+## Adjust the sound
+
+Open **Now Playing → Sound**. Choose a preset or drag a point to adjust a frequency.
+Double-tap a point to reset it. Tap the device icon beside the power switch to
+choose a profile for your speaker or headphones.
+
 ## Follow the lyrics
 
 Swipe up on **Now Playing** or tap **Lyrics**. Muse highlights the current line
