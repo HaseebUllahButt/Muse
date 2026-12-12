@@ -27,8 +27,9 @@ public final class Files {
             long sent = 0, told = 0;
             try (InputStream in = new FileInputStream(f)) {
                 int n;
-                while ((n = in.read(buf)) > 0) {
+                while ((n = in.read(buf, 0, c.link.slow() ? 8192 : buf.length)) > 0) {
                     out.write(buf, 0, n);
+                    if (c.link.slow()) out.flush();
                     sent += n;
                     if (c.link.slow() && sent - told >= 512 * 1024) { System.err.println("huddle serve: " + sent / 1024 + " KB written"); told = sent; }
                 }
@@ -83,7 +84,7 @@ public final class Files {
                     out.write(buf, 0, n);
                     done += n;
                     lastByte[0] = System.currentTimeMillis();
-                    if (p != null && done - lastTell > 256 * 1024) { p.on(done, size); lastTell = done; }
+                    if (p != null && done - lastTell >= (l.slow() ? 8192 : Math.max(65536, size / 100))) { p.on(done, size); lastTell = done; }
                 }
             }
             if (done != size) return false;

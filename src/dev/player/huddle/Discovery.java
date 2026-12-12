@@ -63,12 +63,13 @@ public final class Discovery {
     private final LinkedHashMap<String, Room> rooms = new LinkedHashMap<>();
     private final ArrayDeque<NsdServiceInfo> toResolve = new ArrayDeque<>();
     private boolean resolving, scanning, directJoined;
+    private int directAttempt;
     private NsdManager.DiscoveryListener nsdFind;
     private NsdManager.RegistrationListener nsdReg;
     private WifiP2pDnsSdServiceInfo p2pService;
     private String ownRid;
     final BleLink ble;
-    private String groupSsid, groupPass;
+    private volatile String groupSsid, groupPass;
     /** Direct internet link (host): our addresses, the secret, and what to do with a guest's addresses. */
     private volatile java.util.function.Supplier<java.util.List<String>> udpMine;
     private volatile byte[] udpSecret;
@@ -80,7 +81,7 @@ public final class Discovery {
         udpSecret = secret;
         udpGuest = onGuest;
     }
-    private int groupFreq;     // our Wi-Fi Direct group, shared only in private
+    private volatile int groupFreq;     // our Wi-Fi Direct group, shared only in private
 
     private String advName;
     private int advPort;
@@ -307,6 +308,7 @@ public final class Discovery {
                     i.ssid = groupSsid;
                     i.pass = groupPass;
                     i.freq = groupFreq;
+                    if (i.pass != null) main.post(() -> refreshGroup(rid, i));
                     i.psm = btListener == null ? 0 : btListener.psm;
                     java.util.function.Supplier<java.util.List<String>> u = udpMine;
                     if (u != null && udpSecret != null) { i.udp = u.get(); i.udpSecret = udpSecret; }
@@ -320,16 +322,43 @@ public final class Discovery {
         } catch (RuntimeException e) { Log.w(TAG, "no Bluetooth signal", e); }
     }
 
+    // Some phones drop an empty group after ten seconds. Reopen it on the channel
+    // sent to this guest, without disturbing a group that still has listeners.
+    @SuppressLint("MissingPermission")
+    private void refreshGroup(String rid, BleLink.Info info) {
+        if (!rid.equals(ownRid) || ch == null || !directAllowed()) return;
+        p2p.requestGroupInfo(ch, group -> {
+            if (group != null || !rid.equals(ownRid)) return;
+            WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(info.ssid)
+                    .setPassphrase(info.pass).enablePersistentMode(false);
+            if (info.freq > 0) b.setGroupOperatingFrequency(info.freq);
+            p2p.createGroup(ch, b.build(), new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() { Log.i(TAG, "reopened direct group"); }
+                @Override public void onFailure(int reason) { Log.w(TAG, "reopen failed " + reason); }
+            });
+        });
+    }
+
     private void startDirectGroup(String name, String rid, int port) {
         if (channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
-        // 2.4 GHz first: every phone can find a group there. On 5 GHz the host may land on a channel that
-        // phones may only listen on (campus Wi-Fi uses those), and then nobody can join.
-        WifiP2pConfig cfg = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
-                .enablePersistentMode(false).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ).build();
+        // Keep both Wi-Fi connections on the same channel when possible. Switching
+        // bands for every burst makes transfers slow and the clock measurements noisy.
+        int freq = 0;
+        try {
+            android.net.wifi.WifiManager wifi = app.getSystemService(android.net.wifi.WifiManager.class);
+            if (wifi != null) freq = wifi.getConnectionInfo().getFrequency();
+        } catch (RuntimeException ignored) { }
+        boolean shared = (freq >= 2412 && freq <= 2472) || (freq >= 5180 && freq <= 5240)
+                || (freq >= 5745 && freq <= 5825);
+        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
+                .enablePersistentMode(false);
+        WifiP2pConfig cfg = (shared ? b.setGroupOperatingFrequency(freq)
+                : b.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)).build();
         WifiP2pConfig any = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
-                .enablePersistentMode(false).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build();
+                .enablePersistentMode(false).setGroupOperatingBand(shared ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
+                        : WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build();
         p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {     // drop a stale group first
             @Override public void onSuccess() { createGroup(cfg, any, name, rid, port, ssid, pass); }
             @Override public void onFailure(int r) { createGroup(cfg, any, name, rid, port, ssid, pass); }
@@ -430,20 +459,24 @@ public final class Discovery {
         if (r.freq > 0) b.setGroupOperatingFrequency(r.freq);       // look on the host's channel at once
         Log.i(TAG, "joining direct group " + r.ssid + " on " + r.freq + " MHz");
         WifiP2pConfig cfg = b.build();
+        int attempt = ++directAttempt;
+        directJoined = true;
         p2p.connect(ch, cfg, new WifiP2pManager.ActionListener() {
-            @Override public void onSuccess() { directJoined = true; waitForLink(cb, 0); }
-            @Override public void onFailure(int reason) { Log.w(TAG, "direct connect failed " + reason); cb.done(null, false); }
+            @Override public void onSuccess() { if (attempt == directAttempt) waitForLink(cb, 0, attempt); }
+            @Override public void onFailure(int reason) { if (attempt != directAttempt) return; directJoined = false; Log.w(TAG, "direct connect failed " + reason); cb.done(null, false); }
         });
     }
 
-    private void waitForLink(Joined cb, int tries) {
+    private void waitForLink(Joined cb, int tries, int attempt) {
+        if (attempt != directAttempt || ch == null) return;
         p2p.requestConnectionInfo(ch, info -> {
+            if (attempt != directAttempt) return;
             if (info != null && info.groupFormed && info.groupOwnerAddress != null) {
                 cb.done(info.groupOwnerAddress.getHostAddress(), true);
-            } else if (tries < 40) {
-                main.postDelayed(() -> waitForLink(cb, tries + 1), 500);
+            } else if (tries < 16) {
+                main.postDelayed(() -> waitForLink(cb, tries + 1, attempt), 500);
             } else {
-                Log.w(TAG, "direct link did not form in 20 s");
+                Log.w(TAG, "direct link did not form in 8 s");
                 disconnectDirect();
                 cb.done(GO_IP, false);
             }
@@ -451,8 +484,10 @@ public final class Discovery {
     }
 
     void disconnectDirect() {
+        directAttempt++;
         if (!directJoined || ch == null) return;
         directJoined = false;
+        p2p.cancelConnect(ch, null);
         p2p.removeGroup(ch, null);
     }
 

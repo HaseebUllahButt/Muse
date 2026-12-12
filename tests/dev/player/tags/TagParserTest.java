@@ -31,6 +31,7 @@ public final class TagParserTest {
         syltLines();
         syltSyllables();
         xingVbr();
+        seekVariableFrames();
         apeTag();
         ffmpegSamples();
         realFiles(System.getenv().getOrDefault("SAMPLES", "/tmp/ly/samples"));
@@ -210,6 +211,21 @@ public final class TagParserTest {
         eq("SYLT syllables -> enhanced LRC",
                 "[00:01.000]<00:01.000>Hel<00:01.200>lo <00:01.500>world\n[00:04.000]<00:04.000>Next <00:04.300>one\n",
                 t.syncedLyrics);
+    }
+
+    static void seekVariableFrames() throws IOException {
+        File song = new File(tmp, "seek.mp3");
+        byte[] first = java.util.Arrays.copyOf(be32(0xfffb9000L), 417); // 128 kbps
+        byte[] second = java.util.Arrays.copyOf(be32(0xfffbb200L), 627); // 192 kbps plus padding
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(song, "rw")) {
+            f.write(new byte[137]);
+            f.write(first);
+            f.write(second);
+            f.write(first);
+            eq("seek past tags and two different frame sizes", 1181L,
+                    Mp3Seek.offset(f.getChannel(), first, 44100, 2));
+            eq("reject a missing frame", -1L, Mp3Seek.offset(f.getChannel(), first, 44100, 4));
+        }
     }
 
     static void xingVbr() throws IOException {

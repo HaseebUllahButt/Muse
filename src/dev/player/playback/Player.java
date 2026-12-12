@@ -161,7 +161,7 @@ public final class Player implements Engine.Callback {
         if (opening) { openPlay = true; return; }   // starts when it is ready
         if (!engine.hasSong()) { open(true, pendingSeek, 0); return; }
         if (!requestFocus()) return;
-        engine.start(fadeOnPause());
+        if (remote == null || !remote.deferStart()) engine.start(fadeOnPause());
         setPlaying(true);
     }
 
@@ -459,6 +459,8 @@ public final class Player implements Engine.Callback {
     public interface Remote {
         /** cmd is play, pause, next, prev or seek (arg = ms). Return true to stop the normal action. */
         boolean onCommand(String cmd, int arg);
+        /** Wait for a shared start time instead of playing immediately. */
+        default boolean deferStart() { return false; }
         /** The user picked a song to play. Return true to stop the normal action. */
         default boolean onPlay(Song s) { return false; }
     }
@@ -487,6 +489,17 @@ public final class Player implements Engine.Callback {
         while (q.order.size() > q.index + 1) q.remove(q.order.size() - 1);
         if (s != null) q.insertNext(s);
         afterQueueEdit();
+    }
+
+    public boolean speakerReady() { return engine.primed(); }
+    public boolean startPrepared(long timeNs) { return engine.releaseAt(timeNs); }
+
+    /** Start on a common clock, with time to fill the speaker buffer. */
+    public boolean syncStartAt(int position, long timeNs) {
+        if (opening || !engine.exact() || !engine.hasSong() || (!playing && !requestFocus())) return false;
+        engine.startAt(Math.max(0, position), timeNs);
+        setPlaying(true);
+        return true;
     }
 
     /** Plays or pauses without the hook. */
@@ -584,7 +597,7 @@ public final class Player implements Engine.Callback {
         if (posMs > 0) { if (exact) engine.seekExact(posMs); else engine.seekTo(posMs); }
         fireTrack(s, direction);
         if (play && requestFocus()) {
-            engine.start(false);
+            if (remote == null || !remote.deferStart()) engine.start(false);
             setPlaying(true);
         } else {
             setPlaying(false);

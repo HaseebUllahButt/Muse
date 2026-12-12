@@ -464,19 +464,19 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         delayBox = card(CARD);
         delayTitle = text("", 15, WHITE, true);
         delayBox.addView(delayTitle);
-        TextView why = text("Bluetooth adds a short delay. If this phone sounds ahead or behind the others, "
-                + "move the slider. It is saved for these headphones.", 13, GREY, false);
+        TextView why = text("If this phone sounds ahead or behind the others, "
+                + "move the slider. Huddle remembers the setting for this speaker or headphones.", 13, GREY, false);
         why.setPadding(0, px(4), 0, px(10));
         delayBox.addView(why);
         delayBar = new SeekBar(this);
-        delayBar.setMax(DELAY_RANGE * 2 / 10);
+        delayBar.setMax(DELAY_RANGE * 2);
         delayBar.setProgressTintList(ColorStateList.valueOf(WHITE));
         delayBar.setThumbTintList(ColorStateList.valueOf(WHITE));
         delayBar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF555555));
         delayBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int v, boolean user) {
                 if (!user) return;
-                huddle.setDelayMs(v * 10 - DELAY_RANGE);
+                huddle.setDelayMs(v - DELAY_RANGE);
                 updateDelay();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { draggingDelay = true; }
@@ -484,12 +484,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         });
         delayBox.addView(delayBar);
         LinearLayout ends = row();
-        TextView early = text("Plays earlier", 12, DIM, false);
+        TextView early = text("Plays later", 12, DIM, false);
         ends.addView(early, new LinearLayout.LayoutParams(0, -2, 1));
         delayValue = text("", 13, WHITE, true);
         delayValue.setOnClickListener(v -> { huddle.setDelayMs(0); updateDelay(); });
         ends.addView(delayValue);
-        TextView late = text("Plays later", 12, DIM, false);
+        TextView late = text("Plays earlier", 12, DIM, false);
         late.setGravity(Gravity.END);
         ends.addView(late, new LinearLayout.LayoutParams(0, -2, 1));
         delayBox.addView(ends);
@@ -502,7 +502,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         int ms = huddle.delayMs();
         delayTitle.setText("Sound delay · " + huddle.outputName());
         delayValue.setText(ms == 0 ? "0 ms" : (ms > 0 ? "+" : "") + ms + " ms");
-        if (!draggingDelay) delayBar.setProgress((ms + DELAY_RANGE) / 10);
+        if (!draggingDelay) delayBar.setProgress(ms + DELAY_RANGE);
     }
 
     // ---- Small actions ----

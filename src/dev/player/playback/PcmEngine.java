@@ -153,18 +153,31 @@ final class PcmEngine {
     void seekTo(int ms) { seekExact(ms); }
 
     /** Exact jump: the feeder starts again at this sample. */
-    void seekExact(int ms) {
+    void seekExact(int ms) { seekAt(ms, 0); }
+
+    void seekAt(int ms, long startNs) {
         Feeder f = feeder;
         if (f == null) return;
         Feeder g = Feeder.open(this, cur, Math.max(0, ms) * 1000L);
         if (g == null) return;
         g.next = nextSong;
-        g.speed = f.speed;
+        g.speed = startNs == 0 ? f.speed : 1f;
+        g.startNs = startNs;
+        if (startNs > 0) g.prefill();
         f.quit();
         feeder = g;
         applyVolume();
         g.start();
         if (wantPlay) g.play();
+    }
+
+    boolean primed() { return feeder != null && feeder.warm; }
+
+    boolean releaseAt(long timeNs) {
+        Feeder f = feeder;
+        if (f == null || f.startNs != Long.MAX_VALUE || !wantPlay) return false;
+        f.startNs = timeNs;
+        return true;
     }
 
     void setVolume(float v) { base = v; applyVolume(); }
@@ -260,6 +273,9 @@ final class PcmEngine {
         private MediaCodec dec;
         private AudioTrack at;
         private int rate, ch;
+        private boolean mp3, positioning, playAfterSeek;
+        private long decodedFrames;
+        private long firstSampleUs;
         private long startUs;                // media time of the first sample written
         final int durMs;
 
@@ -268,6 +284,8 @@ final class PcmEngine {
         volatile boolean playing, failed;
         private volatile boolean quit, ended;
         private volatile float vol = 1f;
+        private volatile long startNs;
+        private volatile boolean warm;
         private volatile long playNano;      // speaker timestamps older than the last start are stale
 
         /** What each stretch of written samples is: track frames [t0, t1) hold media [m0, m1) of a song. */
@@ -317,7 +335,13 @@ final class PcmEngine {
                 f.rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
                 f.ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                 f.startUs = startUs;
-                if (startUs > 0) ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                f.mp3 = MediaFormat.MIMETYPE_AUDIO_MPEG.equals(fmt.getString(MediaFormat.KEY_MIME));
+                f.positioning = startUs > 0 && f.mp3;
+                if (startUs > 0 && !f.mp3) {
+                    // Start a little earlier so compressed formats can fill their decoder history.
+                    ex.seekTo(Math.max(0, startUs - 150_000), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    f.firstSampleUs = Math.max(0, ex.getSampleTime());
+                }
                 f.at = f.makeTrack(f.rate);
                 f.pausedMediaUs = startUs;
                 return f;
@@ -347,11 +371,14 @@ final class PcmEngine {
 
         synchronized void play() {
             if (quit) return;
+            // Do not let the speaker run out of samples during a long file lookup.
+            if (positioning) { playAfterSeek = true; return; }
             try { playNano = System.nanoTime(); at.play(); playing = true; pausedMediaUs = -1; } catch (Exception e) { Log.w(TAG, "play", e); }
             notifyAll();
         }
 
         synchronized void pause() {
+            playAfterSeek = false;
             if (quit || !playing) return;
             pausedMediaUs = mediaUsAt(System.nanoTime());
             playing = false;
@@ -373,7 +400,7 @@ final class PcmEngine {
         // ---- Which sample is heard at a given moment ----
 
         /** Track frame at the speaker at time now (System.nanoTime). */
-        private long heardFrame(long now) {
+        private synchronized long heardFrame(long now) {
             AudioTrack t = at;
             if (t == null) return 0;
             try {
@@ -415,12 +442,81 @@ final class PcmEngine {
         private short[] carry = new short[0]; // input samples not yet used by the stretcher
         private double frac;                  // stretcher read position inside carry (frames)
 
+        // The Android MP3 seek table can point to different frames on different
+        // versions. Open the same frame on each phone and keep the original codec settings.
+        private void positionMp3() {
+            int samples = rate >= 32000 ? 1152 : 576;
+            long frames = Math.max(0, startUs - 150_000) * rate / (samples * 1_000_000L);
+            if (frames == 0) return;
+            MediaExtractor tail = new MediaExtractor();
+            try (java.io.FileInputStream file = new java.io.FileInputStream(song.path)) {
+                ByteBuffer first = ByteBuffer.allocate(8192);
+                int n = ex.readSampleData(first, 0);
+                if (n <= 0) throw new java.io.IOException("missing MP3 header");
+                long pos = dev.player.tags.Mp3Seek.offset(file.getChannel(),
+                        java.util.Arrays.copyOf(first.array(), n), rate, frames);
+                if (pos < 0) throw new java.io.IOException("unknown MP3 frame");
+                tail.setDataSource(file.getFD(), pos, file.getChannel().size() - pos);
+                tail.selectTrack(0);
+                ex.release();
+                ex = tail;
+                firstSampleUs = frames * samples * 1_000_000L / rate;
+            } catch (Exception e) {
+                if (ex == tail) return;
+                tail.release();
+                ex.seekTo(Math.max(0, startUs - 150_000), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                firstSampleUs = Math.max(0, ex.getSampleTime());
+            }
+        }
+
+        // Start a full track so the playback clock does not stall while the
+        // first decoder buffers arrive. The countdown includes these frames.
+        private void prefill() {
+            int frames = Math.min(at.getBufferSizeInFrames(), rate / 5);
+            short[] silence = new short[frames * 2];
+            int n = at.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
+            if (n > 0) {
+                written = n / 2;
+                marks.addLast(new Mark(0, written, startUs, startUs, song));
+            }
+        }
+
+        // Warm up the real audio path with silence. Once Android reports a hardware
+        // timestamp, count down in speaker frames instead of relying on a timer.
+        private void prime() throws InterruptedException {
+            while (!quit) {
+                long target = startNs;
+                if (target == Long.MAX_VALUE) {
+                    // The other speakers are still getting ready. Keep the clock
+                    // running, so the eventual start is a frame count on each phone.
+                    heardFrame(System.nanoTime());
+                    warm = tsFrame >= rate / 4;
+                    write(new short[2 * (rate / 100)], startUs, startUs);
+                    continue;
+                }
+                long left = heardFrame(target) - written;
+                if (tsFrame < 0) {
+                    if (System.nanoTime() + written * 1_000_000_000L / rate >= startNs) return;
+                    left = rate / 100;
+                }
+                if (left <= 0) return;
+                write(new short[2 * (int) Math.min(left, rate / 100)], startUs, startUs);
+            }
+        }
+
         @Override public void run() {
             feeding = song;
             feedUs = startUs;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inputDone = false;
             try {
+                if (positioning) {
+                    positionMp3();
+                    synchronized (this) {
+                        positioning = false;
+                        if (playAfterSeek) play();
+                    }
+                }
                 while (!quit) {
                     if (!inputDone) {
                         int i = dec.dequeueInputBuffer(5000);
@@ -444,7 +540,10 @@ final class PcmEngine {
                         out.position(info.offset).limit(info.offset + info.size);
                         short[] pcm = toStereo(out.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer(), info.size / 2);
                         dec.releaseOutputBuffer(o, false);
-                        long ptsUs = info.presentationTimeUs;
+                        // Android versions disagree about MP3 output timestamps after
+                        // trimming encoder padding. Count the samples actually returned.
+                        long ptsUs = firstSampleUs + decodedFrames * 1_000_000L / rate;
+                        decodedFrames += pcm.length / 2;
                         int skip = 0;                                       // exact start after a jump
                         if (ptsUs < startUs && feeding == song) {
                             skip = (int) Math.min(pcm.length / 2, (startUs - ptsUs) * rate / 1_000_000L);
@@ -452,6 +551,7 @@ final class PcmEngine {
                         }
                         if (skip < pcm.length / 2) {
                             if (skip > 0) pcm = java.util.Arrays.copyOfRange(pcm, skip * 2, pcm.length);
+                            if (startNs != 0) { prime(); startNs = 0; }
                             stretchAndWrite(pcm, ptsUs);
                         }
                     } else dec.releaseOutputBuffer(o, false);
@@ -502,6 +602,7 @@ final class PcmEngine {
                 ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                 durs.put(n, fmt.containsKey(MediaFormat.KEY_DURATION) ? (int) (fmt.getLong(MediaFormat.KEY_DURATION) / 1000) : 0);
                 feeding = n;
+                firstSampleUs = decodedFrames = 0;
                 feedUs = 0;
                 return true;
             } catch (Exception e) {
@@ -565,9 +666,9 @@ final class PcmEngine {
         /** Writes out to the track (waits while paused and full) and remembers what it is. */
         private void write(short[] out, long m0, long m1) throws InterruptedException {
             int frames = out.length / 2;
+            long heard = heardFrame(System.nanoTime());
             synchronized (marks) {
                 marks.addLast(new Mark(written, written + frames, m0, m1, feeding));
-                long heard = heardFrame(System.nanoTime());
                 while (marks.size() > 2 && marks.peekFirst().t1 < heard - rate) marks.removeFirst();
             }
             int off = 0;

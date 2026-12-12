@@ -31,7 +31,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public final int filePort;
         final String token = randomToken();
         /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
-        public volatile String status = "joining";
+        public volatile String status = "joining", readyKey = "";
+        public volatile long primed;
         public volatile int progress = -1, errMs;
         /** On a slow link (Bluetooth). */
         public volatile boolean slow;
@@ -67,6 +68,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public void setTrack(TrackInfo t) { track = t == null ? new Msg("track") : t.into(new Msg("track")); broadcast(track); }
 
     public void setNext(TrackInfo t) { next = t == null ? new Msg("next") : t.into(new Msg("next")); broadcast(next); }
+
+    public void prime(String key, int position, long request) {
+        broadcast(new Msg("prime").put("key", key).put("pos", position).put("id", request));
+    }
 
     /** Song key is heard at position posUs when the host clock (System.nanoTime) reads atNs. */
     public void sendState(String key, boolean playing, long posUs, long atNs) {
@@ -155,6 +160,13 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("bye".equals(m.type)) { c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
+            case "primed":
+                who.primed = m.lng("id");
+                break;
+            case "ready":
+                who.readyKey = m.str("key");
+                events.onMembersChanged();
+                break;
             case "status":
                 who.status = m.str("s");
                 who.progress = m.has("p") ? m.integer("p") : -1;

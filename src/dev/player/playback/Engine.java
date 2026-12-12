@@ -141,6 +141,15 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         }
     }
 
+    void startAt(int position, long timeNs) {
+        if (pcm == null) return;
+        pcm.seekAt(position, timeNs);
+        if (!pcm.isPlaying()) pcm.start(false);
+    }
+
+    boolean primed() { return pcm != null && pcm.primed(); }
+    boolean releaseAt(long timeNs) { return pcm != null && pcm.releaseAt(timeNs); }
+
     boolean exact() { return pcm != null; }
 
     /** Opens a song (paused) on the calling thread; blocks for tens of ms. Returns false if it cannot be played. */

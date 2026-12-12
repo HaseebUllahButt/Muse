@@ -16,6 +16,7 @@ public final class GuestCore implements Conn.Handler {
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
         /** Song key is heard at posUs when the host clock reads hostNs. */
+        default void onPrime(String key, int position, long request) {}
         void onState(String key, boolean playing, long posUs, long hostNs);
         void onMembers(List<String> names);
     }
@@ -76,6 +77,10 @@ public final class GuestCore implements Conn.Handler {
 
     public void sendCmd(String cmd, int arg) { send(new Msg("cmd").put("c", cmd).put("arg", arg)); }
 
+    public void primed(long request) { send(new Msg("primed").put("id", request)); }
+
+    public void ready(String key) { send(new Msg("ready").put("key", key)); }
+
     public void sendStatus(String status, int progress, int errMs) {
         Msg m = new Msg("status").put("s", status).put("err", errMs);
         if (progress >= 0) m.put("p", progress);
@@ -120,6 +125,7 @@ public final class GuestCore implements Conn.Handler {
                 break;
             case "track": events.onTrack(TrackInfo.from(m)); break;
             case "next": events.onNext(TrackInfo.from(m)); break;
+            case "prime": events.onPrime(m.str("key"), m.integer("pos"), m.lng("id")); break;
             case "state": events.onState(m.str("key"), m.bool("play"), m.lng("pos"), m.lng("at")); break;
             case "members":
                 String names = m.str("names");

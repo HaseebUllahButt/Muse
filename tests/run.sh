@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
 javac -nowarn --release 17 -d "$OUT" \
-  src/dev/player/tags/{Tags,Bin,Id3,Vorbis,Mp4,Mpeg,Riff,TagParser}.java \
+  src/dev/player/tags/{Tags,Bin,Id3,Vorbis,Mp4,Mpeg,Mp3Seek,Riff,TagParser}.java \
   src/dev/player/lyrics/{LyricsDoc,LrcParser}.java \
   tests/dev/player/tags/TagParserTest.java tests/dev/player/lyrics/LrcParserTest.java
 echo "== LrcParserTest"; java -cp "$OUT" dev.player.lyrics.LrcParserTest
