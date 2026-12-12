@@ -568,12 +568,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 && top.getParent() == panelHost && top.getLayerType() == LAYER_TYPE_NONE;
     }
 
-    /**
-     * Holds the panels. A panel can be dragged away: down from its top bar (or anywhere on lyrics while they are
-     * scrolled to the top), or sideways left-to-right from anywhere. It follows the finger 1:1 and the player
-     * shows through. Release past 25% of the height or faster than 1000 dp/s down closes it; sideways it closes
-     * past 30% of the width or at 500 dp/s; otherwise it springs back (300 ms, out-cubic).
-     */
+    /** Drag down anywhere on lyrics or from the top bar on other panels. Swipe right to go back. */
     private final class PanelHost extends FrameLayout {
         private static final int NONE = 0, DOWN = 1, SIDE = 2, IGNORE = -1;
         private final int slop;
@@ -610,13 +605,16 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                     if (vt == null) vt = VelocityTracker.obtain(); else vt.clear();
                     vt.addMovement(e);
                     return false;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    if (mode == NONE) mode = IGNORE; // Leave pinch gestures to the panel.
+                    return false;
                 case MotionEvent.ACTION_MOVE: {
                     if (vt != null) vt.addMovement(e);
                     if (mode != NONE) return mode == DOWN || mode == SIDE;
                     float dx = e.getX() - downX, dy = e.getY() - downY;
                     if (Math.abs(dx) <= slop && Math.abs(dy) <= slop) return false;
                     if (dy > slop && dy > Math.abs(dx) * 1.2f
-                            && (downY < statusTop + topZone || lyricsAtTop(target, downX, downY))) {
+                            && (downY < statusTop + topZone || target instanceof dev.player.lyrics.LyricsScreen)) {
                         begin(DOWN, e);
                         return true;
                     }
@@ -673,7 +671,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                     boolean commit;
                     if (mode == DOWN) {
                         float vdp = v / Ui.density;
-                        commit = up && (vdp > 1000f || (target.getTranslationY() > 0.25f * h && vdp > -1000f));
+                        // Match the upward swipe that opens lyrics.
+                        boolean lyrics = target instanceof dev.player.lyrics.LyricsScreen;
+                        float speed = lyrics ? 500f : 1000f;
+                        float distance = lyrics ? 0.12f : 0.25f;
+                        commit = up && (vdp > speed || (target.getTranslationY() > distance * h && vdp > -speed));
                     } else {
                         commit = up && dev.player.ui.PageTransitions.shouldCommit(target.getTranslationX() / w, v);
                     }
@@ -706,22 +708,9 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         }
     }
 
-    /** True if the touch is on lyrics that are scrolled to the very top (dragging down then closes the panel). */
-    private static boolean lyricsAtTop(View panel, float x, float y) {
-        if (!(panel instanceof dev.player.lyrics.LyricsScreen)) return false;
-        View v = scrollableAt(panel, x, y, true);
-        return v == null || !v.canScrollVertically(-1);
-    }
-
     /** True if something under the touch can still scroll towards the left edge (it keeps the sideways drag). */
-    private static boolean canScrollLeft(View root, float x, float y) {
-        View v = scrollableAt(root, x, y, false);
-        return v != null;
-    }
-
-    /** The deepest view under (x, y) (root coordinates) that can scroll up (vertical) or left (sideways). */
-    private static View scrollableAt(View v, float x, float y, boolean vertical) {
-        if (v.getVisibility() != VISIBLE) return null;
+    private static boolean canScrollLeft(View v, float x, float y) {
+        if (v.getVisibility() != VISIBLE) return false;
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup g = (android.view.ViewGroup) v;
             for (int i = g.getChildCount() - 1; i >= 0; i--) {
@@ -729,12 +718,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
                 float cx = x + g.getScrollX() - ch.getLeft() - ch.getTranslationX();
                 float cy = y + g.getScrollY() - ch.getTop() - ch.getTranslationY();
                 if (cx < 0 || cy < 0 || cx >= ch.getWidth() || cy >= ch.getHeight()) continue;
-                View hit = scrollableAt(ch, cx, cy, vertical);
-                if (hit != null) return hit;
+                if (canScrollLeft(ch, cx, cy)) return true;
             }
         }
-        boolean can = vertical ? (v.canScrollVertically(-1) || v.canScrollVertically(1)) : v.canScrollHorizontally(-1);
-        return can ? v : null;
+        return v.canScrollHorizontally(-1);
     }
 
     /** True while any panel is open. */

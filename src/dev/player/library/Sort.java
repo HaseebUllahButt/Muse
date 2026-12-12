@@ -35,6 +35,10 @@ public final class Sort {
         int c = Integer.compare(a.year, b.year);
         return c != 0 ? c : ALBUM.compare(a, b);
     };
+    /** Huddle saves one song at a time. Media IDs preserve the order within the same second. */
+    public static final Comparator<Song> RECEIVED = Comparator.comparingLong((Song s) -> s.dateAdded)
+            .thenComparingLong(s -> s.id);
+
     /** Newest first. */
     public static final Comparator<Song> DATE_ADDED = (a, b) -> {
         int c = Long.compare(b.dateAdded, a.dateAdded);

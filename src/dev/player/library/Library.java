@@ -294,6 +294,13 @@ public final class Library {
         return c != 0 ? c : Text.compareKeys(a.key, b.key);
     };
 
+    private static Song readSong(Cursor q, String path) {
+        return new Song(q.getLong(0), q.getString(1), q.getString(2), q.getString(3),
+                q.getString(4), q.getString(5), q.getInt(6), q.getInt(7), q.getInt(8),
+                q.getLong(9), path, q.getLong(11), q.getLong(12),
+                q.getLong(13), q.getInt(14), q.getString(15), q.getLong(17), q.getLong(18));
+    }
+
     private static Scan scan(Context c) {
         long t0 = SystemClock.uptimeMillis();
         ArrayList<Song> all = new ArrayList<>();
@@ -303,6 +310,7 @@ public final class Library {
         Set<String> chosen = new HashSet<>(Prefs.get(c).getStringSet(Prefs.MUSIC_FOLDERS, Collections.emptySet()));
         int hidden = 0;
         if (hasPermission(c)) {
+            long renameSince = SongRename.since(c);
             String[] cols = {
                 MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
                 MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.GENRE,
@@ -311,7 +319,7 @@ public final class Library {
                 MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ARTIST_ID,
                 MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.BITRATE, MediaStore.Audio.Media.MIME_TYPE,
                 MediaStore.Audio.Media.OWNER_PACKAGE_NAME, MediaStore.Audio.Media.DATE_MODIFIED,
-                MediaStore.Audio.Media.GENERATION_MODIFIED,
+                MediaStore.Audio.Media.GENERATION_MODIFIED, MediaStore.Audio.Media.VOLUME_NAME,
             };
             try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
                     MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)) {
@@ -320,12 +328,13 @@ public final class Library {
                     while (q.moveToNext()) {
                         String path = q.getString(10);
                         if (!MusicFolders.insideAny(path, chosen) || MusicFolders.isJunk(path)) continue;
-                        Song s = new Song(q.getLong(0), q.getString(1), q.getString(2), q.getString(3),
-                                q.getString(4), q.getString(5), q.getInt(6), q.getInt(7), q.getInt(8),
-                                q.getLong(9), path, q.getLong(11), q.getLong(12),
-                                q.getLong(13), q.getInt(14), q.getString(15), q.getLong(17), q.getLong(18));
+                        Song s = readSong(q, path);
                         if (pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }
+                        if (s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))) {
+                            String renamed = SongRename.apply(c, s, q.getString(19));
+                            if (!path.equals(renamed)) s = readSong(q, renamed);
+                        }
                         all.add(s);
                         if (c.getPackageName().equals(q.getString(16)) && MusicFolders.receivedFolder(c, s.folder))
                             received.computeIfAbsent(s.folder, k -> new ArrayList<>()).add(s);
@@ -381,7 +390,7 @@ public final class Library {
         Set<String> labels = new HashSet<>();
         shared.replaceAll(f -> {
             List<Song> tracks = received.get(f.path);
-            tracks.sort(Sort.DATE_ADDED);
+            tracks.sort(Sort.RECEIVED);
             String label = SharedSender.label(f.name, senders.get(f.path), labels);
             return new Folder(f.path, Collections.unmodifiableList(tracks), label);
         });

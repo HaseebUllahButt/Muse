@@ -1,12 +1,16 @@
 package dev.player.library;
 
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
 
 /** Android shared storage rejects the ASCII pipe. Use its full-width form only on disk. */
 public final class SongName {
     private static final String SEP = " ｜ ";
     private static final String UNSAFE = "\\/:*?\"<>";
     private static final String SAFE = "＼／：＊？＂＜＞";
+    private static final Pattern SUFFIX = Pattern.compile(
+            "(?i)\\s*(?:[|｜]|[-–—] |[(\\[])\\s*(?:official (?:music )?(?:audio|video|lyrics?|lyrics? video|visuali[sz]er)"
+            + "|lyrics? video|\\d{2,4}\\s*k(?:bps)?|HD|4K)\\s*[)\\]]?\\s*$");
 
     private SongName() {}
 
@@ -24,12 +28,29 @@ public final class SongName {
         return t.isEmpty() || a.isEmpty() ? null : new String[]{t, a};
     }
 
-    /** Use the same fields for new scans, search, Huddle matching and display. Never move the source file. */
+    private static String clean(String value) {
+        String old;
+        do {
+            old = value;
+            value = SUFFIX.matcher(old).replaceFirst("").trim();
+        } while (!old.equals(value));
+        return value;
+    }
+
+    private static String[] inOrder(String[] pair, String artist) {
+        if (!artist.isEmpty() && artist.equalsIgnoreCase(pair[0])) return new String[]{pair[1], artist};
+        return pair;
+    }
+
+    /** Use the same fields for new scans, search, Huddle matching and display. */
     static String[] fields(String base, String title, String artist) {
-        String[] named = parse(base);
-        if (named != null) return named;
         String a = artist == null ? "" : artist.trim();
         if (a.equalsIgnoreCase("<unknown>") || a.equalsIgnoreCase("Unknown artist")) a = "";
+        String[] named = parse(base);
+        if (named != null && base.contains(SEP) && !SUFFIX.matcher(base).find()
+                && (title == null || !title.trim().equalsIgnoreCase(named[1]))) return named;
+        named = parse(clean(base));
+        if (named != null) return inOrder(named, a);
         String t = title == null ? "" : title.trim();
         boolean fromFile = t.isEmpty() || t.equals(base);
         if (fromFile) t = base;
@@ -39,8 +60,10 @@ public final class SongName {
                     .replaceFirst("^\\d{1,3}\\s*[-.]\\s+", "")
                     .replaceAll("\\s+", " ").trim();
         }
+        t = clean(t);
         named = parse(t);
-        if (named != null && (a.isEmpty() || a.equalsIgnoreCase(named[1]))) return named;
+        if (named != null && (a.isEmpty() || a.equalsIgnoreCase(named[1]) || a.equalsIgnoreCase(named[0])))
+            return inOrder(named, a);
         for (String sep : new String[]{" - ", " – ", " — "}) {
             int dash = t.indexOf(sep);
             if (dash <= 0 || dash + sep.length() >= t.length()) continue;
@@ -54,6 +77,15 @@ public final class SongName {
             break;
         }
         return new String[]{t.isEmpty() ? "Untitled" : t, a.isEmpty() ? "Unknown artist" : a};
+    }
+
+    /** Null when there is no safe change. Preserve extensions, existing names and ambiguous titles. */
+    static String newFileName(String file, String title, String artist) {
+        int dot = file.lastIndexOf('.');
+        if (dot < 1 || dot == file.length() - 1 || title.equals("Untitled") || artist.equals("Unknown artist")
+                || title.contains("|") || title.contains("｜") || artist.contains("|") || artist.contains("｜")) return null;
+        String name = fileName(title, artist) + file.substring(dot);
+        return file.equals(name) ? null : name;
     }
 
     public static String fileName(String title, String artist) {

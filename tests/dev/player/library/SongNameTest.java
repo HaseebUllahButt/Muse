@@ -13,6 +13,21 @@ public final class SongNameTest {
         check(Arrays.equals(SongName.fields("01 Artist", "Artist - Song", "Artist"), new String[]{"Song", "Artist"}));
         check(Arrays.equals(SongName.fields("download", "Song | Artist", "Artist"), new String[]{"Song", "Artist"}));
         check(Arrays.equals(SongName.fields("download", "Song - Live", "Artist"), new String[]{"Song - Live", "Artist"}));
+        for (String song : new String[]{"Beparwah", "Pyaar Mein"}) {
+            String raw = "Murtaza Qizilbash ｜ " + song + " ｜ Official Audio";
+            String[] fields = SongName.fields(raw, raw.replace('｜', '|'), "Murtaza Qizilbash");
+            check(Arrays.equals(fields, new String[]{song, "Murtaza Qizilbash"}));
+            String name = SongName.newFileName(raw + ".opus", fields[0], fields[1]);
+            check(name.equals(song + " ｜ Murtaza Qizilbash.opus"));
+            check(SongName.newFileName(name, fields[0], fields[1]) == null);
+        }
+        check(SongName.newFileName("Agnee - Shaam Tanha.opus", "Shaam Tanha", "Agnee").equals("Shaam Tanha ｜ Agnee.opus"));
+        check(SongName.newFileName("demo.mp3", "demo", "Unknown artist") == null);
+        check(SongName.newFileName("demo.mp3", "One | Two | Three", "Artist") == null);
+        check(Arrays.equals(SongName.fields("Artist | Song", "Song", "Artist"), new String[]{"Song", "Artist"}));
+        check(Arrays.equals(SongName.fields("download", "Artist - Song (Live) [Official Video]", "Artist"),
+                new String[]{"Song (Live)", "Artist"}));
+        check(Arrays.equals(SongName.fields("Title ｜ Artist", "Uploader | Video", "Title"), new String[]{"Title", "Artist"}));
         String special = SongName.fileName("One: Two?", "A/B");
         check(!special.contains("/") && !special.contains(":") && !special.contains("?"));
         check(Arrays.equals(SongName.parse(special), new String[]{"One: Two?", "A/B"}));

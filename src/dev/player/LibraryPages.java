@@ -840,25 +840,21 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         h.clearTiles();
         h.showRescan(Library.hasPermission(c) && MusicFolders.isChosen(c));
         if (!Library.hasPermission(c)) {
-            h.setSubtitle(null);
             h.setMessage(Icons.LIBRARY, "Allow access to your music",
                     "Muse needs permission to find the songs on this phone.", "Allow access", actions::askPermission);
             return;
         }
         if (!MusicFolders.isChosen(c)) {
-            h.setSubtitle(null);
             h.setMessage(Icons.FOLDER, "Choose your music folder",
                     "Pick the folder that holds your songs. Only songs inside it show up here.", "Choose folder",
                     actions::pickMusicFolder);
             return;
         }
         if (!lib.isLoaded()) {
-            h.setSubtitle(null);
             h.setMessage(-1, "Finding your music…", null, null, null);
             return;
         }
         if (lib.songs().isEmpty()) {
-            h.setSubtitle(null);
             String msg = lib.hiddenCount() > 0
                     ? lib.hiddenCount() + " songs are hidden by Library settings."
                     : "Your music folders have no songs yet. Add another folder, or copy songs into them.";
@@ -866,7 +862,6 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
             return;
         }
         h.setMessage(0, null, null, null, null);
-        h.setSubtitle(count(lib.songs().size()) + " · " + totalTime(lib.songs()));
 
         List<Song> recent = recentSongs();
         Stats st = actions.stats();

@@ -380,7 +380,6 @@ final class LyricsView extends View {
         }
     }
 
-    /** Lets a parent tell whether the lyrics are at the top (a drag down there closes the lyrics page). */
     @Override public boolean canScrollVertically(int direction) {
         return direction < 0 ? scroll > minScroll() + 0.5f : scroll < maxScroll() - 0.5f;
     }
@@ -395,7 +394,7 @@ final class LyricsView extends View {
             if (user) userUntil = SystemClock.uptimeMillis() + USER_HOLD_MS;
             if (a == MotionEvent.ACTION_UP && !scaling && scroller.isFinished() && user) invalidate();
             getParent().requestDisallowInterceptTouchEvent(false);
-        } else if (a == MotionEvent.ACTION_MOVE && (user || scaling)) {
+        } else if (a == MotionEvent.ACTION_MOVE && scaling) {
             getParent().requestDisallowInterceptTouchEvent(true);
         }
         invalidate();

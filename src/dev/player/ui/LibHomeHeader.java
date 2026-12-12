@@ -2,7 +2,6 @@ package dev.player.ui;
 
 import android.content.Context;
 import android.view.Gravity;
-import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -10,8 +9,7 @@ import android.widget.TextView;
 
 /** Library home with a compact title, settings and section list. */
 public final class LibHomeHeader extends LinearLayout {
-    private final TextView title, sub, rescan;
-    private final ImageView gear;
+    private final ImageView gear, rescan;
     private final LinearLayout tiles;
     private final LibEmptyView message;
 
@@ -21,50 +19,39 @@ public final class LibHomeHeader extends LinearLayout {
         setPadding(0, Ui.dpi(8), 0, Ui.dpi(24));
         LinearLayout heading = new LinearLayout(c);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(Ui.dpi(14), 0, Ui.dpi(8), 0);
-        ImageView logo = new ImageView(c);
-        logo.setImageResource(dev.player.R.drawable.ic_orbit);
-        heading.addView(logo, new LayoutParams(Ui.dpi(44), Ui.dpi(44)));
-        LinearLayout labels = new LinearLayout(c);
-        labels.setOrientation(VERTICAL);
-        labels.setPadding(Ui.dpi(8), 0, Ui.dpi(8), 0);
-        title = LibSheet.text(c, "Library", 26, Ui.TEXT_PRIMARY, true, 1);
+        heading.setPadding(Ui.dpi(22), 0, Ui.dpi(10), 0);
+        TextView title = LibSheet.text(c, "Library", 26, Ui.TEXT_PRIMARY, true, 1);
         title.setLetterSpacing(-.025f);
         title.setIncludeFontPadding(false);
-        labels.addView(title);
-        sub = LibSheet.text(c, "", 13, Ui.TEXT_SECONDARY, false, 2);
-        sub.setIncludeFontPadding(false);
-        labels.addView(sub);
-        heading.addView(labels, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        rescan = LibSheet.text(c, "Rescan", 14, Ui.TEXT_PRIMARY, true, 1);
-        rescan.setGravity(Gravity.CENTER);
-        rescan.setCompoundDrawablesRelative(Icons.make(c, Icons.REFRESH, Ui.TEXT_PRIMARY, 18), null, null, null);
-        rescan.setCompoundDrawablePadding(Ui.dpi(6));
-        rescan.setPadding(Ui.dpi(11), 0, Ui.dpi(11), 0);
-        rescan.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
-        Ui.pressScale(rescan, .95f);
-        heading.addView(rescan, new LayoutParams(LayoutParams.WRAP_CONTENT, Ui.dpi(42)));
-        gear = new ImageView(c);
+        title.setAccessibilityHeading(true);
+        heading.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        rescan = action(heading, "Rescan music folders");
+        rescan.setImageDrawable(Icons.make(c, Icons.REFRESH, Ui.TEXT_PRIMARY, 23));
+        gear = action(heading, "Settings");
         gear.setImageResource(dev.player.R.drawable.muse_settings);
-        gear.setScaleType(ImageView.ScaleType.CENTER);
-        gear.setContentDescription("Settings");
-        gear.setBackground(Ui.ripple(0, 24));
-        Ui.pressScale(gear, .92f);
-        heading.addView(gear, new LayoutParams(Ui.dpi(48), Ui.dpi(48)));
         addView(heading);
 
         tiles = new LinearLayout(c);
         tiles.setOrientation(VERTICAL);
-        tiles.setPadding(Ui.dpi(14), Ui.dpi(20), Ui.dpi(14), 0);
+        tiles.setPadding(Ui.dpi(14), Ui.dpi(12), Ui.dpi(14), 0);
         addView(tiles);
 
         message = new LibEmptyView(c);
         message.setVisibility(GONE);
         addView(message);
-
     }
 
-    public void setSubtitle(CharSequence s) { sub.setText(s); sub.setVisibility(s == null || s.length() == 0 ? GONE : VISIBLE); }
+    private ImageView action(LinearLayout heading, String label) {
+        ImageView button = new android.widget.ImageButton(getContext());
+        button.setPadding(0, 0, 0, 0);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setContentDescription(label);
+        button.setTooltipText(label);
+        button.setBackground(Ui.ripple(0, 24));
+        Ui.pressScale(button, .92f);
+        heading.addView(button, new LayoutParams(Ui.dpi(48), Ui.dpi(48)));
+        return button;
+    }
 
     public void setActions(Runnable settings, Runnable menu, Runnable scan) {
         rescan.setOnClickListener(v -> scan.run());

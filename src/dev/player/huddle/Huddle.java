@@ -201,14 +201,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void remember(String key, Song song) {
         if (key == null || song == null) return;
-        recent.remove(key);
+        // Updating a replay keeps its original place in the room.
         recent.put(key, song);
     }
 
     public List<Song> sharedSongs() {
-        ArrayList<Song> songs = new ArrayList<>(recent.values());
-        java.util.Collections.reverse(songs);
-        return songs;
+        return new ArrayList<>(recent.values());
     }
 
     /** The people in the session. */
