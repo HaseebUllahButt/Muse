@@ -45,7 +45,8 @@ import java.util.List;
 
 /** The listen-together screen: start or join a session, choose music and control playback. */
 public class HuddleActivity extends Activity implements Huddle.Listener {
-    private static final int BG = 0xFF000000, CARD = 0xFF151515, CARD2 = 0xFF222222, LINE = 0xFF2A2A2A;
+    private int background;
+    private static final int CARD = 0xFF151515, CARD2 = 0xFF222222, LINE = 0xFF2A2A2A;
     private static final int WHITE = 0xFFFFFFFF, GREY = 0xFFAAAAAA, DIM = 0xFF777777;
     private static final int GOOD = WHITE, WARN = 0xFFFBBF24, BAD = 0xFFF87171;
     private static final int REQ = 11;
@@ -70,19 +71,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             finish();
             return;
         }
+        background = dev.player.ui.Palette.get(this).background;
         dp = getResources().getDisplayMetrics().density;
         huddle = Huddle.get(this);
         waves = new WaveformExtractor(this);
         getWindow().setDecorFitsSystemWindows(false);
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
-        screen.setBackgroundColor(BG);
+        screen.setBackgroundColor(background);
         TabBar tabs = new TabBar(this, TabBar.HUDDLE, this::openTab);
-        getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
+        getWindow().setStatusBarColor(background);
+        getWindow().setNavigationBarColor(background);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BG);
+        scroll.setBackgroundColor(background);
         scroll.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -101,7 +103,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         ImageButton back = new ImageButton(this);
         back.setImageResource(R.drawable.muse_back);
         back.setContentDescription("Back to Muse");
-        back.setBackground(round(BG, 24));
+        back.setBackground(round(background, 24));
         tap(back, this::backToPlayer);
         LinearLayout.LayoutParams backSize = new LinearLayout.LayoutParams(px(48), px(48));
         backSize.leftMargin = -px(10);
@@ -115,7 +117,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         ImageButton settings = new ImageButton(this);
         settings.setContentDescription("Huddle settings");
         settings.setImageResource(R.drawable.muse_settings);
-        settings.setBackground(round(BG, 24));
+        settings.setBackground(round(background, 24));
         tap(settings, this::settings);
         head.addView(settings, new LinearLayout.LayoutParams(px(48), px(48)));
         root.addView(head, matchWrap(0, 0, 0, 18));
@@ -136,7 +138,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         transferError.addView(text("No partial copy was saved. Retry to start again.", 14, GREY, false));
         TextView retry = button("Retry transfer", false, huddle::retryTransfer);
         retry.setBackground(round(WHITE, 14));
-        retry.setTextColor(BG);
+        retry.setTextColor(background);
         transferError.addView(retry, matchWrap(0, 14, 0, 0));
         transferError.setVisibility(View.GONE);
         root.addView(transferError, matchWrap(0, 0, 0, 14));
@@ -496,7 +498,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         int size = primary ? 44 : 38;
         b.setImageResource(icon);
         b.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        b.setColorFilter(primary ? BG : WHITE);
+        b.setColorFilter(primary ? background : WHITE);
         b.setBackground(round(primary ? WHITE : CARD, size / 2f));
         b.setPadding(px(8), px(8), px(8), px(8));
         b.setContentDescription(label);
@@ -513,11 +515,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private TextView primary(String label, int resource) {
-        TextView button = text(label, 16, BG, true);
+        TextView button = text(label, 16, background, true);
         button.setGravity(Gravity.CENTER);
         button.setBackground(round(WHITE, 14));
         android.graphics.drawable.Drawable icon = getDrawable(resource).mutate();
-        icon.setTint(BG);
+        icon.setTint(background);
         icon.setBounds(0, 0, px(20), px(20));
         android.text.SpannableString value = new android.text.SpannableString("   " + label);
         value.setSpan(new android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0);
@@ -594,14 +596,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
 
         void open() {
-            LinearLayout pane = card(BG);
+            LinearLayout pane = card(background);
             pane.setPadding(px(18), px(12), px(18), 0);
             LinearLayout header = row();
 
             ImageButton close = new ImageButton(HuddleActivity.this);
             close.setImageResource(R.drawable.muse_back);
             close.setContentDescription("Close song picker");
-            close.setBackground(round(BG, 22));
+            close.setBackground(round(background, 22));
             tap(close, () -> {
                 if (inSaved && folder != null) openFolder(null);
                 else dismiss();
@@ -674,9 +676,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             });
             refresh();
             android.view.Window w = dialog.getWindow();
-            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
-            w.setNavigationBarColor(BG);
-            w.setStatusBarColor(BG);
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
+            w.setNavigationBarColor(background);
+            w.setStatusBarColor(background);
             w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             pane.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -710,7 +712,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             for (TextView t : new TextView[]{ mine, saved, shared }) {
                 boolean selected = t == (inRoom ? shared : inSaved ? saved : mine);
                 t.setBackground(round(selected ? WHITE : CARD2, 19));
-                t.setTextColor(selected ? BG : GREY);
+                t.setTextColor(selected ? background : GREY);
                 t.setSelected(selected);
             }
             String q = Text.fold(search.getText().toString().trim());
@@ -813,7 +815,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             TextView title = (TextView) words.getChildAt(0);
             title.setText(song.label());
             title.setTextColor(WHITE);
-            item.setBackground(round(active ? CARD : BG, 12));
+            item.setBackground(round(active ? CARD : background, 12));
             TextView sender = (TextView) words.getChildAt(1);
             sender.setVisibility(inRoom ? View.VISIBLE : View.GONE);
             sender.setText(inRoom ? huddle.sharedBy(song) : "");
@@ -827,7 +829,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         r.setPadding(px(2), px(6), px(2), px(6));
         TextView avatar = text(p.name.isEmpty() ? "?" : p.name.substring(0, 1).toUpperCase(), 16, 0xFF000000, true);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setTextColor(p.me ? BG : WHITE);
+        avatar.setTextColor(p.me ? background : WHITE);
         avatar.setBackground(round(p.me ? WHITE : CARD2, 22));
         r.addView(avatar, new LinearLayout.LayoutParams(px(42), px(42)));
         LinearLayout words = new LinearLayout(this);
@@ -1000,7 +1002,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         t.setGravity(Gravity.CENTER);
         t.setPadding(px(16), px(15), px(16), px(15));
         GradientDrawable g = round(0, 16);
-        g.setStroke(px(1), danger ? BG : 0xFF444444);
+        g.setStroke(px(1), danger ? background : 0xFF444444);
         t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), g, null));
         t.setOnClickListener(v -> r.run());
         return t;

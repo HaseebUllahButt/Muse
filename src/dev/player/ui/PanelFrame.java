@@ -26,7 +26,7 @@ public class PanelFrame extends FrameLayout {
 
     public PanelFrame(Context c, String titleText, Runnable onClose) {
         super(c);
-        setBackgroundColor(0xFF000000);
+        setBackgroundColor(Palette.get(c).background);
         setClickable(true); // keep touches off the views below
 
         LinearLayout col = new LinearLayout(c);

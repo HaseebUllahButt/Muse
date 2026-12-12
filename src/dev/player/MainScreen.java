@@ -47,6 +47,7 @@ import dev.player.ui.HintToast;
 import dev.player.ui.Icons;
 import dev.player.ui.NavCardView;
 import dev.player.ui.TabBar;
+import dev.player.ui.Palette;
 import dev.player.ui.Ui;
 import dev.player.ui.WaveBlockView;
 
@@ -67,6 +68,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     private final View libraryShade, statusScrim;
     private final BlurBackgroundView backdrop;
+    private final ArrayList<View> toolButtons = new ArrayList<>();
+    private Palette palette;
     private final LinearLayout playerLayer;
     private final View coverSpace;
     private final CoverPagerView cover;
@@ -108,7 +111,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         art = ArtLoader.get(c);
         waves = new WaveformExtractor(c);
         prefs = Prefs.get(c);
-        setBackgroundColor(0xFF000000);
 
         backdrop = new BlurBackgroundView(c);
         backdrop.setForeground(new android.graphics.drawable.GradientDrawable(
@@ -117,7 +119,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         addView(backdrop, new LayoutParams(LayoutParams.MATCH_PARENT, 0));
 
         libraryShade = new View(c);
-        libraryShade.setBackgroundColor(0xFF000000);
         libraryShade.setAlpha(0f);
         addView(libraryShade, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
@@ -131,7 +132,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         LinearLayout header = row(c);
         header.setPadding(Ui.dpi(18), 0, Ui.dpi(18), 0);
         ImageView down = icon(R.drawable.muse_down, "Library", 24, () -> selectTab(TabBar.LIBRARY));
-        down.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        toolButtons.add(down);
         Ui.pressScale(down, .92f);
         FrameLayout left = new FrameLayout(c);
         left.addView(down, new LayoutParams(Ui.dpi(42), Ui.dpi(42), Gravity.START | Gravity.CENTER_VERTICAL));
@@ -145,7 +146,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         room.setPadding(Ui.dpi(9), 0, Ui.dpi(12), 0);
         room.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_huddle, 0, 0, 0);
         room.setCompoundDrawablePadding(Ui.dpi(3));
-        room.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        toolButtons.add(room);
         Ui.pressScale(room, .94f);
         room.setOnClickListener(v -> selectTab(TabBar.HUDDLE));
         FrameLayout right = new FrameLayout(c);
@@ -192,8 +193,6 @@ public class MainScreen extends FrameLayout implements Player.Listener {
             if (fileMissing) hint("This song’s file is missing", Icons.WARNING);
             player.toggle();
         });
-        play.setColorFilter(0xFF000000);
-        play.setBackground(Ui.ripple(0xFFFFFFFF, 36));
         Ui.pressScale(play, .92f);
         play.setOnLongClickListener(v -> {
             player.pause(); player.seekTo(0); hint("Stopped", Icons.PAUSE); return true;
@@ -304,6 +303,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         Library.get().addListener(this::onLibraryLoaded);
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
         dev.player.fx.SleepTimer.get(c).addListener(sleepListener);
+        applyPalette();
         applyScene(0);
         onTrackChanged(player.getCurrent(), 0);
         onShuffleRepeatChanged();
@@ -763,7 +763,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         LinearLayout col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER);
-        col.setBackgroundColor(0xFF000000);
+        col.setBackgroundColor(palette.background);
         col.setClickable(true);
         col.setPadding(Ui.dpi(32), statusTop, Ui.dpi(32), navBottom);
         ImageView icon = new ImageView(c);
@@ -894,8 +894,35 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         onTrackChanged(player.getCurrent(), 0);
     }
 
+    private void applyPalette() {
+        palette = Palette.get(getContext());
+        setBackgroundColor(palette.background);
+        libraryShade.setBackgroundColor(palette.background);
+        library.applyPalette(palette);
+        tabs.setBackgroundColor(palette.background);
+        nav.applyPalette(palette);
+        title.setTextColor(palette.text);
+        artist.setTextColor(palette.secondary);
+        play.setColorFilter(palette.background);
+        play.setBackground(palette.control(true));
+        for (View button : toolButtons) button.setBackground(palette.control(false));
+        backdrop.setEnabled(palette == Palette.CLASSIC);
+        backdrop.setVisibility(backdrop.isEnabled() && scene < 1f ? VISIBLE : INVISIBLE);
+        statusScrim.setVisibility(palette == Palette.CLASSIC ? VISIBLE : GONE);
+    }
+
     private void onPrefChanged(SharedPreferences p, String key) {
-        if (Prefs.MUSIC_FOLDERS.equals(key)) {
+        if (Prefs.ONYX.equals(key)) {
+            backdrop.clearPeek();
+            backdrop.setArt(null, null, false);
+            applyPalette();
+            Song song = player.getCurrent();
+            if (palette == Palette.CLASSIC && song != null) {
+                art.load(song, MINI_ART_PX, b -> {
+                    if (song == player.getCurrent()) backdrop.setArt(song.id, b, false);
+                });
+            }
+        } else if (Prefs.MUSIC_FOLDERS.equals(key)) {
             updateEmptyState();
         } else if (Prefs.KEEP_SCREEN_ON.equals(key)) {
             updateWindowState();
@@ -916,7 +943,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library.setAlpha(Ease.clamp(t * 1.4f - 0.2f, 0, 1));
         library.setTranslationY(Ui.dp(60) * inv);
         libraryShade.setAlpha(t);
-        backdrop.setVisibility(t >= 1f ? INVISIBLE : VISIBLE);
+        backdrop.setVisibility(backdrop.isEnabled() && t < 1f ? VISIBLE : INVISIBLE);
         statusScrim.setAlpha(library.getAlpha());
         nav.setMiniVisible(player.getCurrent() == null ? 0f : t); // no song = no mini player
         empty.setAlpha(Ease.clamp(1 - t * 2.2f, 0, 1));
@@ -1456,7 +1483,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         Context c = tools.getContext();
         LinearLayout button = row(c);
         button.setGravity(Gravity.CENTER);
-        button.setBackground(Ui.ripple(Ui.NAV_CARD, 22));
+        toolButtons.add(button);
         button.setOnClickListener(v -> action.run());
         Ui.pressScale(button, .95f);
         TextView text = label(c, name, 14, Ui.TEXT_PRIMARY, false);

@@ -61,6 +61,15 @@ final class LibRowStyle {
         handleIcon = LibIcons.make(c, LibIcons.DRAG, Ui.TEXT_SECONDARY, 24);
     }
 
+    void applyPalette(Palette colors) {
+        title.setColor(colors.text);
+        titleS.setColor(colors.text);
+        sub.setColor(colors.secondary);
+        subS.setColor(colors.secondary);
+        header.setColor(colors.secondary);
+        np.setColor(colors == Palette.ONYX ? colors.surface : 0xFF1B1B1B);
+    }
+
     private int rowHeight(int minimum, Paint primary, Paint secondary) {
         float lines = primary.getFontSpacing() + secondary.getFontSpacing() + lineGap;
         return Math.max(Ui.dpi(minimum), (int) Math.ceil(lines + Ui.dp(12)));

@@ -54,6 +54,7 @@ import dev.player.ui.LibTopBar;
 import dev.player.ui.LibraryListView;
 import dev.player.ui.LibraryListView.Row;
 import dev.player.ui.PageTransitions;
+import dev.player.ui.Palette;
 import dev.player.ui.Ui;
 
 /**
@@ -482,6 +483,13 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     private Page top() { return stack.isEmpty() ? null : stack.get(stack.size() - 1); }
+
+    void applyPalette(Palette colors) {
+        for (Page page : stack) {
+            page.list.applyPalette(colors);
+            if (page.field != null) ((ViewGroup) page.view).getChildAt(1).setBackgroundColor(colors.background);
+        }
+    }
 
     private Page newPage(int kind, String key) {
         Page p = new Page(kind, key);
@@ -1227,7 +1235,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setPadding(Ui.dpi(18), topInset + Ui.dpi(8), Ui.dpi(18), Ui.dpi(10));
-        bar.setBackgroundColor(0xFF000000);
+        bar.setBackgroundColor(Palette.get(c).background);
         LinearLayout actions = new LinearLayout(c);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         ImageView backB = iconButton(c, Icons.BACK, "Back");

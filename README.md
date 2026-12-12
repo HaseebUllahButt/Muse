@@ -11,9 +11,12 @@ Anyone in the group can choose the next song.
 ## Play music
 
 1. Open Muse on a phone with Android 11 or later.
-2. Choose a display name. Other people in a Huddle can see it.
+2. Enter your name and tap **Continue**. Friends see this name in Huddle.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
+
+Change your name in **Settings → Profile**. For a plain dark background, choose **Settings → Color → Onyx**.
+Choose **Classic** to blend the album cover into the background.
 
 After you copy songs into a selected folder, tap the circular arrow beside **Settings**
 in **Library**. Muse checks each selected folder and its subfolders. You can also

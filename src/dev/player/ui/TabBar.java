@@ -19,7 +19,7 @@ public final class TabBar extends LinearLayout {
     public TabBar(Context c, int current, IntConsumer action) {
         super(c);
         Ui.init(c);
-        setBackgroundColor(0xFF000000);
+        setBackgroundColor(Palette.get(c).background);
         setPadding(Ui.dpi(10), 0, Ui.dpi(10), 0);
         for (int i = 0; i < TITLES.length; i++) {
             int index = i;

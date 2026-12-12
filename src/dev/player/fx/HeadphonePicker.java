@@ -19,6 +19,7 @@ import android.widget.ListView;
 import android.widget.TextView;
 
 import dev.player.ui.Icons;
+import dev.player.ui.Palette;
 import dev.player.ui.Ui;
 
 import java.util.ArrayList;
@@ -46,7 +47,7 @@ final class HeadphonePicker extends FrameLayout {
         super(c);
         this.eq = Eq.get(c);
         this.onClose = onClose;
-        setBackgroundColor(FxStyle.BG);
+        setBackgroundColor(Palette.get(c).background);
         setClickable(true);
 
         LinearLayout root = new LinearLayout(c);

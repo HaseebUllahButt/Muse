@@ -19,6 +19,7 @@ import android.widget.Toast;
 
 import dev.player.ui.Ease;
 import dev.player.ui.Icons;
+import dev.player.ui.Palette;
 import dev.player.ui.Ui;
 
 import java.util.ArrayList;
@@ -53,7 +54,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         Ui.init(c);
         this.eq = Eq.get(c);
         this.onClose = onClose;
-        setBackgroundColor(FxStyle.BG);
+        setBackgroundColor(Palette.get(c).background);
         setClickable(true);                    // nothing falls through to the screen below
 
         root = new LinearLayout(c);

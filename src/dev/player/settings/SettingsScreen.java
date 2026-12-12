@@ -13,6 +13,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -35,6 +37,7 @@ import dev.player.ui.Ease;
 import dev.player.ui.HintToast;
 import dev.player.ui.Icons;
 import dev.player.ui.PanelFrame;
+import dev.player.ui.Palette;
 import dev.player.ui.Ui;
 
 /**
@@ -71,6 +74,9 @@ public class SettingsScreen extends PanelFrame {
         profile.setOnClickListener(v -> PlayerProfile.edit(c,
                 () -> ((TextView) identity.getChildAt(0)).setText(PlayerProfile.name(c))));
         card(b).addView(profile);
+
+        section(b, "Color");
+        colorChoice(b);
 
         section(b, "Library");
         LinearLayout card = card(b);
@@ -141,6 +147,43 @@ public class SettingsScreen extends PanelFrame {
     }
 
     // ---------------- building blocks ----------------
+
+    private void colorChoice(LinearLayout parent) {
+        RadioGroup group = new RadioGroup(getContext());
+        group.setOrientation(LinearLayout.HORIZONTAL);
+        group.setBackground(Ui.rounded(Ui.NAV_CARD, 28));
+        int pad = Ui.dpi(4);
+        group.setPadding(pad, pad, pad, pad);
+        parent.addView(group, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        for (Palette color : Palette.values()) {
+            RadioButton button = new RadioButton(getContext());
+            button.setId(View.generateViewId());
+            button.setButtonDrawable(null);
+            button.setGravity(Gravity.CENTER);
+            button.setText(color == Palette.ONYX ? "Onyx" : "Classic");
+            button.setTextSize(16);
+            button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            button.setMinHeight(Ui.dpi(48));
+            button.setTag(color);
+            group.addView(button, new RadioGroup.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+            if (color == Palette.get(getContext())) group.check(button.getId());
+        }
+        updateColors(group);
+        group.setOnCheckedChangeListener((g, id) -> {
+            prefs.edit().putBoolean(Prefs.ONYX, g.findViewById(id).getTag() == Palette.ONYX).apply();
+            updateColors(g);
+        });
+    }
+
+    private void updateColors(RadioGroup group) {
+        Palette colors = Palette.get(getContext());
+        setBackgroundColor(colors.background);
+        for (int i = 0; i < group.getChildCount(); i++) {
+            RadioButton button = (RadioButton) group.getChildAt(i);
+            button.setBackground(button.isChecked() ? colors.control(true) : Ui.ripple(0, 24));
+            button.setTextColor(button.isChecked() ? colors.background : colors.secondary);
+        }
+    }
 
     private void section(LinearLayout parent, String name) {
         TextView t = new TextView(getContext());

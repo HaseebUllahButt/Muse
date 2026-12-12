@@ -18,7 +18,6 @@ final class FxStyle {
 
     static final int ACCENT = 0xFFFFFFFF;
     static final int ACCENT_DIM = 0xFF7A7A7A;
-    static final int BG = 0xFF000000;
     static final int CARD = 0xFF151515;
     static final int CARD_HI = 0xFF232323;
     static final int CHIP = 0xFF202020;

@@ -29,6 +29,7 @@ import dev.player.playback.Player;
 import dev.player.ui.BlurBackgroundView;
 import dev.player.ui.Ease;
 import dev.player.ui.Icons;
+import dev.player.ui.Palette;
 import dev.player.ui.Ui;
 
 /**
@@ -81,14 +82,17 @@ public class LyricsScreen extends FrameLayout {
         Ui.init(c);
         this.onClose = onClose;
         this.source = source;
-        setBackgroundColor(0xFF000000);
+        Palette palette = Palette.get(c);
+        setBackgroundColor(palette.background);
         setClickable(true); // keep touches from reaching views underneath
 
-        blur = new BlurBackgroundView(c);
-        addView(blur, match());
-        View shade = new View(c);
-        shade.setBackgroundColor(0x8C000000); // 55% black
-        addView(shade, match());
+        blur = palette == Palette.CLASSIC ? new BlurBackgroundView(c) : null;
+        if (blur != null) {
+            addView(blur, match());
+            View shade = new View(c);
+            shade.setBackgroundColor(0x8C000000);
+            addView(shade, match());
+        }
 
         lyrics = new LyricsView(c, new LyricsView.Clock() {
             @Override public int position() { return source.position(); }
@@ -221,14 +225,14 @@ public class LyricsScreen extends FrameLayout {
         if (s == null) {
             title.setText("");
             artist.setText("");
-            blur.setArt(null, null, false);
+            if (blur != null) blur.setArt(null, null, false);
             lyrics.setDoc(null, null);
             showMessage(Icons.SONG, "Nothing playing", "Play a song to see its lyrics.", null, null);
             return;
         }
         title.setText(s.title);
         artist.setText(s.artist);
-        ArtLoader.get(getContext()).load(s, BG_ART_PX, b -> { if (song == s) blur.setArt(s.id, b, false); });
+        if (blur != null) ArtLoader.get(getContext()).load(s, BG_ART_PX, b -> { if (song == s) blur.setArt(s.id, b, false); });
         load(false);
     }
 

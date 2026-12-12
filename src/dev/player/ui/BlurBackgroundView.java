@@ -82,6 +82,7 @@ public class BlurBackgroundView extends View {
 
     /** Shows the blurred art for key; art null = black (#000); late = art came over 500 ms after the track change. */
     public void setArt(Object key, Bitmap art, boolean late) {
+        if (!isEnabled()) return;
         int fp = fingerprint(art);
         wantKey = key;
         wantFp = fp;
@@ -94,6 +95,7 @@ public class BlurBackgroundView extends View {
 
     /** Blends towards a neighbour's blurred art by fraction 0..1 (0 = current only); fraction 0 also pre-computes it. */
     public void setPeek(Object key, Bitmap art, float fraction) {
+        if (!isEnabled()) return;
         if (key == null) { clearPeek(); return; }
         float f = Math.max(0f, Math.min(1f, fraction));
         int fp = fingerprint(art);
@@ -124,6 +126,7 @@ public class BlurBackgroundView extends View {
 
     /** Computes and caches the blurred background for key in the background, without showing it. */
     public void prefetch(Object key, Bitmap art) {
+        if (!isEnabled()) return;
         if (key == null || art == null) return;
         int fp = fingerprint(art);
         Entry e = cache.get(key);

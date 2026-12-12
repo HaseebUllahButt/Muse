@@ -133,10 +133,19 @@ public class NavCardView extends View {
     }
 
     private float progress;
-    private final Paint black = new Paint();
+    private final Paint base = new Paint();
     public void setProgress(float value) {
         progress = value;
         if (miniFrac > 0) invalidate();
+    }
+
+    public void applyPalette(Palette palette) {
+        base.setColor(palette.background);
+        bg.setColor(palette.surface);
+        titlePaint.setColor(palette.text);
+        artistPaint.setColor(palette.secondary);
+        pillBg.setColor(palette.background);
+        invalidate();
     }
 
     public NavCardView(Context c) {
@@ -321,7 +330,7 @@ public class NavCardView extends View {
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         float top = cardTop();
-        c.drawRect(0, top, w, h, black);
+        c.drawRect(0, top, w, h, base);
         if (miniFrac > 0) {
             c.drawRoundRect(0, top, w, buttonTop(), radius, radius, bg);
             float inset = Ui.dp(15);

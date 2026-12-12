@@ -10,6 +10,8 @@ import android.content.SharedPreferences;
 public final class Prefs {
     private Prefs() {}
 
+    public static final String ONYX = "onyx";                        // bool, false
+
     /** Crossfade between songs in ms; 0 = off. */
     public static final String CROSSFADE_MS = "crossfade_ms";          // int, 0
     /** Gapless playback. */

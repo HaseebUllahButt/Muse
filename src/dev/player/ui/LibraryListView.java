@@ -157,6 +157,7 @@ public class LibraryListView extends FrameLayout {
     public LibraryListView(Context c) {
         super(c);
         style = new LibRowStyle(c);
+        style.applyPalette(Palette.get(c));
         scrim.setColor(STATUS_SCRIM);
         npAnim = new NavAnim(1, NP_FADE_MS, LINEAR, this::onNpFrame);
         slop = ViewConfiguration.get(c).getScaledTouchSlop();
@@ -226,6 +227,11 @@ public class LibraryListView extends FrameLayout {
     }
 
     // ---------------- public API ----------------
+
+    public void applyPalette(Palette colors) {
+        style.applyPalette(colors);
+        for (int i = 0; i < list.getChildCount(); i++) list.getChildAt(i).invalidate();
+    }
 
     /** Replaces all rows (also rebuilds the letter index). The list keeps its scroll position. */
     public void setRows(List<Row> newRows) {
