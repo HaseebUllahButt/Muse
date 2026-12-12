@@ -74,6 +74,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private final String hostToken = randomToken();
     private final Server server;
     private final Events events;
+    private volatile Msg direct;
+    private volatile int bluetoothPort;
     private volatile Msg track = new Msg("track"), next = new Msg("next"), state;
 
     public HostCore(String roomName, String roomId, Files.Source files, Events events) throws IOException {
@@ -106,12 +108,22 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         broadcast(state);
     }
 
+    /** Share the correct Bluetooth channel even when several sessions use the same phone. */
+    public void setBluetoothPort(int port) { bluetoothPort = port; }
+
+    /** Send the temporary group details only on approved, encrypted control links. */
+    public synchronized void setDirect(String ssid, String pass, int frequency) {
+        direct = new Msg("direct").put("ssid", ssid).put("pass", pass).put("freq", frequency);
+        broadcast(direct);
+    }
+
     /** Lets a waiting phone in. */
-    public void allow(Member m) {
+    public synchronized void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
         members.add(m);
         m.conn.send(new Msg("welcome").put("guestAp", members.size() == 1).put("room", roomName)
-                .put("rid", roomId).put("tok", m.token).put("htok", hostToken));
+                .put("rid", roomId).put("bt", bluetoothPort).put("tok", m.token).put("htok", hostToken));
+        if (direct != null) m.conn.send(direct);
         m.conn.send(track);
         m.conn.send(next);
         Msg s = state;
@@ -207,17 +219,25 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     @Override public void onHello(Conn c, Msg hello) {
+        // A router may have assigned this address to a different Huddle.
+        if (hello.has("rid") && !roomId.equals(hello.str("rid"))) { c.close(); return; }
         if (hello.integer("v") != VERSION) {
             c.sendAndClose(new Msg("bye").put("why", "version"));
             return;
         }
-        if (members.size() >= MAX_MEMBERS || waiting.size() >= MAX_WAITING) {
+        boolean replacing = members.stream().anyMatch(m -> m.id.equals(hello.str("id")));
+        if ((!replacing && members.size() >= MAX_MEMBERS) || waiting.size() >= MAX_WAITING) {
             c.sendAndClose(new Msg("bye").put("why", "full"));
             return;
         }
         String name = hello.str("name");
         if (name.length() > 40) name = name.substring(0, 40);
-        for (Member old : members) if (old.id.equals(hello.str("id"))) old.conn.close();   // same phone again
+        for (Member old : members) if (old.id.equals(hello.str("id"))) {
+            synchronized (old) {
+                if (old.standby != null) old.standby.close();
+                old.conn.close();
+            }
+        }
         for (Member old : waiting) if (old.id.equals(hello.str("id"))) { waiting.remove(old); old.conn.close(); }
         Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
         m.slow = hello.bool("slow");

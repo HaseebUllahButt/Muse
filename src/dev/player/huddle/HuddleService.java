@@ -10,6 +10,10 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.net.wifi.WifiManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Build;
 import android.os.IBinder;
 
@@ -23,6 +27,20 @@ public class HuddleService extends Service implements Huddle.Listener {
     private Huddle huddle;
     private WifiManager.WifiLock wifiLock;
     private String shown = "";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable refresh = () -> huddle.networkChanged();
+    private final ConnectivityManager.NetworkCallback network = new ConnectivityManager.NetworkCallback() {
+        private boolean initial = true;
+        @Override public void onAvailable(Network n) {
+            if (!initial) changed();
+            initial = false;
+        }
+        @Override public void onLost(Network n) { initial = false; changed(); }
+        private void changed() {
+            main.removeCallbacks(refresh);
+            main.postDelayed(refresh, 450);
+        }
+    };
 
     static void start(Context c) { c.startForegroundService(new Intent(c, HuddleService.class)); }
 
@@ -60,6 +78,7 @@ public class HuddleService extends Service implements Huddle.Listener {
                 : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "huddle");
         wifiLock.acquire();
         huddle.addListener(this);
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network, main);
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
@@ -101,6 +120,8 @@ public class HuddleService extends Service implements Huddle.Listener {
     }
 
     @Override public void onDestroy() {
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        main.removeCallbacks(refresh);
         huddle.removeListener(this);
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         stopForeground(true);

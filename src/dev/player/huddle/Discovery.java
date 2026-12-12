@@ -52,6 +52,10 @@ public final class Discovery {
         public String how() { return host != null ? "Same Wi-Fi" : dev != null ? "Nearby" : "Direct link"; }
     }
 
+    interface DirectDetails { void update(String ssid, String pass, int frequency); }
+    private DirectDetails directDetails;
+    private boolean recovering;
+
     interface Joined { void done(String ip, boolean ok); }
 
     private final Context app;
@@ -151,27 +155,45 @@ public final class Discovery {
 
     // ---- Looking for rooms ----
 
-    public void startScan() {
+    public void startScan() { startScan(false); }
+
+    void startScan(boolean recovery) {
         if (scanning) return;
         scanning = true;
+        recovering = recovery;
+        scanWifi();
+        // Searching for other Direct groups interferes with joining the one we already know.
+        if (!recovering) startDirectScan();
+        startBleScan();
+        main.post(rescan);
+    }
+
+    void scanWifi() {
+        if (!scanning) return;
+        stopWifiScan();
         nsdFind = new NsdManager.DiscoveryListener() {
             @Override public void onDiscoveryStarted(String t) { }
             @Override public void onDiscoveryStopped(String t) { }
             @Override public void onStartDiscoveryFailed(String t, int e) { Log.w(TAG, "nsd find failed " + e); }
             @Override public void onStopDiscoveryFailed(String t, int e) { }
-            @Override public void onServiceFound(NsdServiceInfo s) { main.post(() -> resolve(s)); }
+            @Override public void onServiceFound(NsdServiceInfo s) { main.post(() -> { if (this == nsdFind) resolve(s); }); }
             @Override public void onServiceLost(NsdServiceInfo s) { }
         };
         try { nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, nsdFind); }
         catch (Exception e) { Log.w(TAG, "nsd", e); nsdFind = null; }
-        startDirectScan();
-        startBleScan();
-        main.post(rescan);
+    }
+
+    private void stopWifiScan() {
+        toResolve.clear();
+        if (nsdFind != null) {
+            try { nsd.stopServiceDiscovery(nsdFind); } catch (Exception ignored) { }
+            nsdFind = null;
+        }
     }
 
     private void startBleScan() {
         ble.startScan((rid, name, port, dev) -> {
-            if (rid.equals(ownRid)) return;
+            if (!scanning || rid.equals(ownRid)) return;
             Room r = room(rid);
             if (r.dev == null) Log.i(TAG, "found " + name + " over Bluetooth");
             if (r.name == null) r.name = name;
@@ -186,7 +208,8 @@ public final class Discovery {
         scanning = false;
         main.removeCallbacks(rescan);
         ble.stopScan();
-        if (nsdFind != null) { try { nsd.stopServiceDiscovery(nsdFind); } catch (Exception ignored) { } nsdFind = null; }
+        stopWifiScan();
+        if (recovering) { recovering = false; return; }
         if (channel() != null && directAllowed()) {
             try { p2p.clearServiceRequests(ch, null); p2p.stopPeerDiscovery(ch, null); } catch (Exception ignored) { }
         }
@@ -196,7 +219,7 @@ public final class Discovery {
     private final Runnable rescan = new Runnable() {
         @Override public void run() {
             if (!scanning) return;
-            discoverDirect();
+            if (!recovering) discoverDirect();
             changed.run();
             main.postDelayed(this, 8000);
         }
@@ -211,6 +234,7 @@ public final class Discovery {
         NsdServiceInfo s = toResolve.poll();
         if (s == null) { resolving = false; return; }
         resolving = true;
+        NsdManager.DiscoveryListener scan = nsdFind;
         try {
             nsd.resolveService(s, new NsdManager.ResolveListener() {
                 @Override public void onResolveFailed(NsdServiceInfo si, int e) { main.post(Discovery.this::resolveNext); }
@@ -221,7 +245,7 @@ public final class Discovery {
                         // Android caches Direct advertisements after leaving a group.
                         // A Direct address alone is not a reachable shared Wi-Fi room.
                         String ip = si.getHost() == null ? null : si.getHost().getHostAddress();
-                        if (!rid.isEmpty() && ip != null && !GO_IP.equals(ip)) {
+                        if (scan == nsdFind && scanning && !rid.isEmpty() && ip != null && !GO_IP.equals(ip)) {
                             Room r = room(rid);
                             r.name = text(a.get("n")).isEmpty() ? si.getServiceName() : text(a.get("n"));
                             r.host = ip;
@@ -275,12 +299,27 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     private BtLink.Listener btListener;
 
-    void advertise(String name, String rid, int port, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
+    int bluetoothPort() { return btListener == null ? 0 : btListener.psm; }
+
+    void advertise(String name, String rid, int port, DirectDetails details, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
+        directDetails = details;
         btListener = ble.listen(onBtLink);
         ownRid = rid;
         advName = name;
         advPort = port;
         advOnBtLink = onBtLink;
+        advertiseWifi();
+        startBleAdvert();
+        startDirectGroup(rid);
+    }
+
+    void advertiseWifi() {
+        if (ownRid == null) return;
+        if (nsdReg != null) {
+            try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { }
+        }
+        String name = advName, rid = ownRid;
+        int port = advPort;
         NsdServiceInfo si = new NsdServiceInfo();
         si.setServiceName(name);
         si.setServiceType(TYPE);
@@ -294,8 +333,16 @@ public final class Discovery {
             @Override public void onServiceUnregistered(NsdServiceInfo s) { }
         };
         try { nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, nsdReg); } catch (Exception e) { Log.w(TAG, "nsd reg", e); }
-        startBleAdvert();
-        startDirectGroup(name, rid, port);
+        refreshDirect();
+    }
+
+    void refreshDirect() {
+        if (groupPass == null || ownRid == null) return;
+        BleLink.Info info = new BleLink.Info();
+        info.ssid = groupSsid;
+        info.pass = groupPass;
+        info.freq = groupFreq;
+        refreshGroup(ownRid, info);
     }
 
     private void startBleAdvert() {
@@ -312,7 +359,7 @@ public final class Discovery {
                     i.pass = groupPass;
                     i.freq = groupFreq;
                     if (i.pass != null) main.post(() -> refreshGroup(rid, i));
-                    i.psm = btListener == null ? 0 : btListener.psm;
+                    i.psm = bluetoothPort();
                     java.util.function.Supplier<java.util.List<String>> u = udpMine;
                     if (u != null && udpSecret != null) { i.udp = u.get(); i.udpSecret = udpSecret; }
                     return i;
@@ -325,71 +372,116 @@ public final class Discovery {
         } catch (RuntimeException e) { Log.w(TAG, "no Bluetooth signal", e); }
     }
 
-    // Some phones drop an empty group after ten seconds. Reopen it on the channel
-    // sent to this guest, without disturbing a group that still has listeners.
+    // Some phones retain the last group description after the radio has disconnected.
     @SuppressLint("MissingPermission")
-    private void refreshGroup(String rid, BleLink.Info info) {
-        if (!rid.equals(ownRid) || ch == null || !directAllowed()) return;
-        p2p.requestGroupInfo(ch, group -> {
-            if (group != null || !rid.equals(ownRid) || groupSsid == null) return;
-            WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(info.ssid)
-                    .setPassphrase(info.pass).enablePersistentMode(false);
-            if (info.freq > 0) b.setGroupOperatingFrequency(info.freq);
-            p2p.createGroup(ch, b.build(), new WifiP2pManager.ActionListener() {
-                @Override public void onSuccess() { Log.i(TAG, "reopened direct group"); }
-                @Override public void onFailure(int reason) { Log.w(TAG, "reopen failed " + reason); }
-            });
+    private void currentGroup(WifiP2pManager.GroupInfoListener listener) {
+        p2p.requestConnectionInfo(ch, info -> {
+            if (info == null || !info.groupFormed || ch == null) listener.onGroupInfoAvailable(null);
+            else p2p.requestGroupInfo(ch, listener);
         });
     }
 
-    private void startDirectGroup(String name, String rid, int port) {
+    // A successful createGroup callback only means Android accepted the request.
+    // Publish credentials after the phone reports an actual group owned by this Huddle.
+    private boolean startingGroup;
+    private int groupAttempt;
+
+    @SuppressLint("MissingPermission")
+    private void refreshGroup(String rid, BleLink.Info info) {
+        if (!rid.equals(ownRid) || ch == null || !directAllowed() || startingGroup) return;
+        currentGroup(group -> {
+            if (!rid.equals(ownRid) || !info.ssid.equals(groupSsid) || ch == null || startingGroup) return;
+            if (group == null) {
+                // Keep the same credentials so guests with no Bluetooth can still reconnect.
+                createGroup(rid, info.ssid, info.pass, 0, true);
+            } else if (group.isGroupOwner() && groupSsid.equals(group.getNetworkName()) && groupFreq != group.getFrequency()) {
+                groupFreq = group.getFrequency();
+                directDetails.update(groupSsid, groupPass, groupFreq);
+            }
+        });
+    }
+
+    private void startDirectGroup(String rid) {
         if (channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
-        // Keep both Wi-Fi connections on the same channel when possible. Switching
-        // bands for every burst makes transfers slow and the clock measurements noisy.
-        int freq = 0;
+        int wifiFreq = 0;
         try {
             android.net.wifi.WifiManager wifi = app.getSystemService(android.net.wifi.WifiManager.class);
-            if (wifi != null) freq = wifi.getConnectionInfo().getFrequency();
+            if (wifi != null) wifiFreq = wifi.getConnectionInfo().getFrequency();
         } catch (RuntimeException ignored) { }
-        boolean shared = (freq >= 2412 && freq <= 2472) || (freq >= 5180 && freq <= 5240)
-                || (freq >= 5745 && freq <= 5825);
-        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
-                .enablePersistentMode(false);
-        WifiP2pConfig cfg = (shared ? b.setGroupOperatingFrequency(freq)
-                : b.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)).build();
-        WifiP2pConfig any = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
-                .enablePersistentMode(false).setGroupOperatingBand(shared ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
-                        : WifiP2pConfig.GROUP_OWNER_BAND_AUTO).build();
-        p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {     // drop a stale group first
-            @Override public void onSuccess() { createGroup(cfg, any, name, rid, port, ssid, pass); }
-            @Override public void onFailure(int r) { createGroup(cfg, any, name, rid, port, ssid, pass); }
+        int freq = wifiFreq;
+        currentGroup(group -> {
+            if (!rid.equals(ownRid) || ch == null) return;
+            // Never replace another app's group, or one with active listeners.
+            if (group == null) createGroup(rid, ssid, pass, freq, true);
+            else if (group.isGroupOwner() && group.getNetworkName().startsWith("DIRECT-hd-")
+                    && group.getClientList().isEmpty()) {
+                p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
+                    public void onSuccess() { createGroup(rid, ssid, pass, freq, true); }
+                    public void onFailure(int error) { Log.w(TAG, "old group still busy"); }
+                });
+            }
         });
     }
 
     @SuppressLint("MissingPermission")
-    private void createGroup(WifiP2pConfig cfg, WifiP2pConfig fallback, String name, String rid, int port, String ssid, String pass) {
-        p2p.createGroup(ch, cfg, new WifiP2pManager.ActionListener() {
+    private void createGroup(String rid, String ssid, String pass, int freq, boolean first) {
+        if (!rid.equals(ownRid) || ch == null || startingGroup || !directAllowed()) return;
+        startingGroup = true;
+        int attempt = ++groupAttempt;
+        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
+                .enablePersistentMode(false);
+        if (first && freq >= 2412 && freq <= 2472) b.setGroupOperatingFrequency(freq);
+        else b.setGroupOperatingBand(first ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ : WifiP2pConfig.GROUP_OWNER_BAND_AUTO);
+        Runnable retry = () -> {
+            if (attempt != groupAttempt) return;
+            startingGroup = false;
+            if (first) main.postDelayed(() -> {
+                if (attempt == groupAttempt) createGroup(rid, ssid, pass, 0, false);
+            }, 600);
+        };
+        p2p.createGroup(ch, b.build(), new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
-                groupSsid = ssid;
-                groupPass = pass;
-                main.postDelayed(() -> p2p.requestGroupInfo(ch, g -> {
-                    groupFreq = g == null ? 0 : g.getFrequency();
-                    Log.i(TAG, "direct group " + ssid + " on " + groupFreq + " MHz");
-                }), 1000);
-                HashMap<String, String> txt = new HashMap<>();
-                txt.put("rid", rid);
-                txt.put("n", name);
-                txt.put("p", String.valueOf(port));
-                p2pService = WifiP2pDnsSdServiceInfo.newInstance(rid, TYPE, txt);
-                p2p.addLocalService(ch, p2pService, null);
-                main.post(stayVisible);
+                if (attempt != groupAttempt) return;
+                main.postDelayed(() -> checkGroup(attempt, ssid, pass, 0, retry), 600);
             }
-            @Override public void onFailure(int r) {
-                Log.w(TAG, "direct group failed " + r + (fallback != null ? ", trying any band" : ""));
-                if (fallback != null) createGroup(fallback, null, name, rid, port, ssid, pass);
+            @Override public void onFailure(int reason) {
+                Log.w(TAG, "Direct group unavailable " + reason);
+                retry.run();
             }
+        });
+    }
+
+    @SuppressLint("MissingPermission")
+    private void checkGroup(int attempt, String ssid, String pass, int tries, Runnable retry) {
+        if (attempt != groupAttempt || ch == null || !directAllowed()) return;
+        currentGroup(group -> {
+            if (attempt != groupAttempt || ch == null) return;
+            if (group == null) {
+                if (tries < 7) main.postDelayed(() -> checkGroup(attempt, ssid, pass, tries + 1, retry), 600);
+                else {
+                    Log.w(TAG, "Direct group did not form");
+                    p2p.cancelConnect(ch, null);
+                    retry.run();
+                }
+                return;
+            }
+            startingGroup = false;
+            if (!group.isGroupOwner() || !ssid.equals(group.getNetworkName())) return;
+            groupSsid = ssid;
+            groupPass = pass;
+            groupFreq = group.getFrequency();
+            directDetails.update(ssid, pass, groupFreq);
+            Log.i(TAG, "Direct group ready on " + groupFreq + " MHz");
+            if (p2pService != null) return;
+            HashMap<String, String> txt = new HashMap<>();
+            txt.put("rid", ownRid);
+            txt.put("n", advName);
+            txt.put("p", String.valueOf(advPort));
+            p2pService = WifiP2pDnsSdServiceInfo.newInstance(ownRid, TYPE, txt);
+            p2p.addLocalService(ch, p2pService, null);
+            main.post(stayVisible);
         });
     }
 
@@ -398,6 +490,7 @@ public final class Discovery {
         @SuppressLint("MissingPermission")
         @Override public void run() {
             if (p2pService == null || ch == null) return;
+            refreshDirect();
             try { p2p.discoverPeers(ch, null); } catch (Exception ignored) { }
             main.postDelayed(this, 30_000);
         }
@@ -409,7 +502,7 @@ public final class Discovery {
     void prepareHotspot(Runnable ready) {
         if (ch == null || groupSsid == null || !directAllowed()) { ready.run(); return; }
         String rid = ownRid;
-        p2p.requestGroupInfo(ch, group -> {
+        currentGroup(group -> {
             if (rid == null || !rid.equals(ownRid)) return;
             if (group == null || !group.isGroupOwner() || !group.getNetworkName().equals(groupSsid)
                     || !group.getClientList().isEmpty()) { ready.run(); return; }
@@ -418,6 +511,7 @@ public final class Discovery {
             p2pService = null;
             groupSsid = groupPass = null;
             groupFreq = 0;
+            directDetails.update(null, null, 0);
             p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                 @Override public void onSuccess() { main.postDelayed(ready, 450); }
                 @Override public void onFailure(int reason) { ready.run(); }
@@ -426,7 +520,11 @@ public final class Discovery {
     }
 
     void stopAdvertise() {
+        groupAttempt++;
+        if (startingGroup && ch != null) p2p.cancelConnect(ch, null);
+        startingGroup = false;
         ownRid = null;
+        directDetails = null;
         advOnBtLink = null;
         groupSsid = groupPass = null;
         groupFreq = 0;
@@ -462,8 +560,13 @@ public final class Discovery {
             main.postDelayed(finish, 8000);
             return;
         }
+        refreshBluetooth(r, mine, done);
+    }
+
+    void refreshBluetooth(Room r, BleLink.Mine mine, Runnable done) {
         ble.fetch(r.dev, mine, info -> {
-            if (info != null) {
+            // Bluetooth can return a different instance of the same app on the host.
+            if (info != null && (r.port == 0 || info.port == r.port)) {
                 r.lan = info.lan;
                 if (info.port > 0) r.port = info.port;
                 r.ssid = info.ssid;
@@ -483,7 +586,7 @@ public final class Discovery {
         int attempt = ++directAttempt;
         // Android can retain a group across an app restart. Joining it again
         // fails on some phones even though the original link is still usable.
-        p2p.requestGroupInfo(ch, group -> {
+        currentGroup(group -> {
             if (attempt != directAttempt) return;
             if (group != null && !group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
                 Log.i(TAG, "reusing current direct group");

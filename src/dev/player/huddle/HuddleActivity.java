@@ -195,7 +195,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override protected void onStop() {
         handler.removeCallbacks(tick);
         huddle.removeListener(this);
-        huddle.discovery.stopScan();
+        if (!huddle.reconnecting()) huddle.discovery.stopScan();
         super.onStop();
     }
 
@@ -347,9 +347,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void buildJoining() {
         LinearLayout c = card(CARD);
-        c.addView(text("Joining " + huddle.roomName() + "…", 20, WHITE, true));
+        boolean restoring = huddle.reconnecting();
+        c.addView(text(restoring ? huddle.syncText() : "Joining " + huddle.roomName() + "…", 20, WHITE, true));
         int code = huddle.waitCode();
-        String msg = code >= 0 ? "Waiting for the host to let you in." : "Connecting the phones. This takes a few seconds.";
+        String msg = code >= 0 ? "Waiting for the host to let you in."
+                : restoring ? "Muse will sync again when it finds the host." : "Connecting the phones. This takes a few seconds.";
         TextView t = text(msg, 14, GREY, false);
         t.setPadding(0, px(4), 0, 0);
         c.addView(t);
@@ -361,7 +363,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             c.addView(text("The host sees the same code.", 12, DIM, false));
         }
         body.addView(c, matchWrap(0, 0, 0, 16));
-        footer.addView(button("Cancel", false, () -> huddle.leave()));
+        footer.addView(button(restoring ? "Leave" : "Cancel", false, huddle::leave));
     }
 
     private void buildHosting() {

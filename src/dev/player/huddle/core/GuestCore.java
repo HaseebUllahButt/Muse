@@ -13,6 +13,7 @@ public final class GuestCore implements Conn.Handler {
         void onJoined(String room);
         /** why: "ended", "removed", "denied", "version", "lost" or "left". */
         void onLeft(String why);
+        default void onDirect(String ssid, String pass, int frequency) {}
         default void onHotspot(GuestCore source, Msg offer) {}
         default void onFallback(GuestCore source) {}
         default void onOfferFailed(String key) {}
@@ -31,8 +32,29 @@ public final class GuestCore implements Conn.Handler {
     private volatile Conn conn, standby;
     private volatile Link.Dialer local;
     private volatile boolean leaving;
+    private final java.util.Set<Link> downloads = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile String why = "lost";
     private volatile String token = "";
+
+    /** Only a welcome from the original session can resume playback. Never send its secret back. */
+    public static final class Session {
+        public final String roomId;
+        public final int bluetoothPort;
+        private final String key;
+
+        private Session(Msg welcome) {
+            roomId = welcome.str("rid");
+            bluetoothPort = welcome.integer("bt");
+            key = welcome.str("htok");
+        }
+
+        private boolean matches(Msg welcome) {
+            return !key.isEmpty() && roomId.equals(welcome.str("rid")) && key.equals(welcome.str("htok"));
+        }
+    }
+
+    private volatile Session session;
+    public Session session() { return session; }
 
     private final Link.Dialer dialer;
     private volatile boolean slow;
@@ -97,6 +119,12 @@ public final class GuestCore implements Conn.Handler {
 
     /** Same, with a connect time limit in ms. */
     public void connect(String name, String id, int filePort, int timeoutMs) throws IOException {
+        connect(name, id, filePort, timeoutMs, null);
+    }
+
+    public void connect(String name, String id, int filePort, int timeoutMs, Session previous) throws IOException {
+        if (leaving) throw new IOException("Cancelled");
+        session = previous;
         Link l = (dialer != null ? dialer : Link.Tcp.to(host, port, timeoutMs)).dial();
         slow = l.slow();
         // A host that is frozen or gone can accept the link and then say nothing: give up after the time limit.
@@ -107,10 +135,19 @@ public final class GuestCore implements Conn.Handler {
         }, "huddle-lock-guard");
         guard.setDaemon(true);
         guard.start();
-        try { conn = new Conn(l, false); }
+        try {
+            Conn opened = new Conn(l, false);
+            synchronized (this) {
+                if (leaving) throw new IOException("Cancelled");
+                conn = opened;
+            }
+        } catch (IOException e) {
+            l.close();
+            throw e;
+        }
         finally { locked.set(true); guard.interrupt(); }
         conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
-                .put("slow", slow));
+                .put("slow", slow).put("rid", previous == null ? null : previous.roomId));
         conn.setIdleLimit(10_000);                         // the host answers every ping
         conn.start(this);
         Thread t = new Thread(this::pingLoop, "huddle-ping");
@@ -160,12 +197,30 @@ public final class GuestCore implements Conn.Handler {
     }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
-        return Files.fetch(transfer(), token, key, what, dest, p);
+        // A dead transfer must not keep the song marked as loading on the replacement link.
+        Conn owner = conn;
+        if (leaving || owner == null || owner.isClosed() || token.isEmpty()) return false;
+        Link[] active = new Link[1];
+        try {
+            return Files.fetch(() -> {
+                Link link = transfer().dial();
+                active[0] = link;
+                downloads.add(link);
+                if (leaving || owner != conn || owner.isClosed()) {
+                    link.close();
+                    throw new IOException("Connection changed");
+                }
+                return link;
+            }, token, key, what, dest, p);
+        } finally {
+            if (active[0] != null) downloads.remove(active[0]);
+        }
     }
 
     public synchronized void leave() {
         leaving = true;
         why = "left";
+        downloads.forEach(Link::close);
         if (standby != null) standby.close();
         if (conn != null) conn.sendAndClose(new Msg("bye"));
     }
@@ -183,6 +238,9 @@ public final class GuestCore implements Conn.Handler {
     }
 
     @Override public void onMsg(Conn c, Msg m) {
+        if (leaving || (c != conn && c != standby)) return;
+        if (token.isEmpty() && !"wait".equals(m.type) && !"welcome".equals(m.type)
+                && !"bye".equals(m.type) && !"pong".equals(m.type)) return;
         switch (m.type) {
             case "hotspot": events.onHotspot(this, m); break;
             case "sendFile": sendFile(m); break;
@@ -191,7 +249,14 @@ public final class GuestCore implements Conn.Handler {
                 if (c == conn) clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;
             case "wait": events.onWaiting(c.code); break;
+            case "direct":
+                if (!token.isEmpty()) events.onDirect(m.str("ssid"), m.str("pass"), m.integer("freq"));
+                break;
             case "welcome":
+                if (session != null && !session.matches(m)) { c.close(); return; }
+                session = new Session(m);
+                // Wi-Fi peers answer every second. Detect a silent route loss before playback drifts.
+                if (dialer == null) c.setIdleLimit(4500);
                 guestAp = m.bool("guestAp");
                 token = m.str("tok");
                 events.onJoined(m.str("room"));
@@ -213,6 +278,7 @@ public final class GuestCore implements Conn.Handler {
 
     @Override public synchronized void onClosed(Conn c) {
         if (c != conn) { if (c == standby) standby = null; return; }
+        downloads.forEach(Link::close);
         if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {
             conn = standby;
             standby = null;
