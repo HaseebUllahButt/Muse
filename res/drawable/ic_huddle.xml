@@ -1,9 +1,14 @@
-<!-- Huddle mark "Shared Play": a rounded square with two play shapes cut out. One colour; tint as needed. -->
+<!-- Two phones form an H around a shared play button. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp"
-    android:viewportWidth="128" android:viewportHeight="128">
-    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M41,14H87A27,27 0,0 1,114,41V87A27,27 0,0 1,87,114H41A27,27 0,0 1,14,87V41A27,27 0,0 1,41,14Z
-            M38,38C35,38 33,40 33,44V78C33,82 37,84 41,82L49,77V51C49,48 50,46 52,45L41,39C40,38.5 39,38 38,38Z
-            M62,45C58,43 54,45 54,50V86C54,90 58,92 62,90L91,72C95,70 95,65 91,63Z"/>
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M4.5,2.5H6.5Q9,2.5 9,5V7H15V5Q15,2.5 17.5,2.5H19.5Q22,2.5 22,5V19Q22,21.5 19.5,21.5H17.5Q15,21.5 15,19V17H9V19Q9,21.5 6.5,21.5H4.5Q2,21.5 2,19V5Q2,2.5 4.5,2.5Z
+            M4.75,5H6.25Q7,5 7,5.75V17.25Q7,18 6.25,18H4.75Q4,18 4,17.25V5.75Q4,5 4.75,5Z
+            M17.75,5H19.25Q20,5 20,5.75V17.25Q20,18 19.25,18H17.75Q17,18 17,17.25V5.75Q17,5 17.75,5Z
+            M10.25,9.3Q10.25,8.7 10.8,9.02L14.95,11.55Q15.7,12 14.95,12.45L10.8,14.98Q10.25,15.3 10.25,14.7Z"/>
 </vector>
