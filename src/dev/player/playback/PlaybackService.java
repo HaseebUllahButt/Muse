@@ -16,6 +16,7 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -42,6 +43,8 @@ import dev.player.library.Song;
 public class PlaybackService extends Service implements Player.Listener {
     private static final String CHANNEL = "playback";
     private static final int NOTIFICATION_ID = 1;
+    private static final String ACTION_CLOSE = "dev.player.CLOSE";
+    private static final String CLOSE_LABEL = "Stop and close";
     private static final int ART_SIZE = 512;
     /** Stay foreground this long after pausing. Some phones (Infinix) delete a paused media
      *  notification at once if it is not foreground, which would drop the lock-screen controls. */
@@ -115,7 +118,10 @@ public class PlaybackService extends Service implements Player.Listener {
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { player.resume(); }
             @Override public void onPause() { player.pause(); }
-            @Override public void onStop() { player.pause(); }
+            @Override public void onStop() { stopPlayback(); }
+            @Override public void onCustomAction(String action, Bundle extras) {
+                if (ACTION_CLOSE.equals(action)) stopPlayback();
+            }
             @Override public void onSkipToNext() { player.next(); }
             @Override public void onSkipToPrevious() { player.prev(); }
             @Override public void onSeekTo(long pos) { player.seekTo((int) pos); }
@@ -143,8 +149,15 @@ public class PlaybackService extends Service implements Player.Listener {
         if (ACTION_TOGGLE.equals(a)) player.toggle();
         else if (ACTION_NEXT.equals(a)) player.next();
         else if (ACTION_PREV.equals(a)) player.prev();
+        else if (ACTION_CLOSE.equals(a)) stopPlayback();
         else if (ACTION_DISMISS.equals(a) && !player.isPlaying()) stopSelf();
         return START_NOT_STICKY;
+    }
+
+    private void stopPlayback() {
+        handler.removeCallbacks(pressDone);
+        player.stopFromNotification();
+        stopSelf();
     }
 
     @Override public void onDestroy() {
@@ -253,6 +266,7 @@ public class PlaybackService extends Service implements Player.Listener {
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
+                .addCustomAction(ACTION_CLOSE, CLOSE_LABEL, R.drawable.muse_close)
                 .setState(state, n.position, n.playing ? n.speed : 0f, n.at)
                 .build());
         if (s != null && (s != sentSong || n.art != sentArt || n.duration != sentDuration)) {
@@ -293,9 +307,10 @@ public class PlaybackService extends Service implements Player.Listener {
                 .addAction(button(playing ? R.drawable.ic_pause : R.drawable.ic_play,
                         playing ? "Pause" : "Play", ACTION_TOGGLE, 2))
                 .addAction(button(R.drawable.ic_next, "Next", ACTION_NEXT, 3))
+                .addAction(button(R.drawable.muse_close, CLOSE_LABEL, ACTION_CLOSE, 5))
                 .setStyle(new Notification.MediaStyle()
                         .setMediaSession(session == null ? null : session.getSessionToken())
-                        .setShowActionsInCompactView(0, 1, 2));
+                        .setShowActionsInCompactView(1, 2, 3));
         return b.build();
     }
 

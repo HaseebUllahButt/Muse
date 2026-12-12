@@ -179,6 +179,22 @@ public final class Player implements Engine.Callback {
         savePosition();
     }
 
+    /** Stop immediately, keeping the queue and position for the next explicit play. */
+    void stopFromNotification() {
+        stopSeek();
+        remote("pause", 0);
+        resumeOnFocus = false;
+        openPlay = false;
+        engine.pause(false);
+        setPlaying(false);
+        savePosition();
+        if (focus != null) audio.abandonAudioFocusRequest(focus);
+        if (ducked) {
+            ducked = false;
+            applyVolume();
+        }
+    }
+
     private boolean fadeOnPause() {
         return settings.getBoolean(Prefs.FADE_ON_PAUSE, true) && !syncActive();   // silent mode: volume is 0 anyway
     }

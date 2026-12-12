@@ -9,6 +9,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -291,7 +292,7 @@ public class SettingsScreen extends PanelFrame {
                 if (Prefs.MIN_SONG_MS.equals(key)) libraryDirty = true;
             }
         });
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(40));
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(48));
         bl.topMargin = Ui.dpi(4);
         col.addView(bar, bl);
         card.addView(col);
@@ -313,7 +314,17 @@ public class SettingsScreen extends PanelFrame {
     }
 
     private SeekBar makeSeekBar(int max) {
-        SeekBar bar = new SeekBar(getContext());
+        SeekBar bar = new SeekBar(getContext()) {
+            @Override public boolean onTouchEvent(MotionEvent event) {
+                // Reserve this gesture before the panel can treat a rightward drag as Back.
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) getParent().requestDisallowInterceptTouchEvent(true);
+                boolean handled = super.onTouchEvent(event);
+                if (!handled || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                return handled;
+            }
+        };
         bar.setMax(max);
         bar.setProgressTintList(ColorStateList.valueOf(0xFFFFFFFF));
         bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF555555));
