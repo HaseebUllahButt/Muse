@@ -809,6 +809,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private void buildHome(Page p) {
         p.title = "Library";
         if (p.home == null) {
+            p.list.setTopBarVisible(false, Ui.dpi(10));
             p.home = new LibHomeHeader(getContext());
             p.home.setOnSearch(() -> push(newPage(SEARCH, null)));
             p.list.setHeaderView(p.home);

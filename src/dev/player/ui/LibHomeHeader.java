@@ -17,10 +17,7 @@ import android.widget.TextView;
 
 import java.util.List;
 
-/**
- * Library home: big title, a search bar, a strip of the newest songs with art, and two-column tiles for the
- * sections. An optional message (no permission, loading, no music) replaces the strip and tiles.
- */
+/** Library home with a compact title, search and section list. */
 public final class LibHomeHeader extends LinearLayout {
     /** One card of the strip. */
     public static final class Card {
@@ -44,13 +41,21 @@ public final class LibHomeHeader extends LinearLayout {
         super(c);
         setOrientation(VERTICAL);
         setPadding(0, Ui.dpi(8), 0, Ui.dpi(24));
-        title = LibSheet.text(c, "Library", 30, Ui.TEXT_PRIMARY, true, 1);
-        title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 30);
-        title.setPadding(Ui.dpi(20), 0, Ui.dpi(20), 0);
-        addView(title);
-        sub = LibSheet.text(c, "", 13, Ui.TEXT_SECONDARY, false, 1);
-        sub.setPadding(Ui.dpi(20), Ui.dpi(4), Ui.dpi(20), 0);
-        addView(sub);
+        LinearLayout heading = new LinearLayout(c);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(Ui.dpi(13), 0, Ui.dpi(20), 0);
+        ImageView cassette = new ImageView(c);
+        cassette.setImageResource(dev.player.R.drawable.ic_cassette);
+        heading.addView(cassette, new LayoutParams(Ui.dpi(44), Ui.dpi(44)));
+        LinearLayout labels = new LinearLayout(c);
+        labels.setOrientation(VERTICAL);
+        labels.setPadding(Ui.dpi(5), 0, 0, 0);
+        title = LibSheet.text(c, "Library", 21, Ui.TEXT_PRIMARY, true, 1);
+        labels.addView(title);
+        sub = LibSheet.text(c, "", 12, Ui.TEXT_SECONDARY, false, 1);
+        labels.addView(sub);
+        heading.addView(labels, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        addView(heading);
 
         search = new LinearLayout(c);
         search.setGravity(Gravity.CENTER_VERTICAL);
@@ -69,7 +74,7 @@ public final class LibHomeHeader extends LinearLayout {
         hint.setPadding(Ui.dpi(14), 0, 0, 0);
         search.addView(hint);
         LayoutParams slp = new LayoutParams(LayoutParams.MATCH_PARENT, Ui.dpi(50));
-        slp.setMargins(Ui.dpi(16), Ui.dpi(18), Ui.dpi(16), 0);
+        slp.setMargins(Ui.dpi(16), Ui.dpi(14), Ui.dpi(16), 0);
         addView(search, slp);
 
         stripLabel = label(c, "Recently added");
@@ -84,7 +89,7 @@ public final class LibHomeHeader extends LinearLayout {
 
         tiles = new LinearLayout(c);
         tiles.setOrientation(VERTICAL);
-        tiles.setPadding(Ui.dpi(14), Ui.dpi(20), Ui.dpi(14), 0);
+        tiles.setPadding(Ui.dpi(14), Ui.dpi(10), Ui.dpi(14), 0);
         addView(tiles);
 
         message = new LibEmptyView(c);

@@ -122,7 +122,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         addView(blur, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         libraryShade = new View(c);
-        libraryShade.setBackgroundColor(0xE6000000);
+        libraryShade.setBackgroundColor(0xFF000000);
         libraryShade.setAlpha(0f);
         addView(libraryShade, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
