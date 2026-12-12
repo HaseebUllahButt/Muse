@@ -52,6 +52,12 @@ public final class GuestCore implements Conn.Handler {
 
     public boolean usingHotspot() { return local != null; }
 
+    private volatile boolean guestAp;
+    public boolean canOfferHotspot() { return guestAp; }
+    public void offerHotspot(String ssid, String password, boolean wpa3) {
+        send(new Msg("guestHotspot").put("ssid", ssid).put("password", password).put("wpa3", wpa3));
+    }
+
     public void requestHotspot() { send(new Msg("hotspotRequest")); }
 
     private Link.Dialer transfer() {
@@ -186,6 +192,7 @@ public final class GuestCore implements Conn.Handler {
                 break;
             case "wait": events.onWaiting(c.code); break;
             case "welcome":
+                guestAp = m.bool("guestAp");
                 token = m.str("tok");
                 events.onJoined(m.str("room"));
                 break;

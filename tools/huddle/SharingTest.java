@@ -10,13 +10,20 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
     private final CompletableFuture<HostCore.Member> joined = new CompletableFuture<>();
     private final CompletableFuture<TrackInfo> offered = new CompletableFuture<>();
     private final CompletableFuture<String> ticket = new CompletableFuture<>();
+    private final CompletableFuture<Msg> reverse = new CompletableFuture<>();
     private final CompletableFuture<Void> restored = new CompletableFuture<>();
     private final CompletableFuture<String> command = new CompletableFuture<>();
 
     public void onJoinRequest(HostCore.Member m) { joined.complete(m); }
     public void onMembersChanged() {}
     public void onHotspotRequest(HostCore.Member m) { m.offerHotspot("Test", "test-only", 1, false); }
-    public void onHotspot(GuestCore source, Msg offer) { ticket.complete(offer.str("ticket")); }
+    public void onGuestHotspot(HostCore.Member member, Msg offer) {
+        if ("Test".equals(offer.str("ssid"))) member.hotspotAddress("192.168.1.2", "192.168.1.1", 47820);
+    }
+    public void onHotspot(GuestCore source, Msg offer) {
+        if (offer.has("address")) reverse.complete(offer);
+        else ticket.complete(offer.str("ticket"));
+    }
     public void onFallback(GuestCore source) { restored.complete(null); }
     public void onOffer(HostCore.Member m, TrackInfo track) { offered.complete(track); }
     public void onCommand(HostCore.Member m, String cmd, int arg) { command.complete(cmd); }
@@ -68,6 +75,14 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
             guest.sendCmd("pause", 0);
             if (!"pause".equals(command.get(5, TimeUnit.SECONDS)) || member.primed != 123 || member.leadMs != 835)
                 throw new AssertionError("timing or guest control");
+            if (!guest.canOfferHotspot()) throw new AssertionError("guest hotspot capability");
+            guest.offerHotspot("Test", "test-only", false);
+            Msg reply = reverse.get(5, TimeUnit.SECONDS);
+            if (!"192.168.1.2".equals(reply.str("address")) || !"192.168.1.1".equals(reply.str("gateway"))
+                    || reply.integer("port") != 47820 || !guest.upgrade(path, reply.str("ticket"))
+                    || !guest.fetch(key, "lrc", copy, null) || Files.mismatch(lyrics.toPath(), copy.toPath()) != -1
+                    || host.members.size() != 1)
+                throw new AssertionError("guest hotspot upgrade");
             System.out.println("Hotspot transfer, lyrics in both directions, fallback, speaker timing and pause passed");
         } finally {
             guest.leave();

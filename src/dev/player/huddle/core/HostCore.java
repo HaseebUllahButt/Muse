@@ -22,6 +22,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public interface Events {
         void onMembersChanged();
         default void onHotspotRequest(Member member) {}
+        default void onGuestHotspot(Member member, Msg offer) {}
         /** A phone asks to join. Call allow() or deny(). */
         void onJoinRequest(Member m);
         /** A guest pressed play, pause, next, prev or seek (arg = ms). */
@@ -41,6 +42,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             upgradeKey = ssid == null ? null : randomToken();
             conn.send(new Msg("hotspot").put("ssid", ssid).put("password", password)
                     .put("port", port).put("wpa3", wpa3).put("ticket", upgradeKey));
+        }
+
+        public synchronized void hotspotAddress(String address, String gateway, int port) {
+            upgradeKey = randomToken();
+            conn.send(new Msg("hotspot").put("address", address).put("gateway", gateway)
+                    .put("port", port).put("ticket", upgradeKey));
         }
 
         public final int filePort;
@@ -103,7 +110,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
         members.add(m);
-        m.conn.send(new Msg("welcome").put("room", roomName).put("rid", roomId).put("tok", m.token).put("htok", hostToken));
+        m.conn.send(new Msg("welcome").put("guestAp", members.size() == 1).put("room", roomName)
+                .put("rid", roomId).put("tok", m.token).put("htok", hostToken));
         m.conn.send(track);
         m.conn.send(next);
         Msg s = state;
@@ -232,6 +240,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("bye".equals(m.type)) { c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
+            case "guestHotspot":
+                if (!who.hotspot && c == who.conn) events.onGuestHotspot(who, m);
+                break;
             case "hotspotRequest":
                 if (!who.hotspot && c == who.conn) events.onHotspotRequest(who);
                 break;

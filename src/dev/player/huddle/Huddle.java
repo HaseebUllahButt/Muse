@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 
+import dev.player.huddle.core.Msg;
 import dev.player.huddle.core.Udp;
 import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.Files;
@@ -714,7 +715,27 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private final java.util.concurrent.atomic.AtomicInteger offers = new java.util.concurrent.atomic.AtomicInteger();
     private final HostCore.Events hostEvents = new HostCore.Events() {
-        @Override public void onMembersChanged() { main.post(() -> { checkStart(); fire(); }); }
+        @Override public void onMembersChanged() {
+            main.post(() -> {
+                if (host != null) hotspot.membersChanged(host);
+                checkStart();
+                fire();
+            });
+        }
+
+        @Override public void onGuestHotspot(HostCore.Member m, Msg offer) {
+            main.post(() -> {
+                HostCore session = host;
+                if (session == null || !session.members.contains(m)) return;
+                if (!m.slow || session.members.size() != 1 || hotspot.active() || hotspot.joining()) {
+                    m.offerHotspot(null, null, 0, false);
+                    return;
+                }
+                discovery.prepareHotspot(() -> {
+                    if (host == session) hotspot.joinGuest(session, m, offer);
+                });
+            });
+        }
 
         @Override public void onHotspotRequest(HostCore.Member m) {
             main.post(() -> {
@@ -983,7 +1004,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     public String connectionName() {
-        if (role == HOSTING) return hotspot.active() ? "Local hotspot" : "";
+        if (role == HOSTING) return hotspot.active() || hotspot.usingGuest() ? "Local hotspot" : "";
         if (role != JOINED || guest == null) return "";
         if (guest.usingHotspot()) return "Local hotspot";
         if (guest.slow()) return "Bluetooth";
@@ -993,6 +1014,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private void finishHotspot(GuestCore source, boolean connected) {
         if (source != guest || role != JOINED) return;
         requestingHotspot = false;
+        if (!connected) hotspot.close();
         Log.i(TAG, connected ? "local hotspot connected" : "keeping original link");
         lastMessage = connected ? "" : "Hotspot unavailable. Using " + connectionName() + ".";
         ensure(want, true);
@@ -1025,20 +1047,24 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     GuestCore source = guest;
                     requestingHotspot = true;
                     lastMessage = "Setting up a local hotspot…";
-                    source.requestHotspot();
+                    // Vivo can miss a new hotspot in its system Wi-Fi picker.
+                    boolean reverse = source.slow() && source.canOfferHotspot()
+                            && "vivo".equalsIgnoreCase(Build.MANUFACTURER);
+                    if (reverse) hotspot.offerAsGuest(source);
+                    else source.requestHotspot();
                     main.postDelayed(() -> {
                         if (requestingHotspot && guest == source) finishHotspot(source, false);
-                    }, 13000);
+                    }, reverse ? 75000 : 13000);
                 }
                 fire();
             });
         }
 
-        @Override public void onHotspot(GuestCore source, dev.player.huddle.core.Msg offer) {
+        @Override public void onHotspot(GuestCore source, Msg offer) {
             main.post(() -> {
                 if (role != JOINED || guest != source || !requestingHotspot) return;
                 requestingHotspot = false;
-                lastMessage = "Join the local hotspot when Android asks.";
+                lastMessage = hotspot.active() ? "Connecting…" : "Join the local hotspot when Android asks.";
                 fire();
                 hotspot.join(source, offer, work, ok -> finishHotspot(source, ok));
             });
@@ -1047,7 +1073,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void onFallback(GuestCore source) {
             main.post(() -> {
                 if (guest != source) return;
-                hotspot.releaseNetwork();
                 finishHotspot(source, false);
             });
         }
@@ -1056,7 +1081,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 if (role != JOINED && role != JOINING) return;
                 guest = null;
-                hotspot.releaseNetwork();
+                hotspot.close();
                 requestingHotspot = false;
                 if (role == JOINING && "lost".equals(why) && pendingFail != null) {   // not a host there: next option
                     Runnable next = pendingFail;

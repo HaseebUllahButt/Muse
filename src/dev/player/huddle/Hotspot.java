@@ -3,6 +3,7 @@ package dev.player.huddle;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.InetAddresses;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -23,8 +24,9 @@ import dev.player.huddle.core.Msg;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.Socket;
-import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -34,7 +36,9 @@ final class Hotspot {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WifiManager wifi;
     private final ConnectivityManager cm;
-    private final HashSet<HostCore.Member> pending = new HashSet<>();
+    private final ArrayList<Consumer<SoftApConfiguration>> pending = new ArrayList<>();
+    private HostCore.Member peer;
+    private boolean upgraded;
     private WifiManager.LocalOnlyHotspotReservation reservation;
     private WifiManager.LocalOnlyHotspotCallback starting;
     private ConnectivityManager.NetworkCallback joining;
@@ -50,11 +54,41 @@ final class Hotspot {
 
     boolean active() { return reservation != null; }
 
-    @SuppressLint("MissingPermission")
     void offer(HostCore session, HostCore.Member member) {
-        if (!session.members.contains(member)) return;
-        if (reservation != null) { share(session, member); return; }
-        pending.add(member);
+        if (!session.members.contains(member) || peer != null) {
+            member.offerHotspot(null, null, 0, false);
+            return;
+        }
+        start(cfg -> {
+            if (!session.members.contains(member)) return;
+            if (!valid(cfg)) member.offerHotspot(null, null, 0, false);
+            else member.offerHotspot(cfg.getSsid(), cfg.getPassphrase(), session.port(),
+                    cfg.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
+        });
+    }
+
+    void offerAsGuest(GuestCore guest) {
+        start(cfg -> {
+            if (!valid(cfg)) { close(); guest.requestHotspot(); return; }
+            guest.offerHotspot(cfg.getSsid(), cfg.getPassphrase(),
+                    cfg.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
+        });
+    }
+
+    private boolean valid(SoftApConfiguration cfg) {
+        return cfg != null && cfg.getSsid() != null && cfg.getPassphrase() != null;
+    }
+
+    private void complete(SoftApConfiguration cfg) {
+        var callbacks = new ArrayList<>(pending);
+        pending.clear();
+        for (var callback : callbacks) callback.accept(cfg);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void start(Consumer<SoftApConfiguration> result) {
+        if (reservation != null) { result.accept(reservation.getSoftApConfiguration()); return; }
+        pending.add(result);
         if (starting != null) return;
         int id = ++generation;
         starting = new WifiManager.LocalOnlyHotspotCallback() {
@@ -63,8 +97,7 @@ final class Hotspot {
                 reservation = r;
                 starting = null;
                 Log.i(TAG, "local hotspot ready");
-                for (HostCore.Member m : pending) share(session, m);
-                pending.clear();
+                complete(r.getSoftApConfiguration());
             }
             @Override public void onStopped() {
                 if (generation == id) { reservation = null; starting = null; Log.i(TAG, "hotspot stopped"); }
@@ -73,8 +106,7 @@ final class Hotspot {
                 if (generation != id || starting != this) return;
                 Log.w(TAG, "hotspot unavailable " + reason);
                 starting = null;
-                for (HostCore.Member m : pending) m.offerHotspot(null, null, 0, false);
-                pending.clear();
+                complete(null);
             }
         };
         WifiManager.LocalOnlyHotspotCallback callback = starting;
@@ -83,15 +115,64 @@ final class Hotspot {
         catch (RuntimeException e) { callback.onFailed(-2); }
     }
 
-    private void share(HostCore session, HostCore.Member member) {
+    // Only the Wi-Fi roles change. The room owner still serves the song and clock.
+    void joinGuest(HostCore session, HostCore.Member member, Msg offer) {
         if (!session.members.contains(member)) return;
-        SoftApConfiguration cfg = reservation.getSoftApConfiguration();
-        if (cfg == null || cfg.getSsid() == null || cfg.getPassphrase() == null) {
+        if (peer != null || active() || starting != null || session.members.size() != 1) {
             member.offerHotspot(null, null, 0, false);
             return;
         }
-        member.offerHotspot(cfg.getSsid(), cfg.getPassphrase(), session.port(),
-                cfg.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
+        peer = member;
+        joining = new ConnectivityManager.NetworkCallback() {
+            @Override public void onLinkPropertiesChanged(Network network, LinkProperties props) {
+                if (joining != this || connected) return;
+                Inet4Address gateway = gateway(props);
+                if (gateway == null) return;
+                for (var addr : props.getLinkAddresses()) {
+                    if (!(addr.getAddress() instanceof Inet4Address ip)) continue;
+                    connected = true;
+                    member.hotspotAddress(ip.getHostAddress(), gateway.getHostAddress(), session.port());
+                    main.postDelayed(() -> {
+                        if (joining == this && !member.hotspot) releaseNetwork();
+                    }, 10000);
+                    return;
+                }
+            }
+            @Override public void onLost(Network network) { onUnavailable(); }
+            @Override public void onUnavailable() {
+                if (joining != this) return;
+                if (!connected) member.offerHotspot(null, null, 0, false);
+                releaseNetwork();
+            }
+        };
+        requestNetwork(offer);
+    }
+
+    void membersChanged(HostCore session) {
+        if (peer == null) return;
+        if (!session.members.contains(peer) || (upgraded && !peer.hotspot)) releaseNetwork();
+        else if (peer.hotspot) upgraded = true;
+    }
+
+    boolean usingGuest() { return peer != null && peer.hotspot; }
+
+    private static Link.Tcp dialFromHotspot(Msg offer, int port) throws IOException {
+        // Accept only a local client on our own hotspot subnet. Never resolve a peer-supplied name.
+        String address = offer.str("address"), gateway = offer.str("gateway");
+        if (!InetAddresses.isNumericAddress(address) || !InetAddresses.isNumericAddress(gateway)
+                || !(InetAddresses.parseNumericAddress(address) instanceof Inet4Address host)
+                || !(InetAddresses.parseNumericAddress(gateway) instanceof Inet4Address local)
+                || !local.isSiteLocalAddress() || host.equals(local)
+                || NetworkInterface.getByInetAddress(local) == null
+                || !new android.net.IpPrefix(local, 24).contains(host))
+            throw new IOException("Invalid hotspot address");
+        Socket socket = new Socket();
+        try {
+            socket.bind(new InetSocketAddress(local, 0));
+            socket.connect(new InetSocketAddress(host, port), 3500);
+            socket.setSoTimeout(7000);
+            return new Link.Tcp(socket);
+        } catch (IOException e) { socket.close(); throw e; }
     }
 
     // Android assigns the address. Never assume the hotspot is 192.168.43.1.
@@ -102,11 +183,21 @@ final class Hotspot {
         return null;
     }
 
-    @SuppressLint("MissingPermission")
     void join(GuestCore guest, Msg offer, Executor work, Consumer<Boolean> result) {
         String ticket = offer.str("ticket");
         int port = offer.integer("port");
         if (ticket.isEmpty() || port <= 0 || port > 65535) { result.accept(false); return; }
+        if (active()) {
+            int id = generation;
+            work.execute(() -> {
+                boolean ok = guest.upgrade(() -> dialFromHotspot(offer, port), ticket);
+                main.post(() -> {
+                    if (id == generation) result.accept(ok);
+                    else if (ok) guest.hotspotLost();
+                });
+            });
+            return;
+        }
         joining = new ConnectivityManager.NetworkCallback() {
             boolean dialing, attached;
             @Override public void onLinkPropertiesChanged(Network network, LinkProperties props) {
@@ -140,6 +231,11 @@ final class Hotspot {
                 else result.accept(false);
             }
         };
+        requestNetwork(offer);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void requestNetwork(Msg offer) {
         try {
             WifiNetworkSpecifier.Builder spec = new WifiNetworkSpecifier.Builder().setSsid(offer.str("ssid"));
             if (offer.bool("wpa3")) spec.setWpa3Passphrase(offer.str("password"));
@@ -158,8 +254,10 @@ final class Hotspot {
         } catch (RuntimeException e) { joining.onUnavailable(); }
     }
 
-    void releaseNetwork() {
+    private void releaseNetwork() {
         ConnectivityManager.NetworkCallback cb = joining;
+        peer = null;
+        upgraded = false;
         joining = null;
         connected = false;
         if (cb != null) try { cm.unregisterNetworkCallback(cb); } catch (RuntimeException ignored) {}
