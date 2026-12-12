@@ -25,9 +25,10 @@ songs with an unknown artist. This does not change the audio.
 
 ## Adjust the sound
 
-Open **Now Playing → Sound**. Choose a preset or drag a point to adjust a frequency.
-Double-tap a point to reset it. Tap the device icon beside the power switch to
-choose a profile for your speaker or headphones.
+Open **Now Playing → Sound**. Tap **Preset** to choose or save a preset.
+Drag a point to see and adjust its gain. Double-tap it to reset that band.
+Use **More** for headphones, balance, stereo width, mono, and the limiter.
+Tap the device icon beside the power switch to choose an output profile.
 
 ## Follow the lyrics
 
