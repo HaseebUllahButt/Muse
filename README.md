@@ -61,3 +61,31 @@ With several phones connected, replace `SERIAL` with a device ID from
 ```sh
 ADB_SERIAL=SERIAL APP_ID=dev.player.test ./build.sh install
 ```
+
+## Update Muse
+
+Open **Settings → Updates**. Enable **Update alerts** for a daily check or
+tap **Check for updates**. Muse checks GitHub for the latest stable release.
+Automatic checks need a public release page. A private repository requires
+you to sign in to GitHub in a browser and open **Releases** manually.
+
+Download **Muse.apk**, open the file and tap **Update**. Android can ask
+you to allow installs from your browser. Keep Muse installed to preserve
+your settings and library. Android checks the signing key during the update.
+
+## Publish a release
+
+1. Increase the version in `AndroidManifest.xml`. Use three numbers.
+   For version `1.2.3`, set the version code to `1002003`.
+   The code equals `major * 1000000 + minor * 1000 + patch`.
+2. Commit the changes. Run `tools/release.sh` on the original signing machine.
+   It checks the tests, package name, signing certificate and version.
+3. Push the reviewed commit to GitHub. Create a release for that commit.
+   Use the exact tag from `build/release-tag`, for example `v1.2.3`.
+4. Attach `build/Muse.apk` and `build/Muse.apk.sha256`. Add release notes.
+5. Publish it as the latest stable release. Drafts and preview releases
+   do not trigger alerts.
+
+Keep the original signing key outside the repository. A new key cannot
+update existing installations. Builds from a different signing machine
+can use a separate app ID for testing.
