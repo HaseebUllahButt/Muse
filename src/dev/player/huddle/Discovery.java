@@ -458,20 +458,47 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     void connectDirect(Room r, Joined cb) {
         if (channel() == null || !directAllowed() || r.ssid == null || r.pass == null) { cb.done(null, false); return; }
-        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
-        if (r.freq > 0) b.setGroupOperatingFrequency(r.freq);       // look on the host's channel at once
-        Log.i(TAG, "joining direct group " + r.ssid + " on " + r.freq + " MHz");
-        WifiP2pConfig cfg = b.build();
         int attempt = ++directAttempt;
+        // Android can retain a group across an app restart. Joining it again
+        // fails on some phones even though the original link is still usable.
+        p2p.requestGroupInfo(ch, group -> {
+            if (attempt != directAttempt) return;
+            if (group != null && !group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
+                Log.i(TAG, "reusing current direct group");
+                directJoined = true;
+                waitForLink(cb, 0, attempt);
+            } else if (group == null) {
+                joinGroup(r, cb, attempt, true);
+            } else {
+                // A different group may belong to another app.
+                cb.done(null, false);
+            }
+        });
+    }
+
+    @SuppressLint("MissingPermission")
+    private void joinGroup(Room r, Joined cb, int attempt, boolean first) {
+        if (attempt != directAttempt) return;
+        if (ch == null || !directAllowed()) { cb.done(null, false); return; }
+        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
+        if (first && r.freq > 0) b.setGroupOperatingFrequency(r.freq);
+        Log.i(TAG, "joining direct group " + (first ? "on " + r.freq + " MHz" : "on any channel"));
         directJoined = true;
-        p2p.connect(ch, cfg, new WifiP2pManager.ActionListener() {
+        p2p.connect(ch, b.build(), new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() { if (attempt == directAttempt) waitForLink(cb, 0, attempt); }
-            @Override public void onFailure(int reason) { if (attempt != directAttempt) return; directJoined = false; Log.w(TAG, "direct connect failed " + reason); cb.done(null, false); }
+            @Override public void onFailure(int reason) {
+                if (attempt != directAttempt) return;
+                directJoined = false;
+                Log.w(TAG, "direct connect failed " + reason);
+                if (first) main.postDelayed(() -> joinGroup(r, cb, attempt, false), 450);
+                else cb.done(null, false);
+            }
         });
     }
 
     private void waitForLink(Joined cb, int tries, int attempt) {
-        if (attempt != directAttempt || ch == null) return;
+        if (attempt != directAttempt) return;
+        if (ch == null) { cb.done(null, false); return; }
         p2p.requestConnectionInfo(ch, info -> {
             if (attempt != directAttempt) return;
             if (info != null && info.groupFormed && info.groupOwnerAddress != null) {

@@ -105,6 +105,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private dev.player.huddle.core.Link.Dialer lastDialer;
     private int lastPort;
     private long retryUntil;
+    private Discovery.Room joinedRoom;
+    private int lookup;
 
     private Huddle(Context c) {
         app = c.getApplicationContext();
@@ -260,6 +262,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public void join(Discovery.Room r) {
         if (role != IDLE) return;
         role = JOINING;
+        joinedRoom = r;
+        loadIndex();
         room = r.name;
         lastMessage = "";
         fire();
@@ -303,7 +307,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (onlyBluetooth) { bluetooth.run(); return; }               // test: skip every Wi-Fi path
             raceWifi(r, internet);
         });
-        if (onlyBluetooth || onlyDirect) { viaBluetooth.run(); return; }
+        if (onlyBluetooth || onlyDirect || r.dev != null) { viaBluetooth.run(); return; }
         // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links.
         if (r.host != null) { connectTimeoutMs = 1100; connect(r.host, r.port, viaBluetooth); }
         else viaBluetooth.run();
@@ -373,11 +377,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private int wifiAttempt;
 
-    /** Try the shared addresses together. Give them a short head start so a working
-     * local network needs no new group. Only the winner sends a join request. */
+    /** Prefer the private group. Keep other local paths available if Android cannot join it. */
     private void raceWifi(Discovery.Room r, Runnable fallback) {
         int attempt = ++wifiAttempt;
         List<String> ips = onlyDirect || r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan);
+        if (!onlyDirect && r.host != null && !ips.contains(r.host)) ips.add(r.host);
         ips.removeAll(BleLink.localAddresses());
         ips.remove("192.168.49.1"); // group owner, reachable only after joining Direct
         boolean direct = r.pass != null && discovery.directAllowed();
@@ -392,15 +396,16 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 connect(ip, r.port, fallback);
             } else if (--pending[0] == 0) fallback.run();
         };
-        if (direct) main.postDelayed(() -> {
-            if (attempt == wifiAttempt && role == JOINING) discovery.connectDirect(r, result);
-        }, ips.isEmpty() ? 0 : 150);
-        for (String ip : ips) work.execute(() -> {
-            try {
-                dev.player.huddle.core.Link.Tcp.to(ip, r.port, 1100).dial().close();
-                main.post(() -> result.done(ip, true));
-            } catch (java.io.IOException e) { main.post(() -> result.done(ip, false)); }
-        });
+        if (direct) discovery.connectDirect(r, result);
+        main.postDelayed(() -> {
+            if (attempt != wifiAttempt || role != JOINING) return;
+            for (String ip : ips) work.execute(() -> {
+                try {
+                    dev.player.huddle.core.Link.Tcp.to(ip, r.port, 1100).dial().close();
+                    main.post(() -> result.done(ip, true));
+                } catch (java.io.IOException e) { main.post(() -> result.done(ip, false)); }
+            });
+        }, direct ? 1400 : 0);
     }
 
     /** Joins by address, for tests: "192.168.1.5:47820". */
@@ -457,12 +462,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
         fire();
     }
 
-    /** Tries the same host again in 2 s, while the rejoin window is open. */
+    /** Rebuild the local path if the network changed during playback. */
     private void retrySoon() {
         main.postDelayed(() -> {
             if (role != JOINING || guest != null) return;
             if (System.currentTimeMillis() >= retryUntil) { failJoin("Lost the link to the host."); return; }
-            connect(lastIp, lastPort, lastDialer, null);
+            Runnable previous = () -> connect(lastIp, lastPort, lastDialer, null);
+            if (!onlyBluetooth && joinedRoom != null && joinedRoom.pass != null)
+                raceWifi(joinedRoom, previous);
+            else previous.run();
         }, 2000);
     }
 
@@ -499,6 +507,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void endGuest() {
+        joinedRoom = null;
+        lookup++;
         recent.clear();
         wifiAttempt++;
         BtLink.unboost();
@@ -923,7 +933,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 player.setExact(true);
                 main.post(guestTick);
                 HuddleService.start(app);
-                buildLibraryIndex();
+                if (joinedRoom == null) loadIndex();
                 fire();
             });
         }
@@ -936,6 +946,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     Runnable next = pendingFail;
                     pendingFail = null;
                     next.run();
+                    return;
+                }
+                if (role == JOINING && "lost".equals(why) && retryUntil > 0) {
+                    retrySoon();
                     return;
                 }
                 if (role == JOINED && "lost".equals(why)) {     // short drop: keep the music going, rejoin
@@ -1028,10 +1042,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Song local = libraryByKey == null ? null : libraryByKey.get(t.key);
         if (local != null) { markReady(t, local); return; }
         GuestCore g = guest;
-        boolean small = g != null && g.slow();
-        File f = small ? cacheFile(t, "opus") : cacheFile(t, t.ext);
-        if (f.isFile() && (small ? f.length() > 0 : f.length() == t.size)) { markReady(t, external(t, f)); return; }
         if (g == null) return;
+        File original = cacheFile(t, t.ext);
+        if (original.isFile() && original.length() == t.size) { markReady(t, external(t, original)); return; }
+        boolean small = g.slow();
+        File f = small ? cacheFile(t, "opus") : original;
+        if (small && f.isFile() && f.length() > 0) { markReady(t, external(t, f)); return; }
+        if (libraryByKey == null) return; // loadIndex retries after the local scan or a short timeout
         if (!current && !loading.isEmpty()) { laterNext = t; return; }   // Give the current song all available bandwidth.
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
@@ -1053,6 +1070,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 loading.remove(t.key);
                 TrackInfo n = laterNext;
                 if (n != null && loading.isEmpty()) { laterNext = null; main.post(() -> ensure(n, false)); }
+                if (g != guest) {
+                    if (want != null && want.key.equals(t.key)) ensure(want, true);
+                    return;
+                }
                 if (got) markReady(t, external(t, f));
                 else if (want == t) {
                     lastMessage = "Could not get " + t.title + (small ? ". The Bluetooth link is too weak. Move the phones closer."
@@ -1247,26 +1268,32 @@ public final class Huddle implements Player.Listener, Player.Remote {
         fire();
     }
 
-    /** Index of this phone's songs by key, so a song we already have is not downloaded. */
-    private void buildLibraryIndex() {
-        List<Song> songs = new ArrayList<>(Library.get().songs());
-        work.execute(() -> {
-            HashMap<String, Song> m = new HashMap<>();
-            for (Song s : songs) {
-                long size = new File(s.path).length();
-                if (size > 0) m.put(TrackInfo.keyFor(size, s.duration, s.title, s.artist), s);
-            }
-            main.post(() -> {
-                libraryByKey = m;
-                if (want != null && !ready.containsKey(want.key)) ensureFromLibrary(want);
-                if (wantNext != null && !ready.containsKey(wantNext.key)) ensureFromLibrary(wantNext);
+    /** Check local songs during the join, before downloading one from the host. */
+    private void loadIndex() {
+        int request = ++lookup;
+        libraryByKey = null;
+        main.postDelayed(() -> {
+            if (lookup == request && libraryByKey == null) useIndex(new HashMap<>());
+        }, 1800);
+        Library.get().load(app, () -> {
+            if (lookup != request) return;
+            List<Song> songs = new ArrayList<>(Library.get().songs());
+            work.execute(() -> {
+                HashMap<String, Song> index = new HashMap<>();
+                for (Song s : songs) {
+                    long size = new File(s.path).length();
+                    if (size > 0) index.put(TrackInfo.keyFor(size, s.duration, s.title, s.artist), s);
+                }
+                main.post(() -> { if (lookup == request) useIndex(index); });
             });
         });
     }
 
-    private void ensureFromLibrary(TrackInfo t) {
-        Song s = libraryByKey.get(t.key);
-        if (s != null && !loading.contains(t.key)) markReady(t, s);
+    private void useIndex(HashMap<String, Song> index) {
+        libraryByKey = index;
+        if (role != JOINED) return;
+        ensure(want, true);
+        ensure(wantNext, false);
     }
 
     // ---- Shared helpers ----
