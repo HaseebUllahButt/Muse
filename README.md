@@ -31,6 +31,8 @@ songs with an unknown artist. This does not change the audio.
 Open **Now Playing → Sound**. Tap **Preset** to choose or save a preset.
 Drag a point to see and adjust its gain. Double-tap it to reset that band.
 Use **More** for headphones, balance, stereo width, mono, and the limiter.
+For the phone speaker, drag **Speaker boost** up to +6 dB. Muse limits loud peaks automatically.
+Double-tap the slider to turn boost off. This setting does not change your tone controls or headphone volume.
 Tap the device icon beside the power switch to choose an output profile.
 
 ## Follow the lyrics

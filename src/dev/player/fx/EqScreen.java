@@ -36,7 +36,8 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private final TextView deviceHint, errorText;
     private final FxSwitch power, limiter, mono;
     private final TextView hpValue, widthHint;
-    private final FxSlider balance, width;
+    private final FxSlider balance, width, boost;
+    private final TextView limText;
     private HeadphonePicker picker;
     private int padTop, padBottom;
     private final TextView presetValue;
@@ -136,6 +137,15 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         ScrollView extraScroll = new ScrollView(c);
         extraScroll.addView(extra);
         moreDialog = FxDialog.card(c, extraScroll);
+
+        boost = new FxSlider(c, "Speaker boost", 0, Eq.MAX_SPEAKER_BOOST, 0, 0, 1,
+                v -> v == 0 ? "Off" : "+" + Math.round(v) + " dB");
+        boost.setBackground(FxStyle.round(FxStyle.CARD, 22));
+        boost.setListener(new FxSlider.Listener() {
+            @Override public void onSlider(float v) { eq.setSpeakerBoost(Math.round(v)); }
+            @Override public void onSliderReset() { eq.setSpeakerBoost(0); }
+        });
+        extra.addView(boost, margins(0, 0, 0, 8, Ui.dpi(64)));
 
         // ---- headphones: one quiet line that opens the AutoEq search ----
         LinearLayout hp = new LinearLayout(c);
@@ -260,8 +270,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         lim.setGravity(Gravity.CENTER_VERTICAL);
         lim.setPadding(0, 0, 0, 0);
         lim.setBackground(FxStyle.pressable(null, 20));
-        TextView limText = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, true);
-        limText.setText("Limiter");
+        limText = FxStyle.text(c, 15, Ui.TEXT_PRIMARY, true);
         lim.addView(limText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         limiter = new FxSwitch(c);
         limiter.setContentDescription("Limiter");
@@ -270,7 +279,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         llp.leftMargin = Ui.dpi(8);
         lim.addView(limiter, llp);
-        lim.setOnClickListener(v -> limiter.performClick());
+        lim.setOnClickListener(v -> { if (limiter.isEnabled()) limiter.performClick(); });
         extra.addView(lim, margins(0, 0, 0, 0, Ui.dpi(48)));
         TextView done = FxDialog.button(c, "Done", Ui.TEXT_PRIMARY);
         done.setOnClickListener(v -> moreDialog.dismiss());
@@ -410,7 +419,6 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
     private void sync(boolean animate) {
         boolean on = eq.isEnabled();
         power.setChecked(on, animate);
-        limiter.setChecked(eq.isLimiter(), animate);
         graph.setOn(on);
         preamp.setOn(on);
         bass.setOn(on);
@@ -423,6 +431,14 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         width.setValue(eq.width());
         width.setOn(eq.widthAvailable());
         boolean speakerNow = !AudioOutputs.isHeadset(eq.isEditingActive() ? AudioOutputs.get(getContext()).key() : eq.editingProfile());
+        boost.setVisibility(speakerNow ? VISIBLE : GONE);
+        boost.setValue(eq.speakerBoost());
+        boost.setContentDescription("Speaker boost, " + (eq.speakerBoost() == 0 ? "off" : eq.speakerBoost() + " dB"));
+        boolean limited = speakerNow && eq.speakerBoost() > 0;
+        limText.setText(limited ? "Limiter · Auto" : "Limiter");
+        limiter.setEnabled(!limited);
+        limiter.setAlpha(limited ? 0.6f : 1f);
+        limiter.setChecked(limited || eq.isLimiter(), animate);
         widthHint.setVisibility(eq.width() > 100 && speakerNow ? VISIBLE : GONE);
         preamp.setValue(eq.preamp());
         bass.setValue(eq.bass());

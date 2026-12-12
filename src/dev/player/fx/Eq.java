@@ -2,6 +2,8 @@ package dev.player.fx;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.media.AudioDeviceInfo;
+import android.media.AudioRouting;
 import android.media.audiofx.DynamicsProcessing;
 import android.media.audiofx.Virtualizer;
 import android.os.Handler;
@@ -141,6 +143,15 @@ public final class Eq implements AudioOutputs.Listener {
     private final LinkedHashMap<String, Profile> profiles = new LinkedHashMap<>();
     private boolean single;
     private String activeKey, editKey;
+    // Keep this out of profiles. New devices and shared profiles can copy all the tone settings.
+    public static final int MAX_SPEAKER_BOOST = 6;
+    private int speakerBoost;
+    private AudioRouting player;
+    private boolean speaker;
+    private final AudioRouting.OnRoutingChangedListener routeChanged = source -> {
+        if (player == source) checkOutput();
+    };
+    private final Runnable checkStarted = this::checkOutput;
 
     private DynamicsProcessing dp;
     private Virtualizer virt;
@@ -196,13 +207,13 @@ public final class Eq implements AudioOutputs.Listener {
                 eq.setBand(k, new DynamicsProcessing.EqBand(true, CUTOFF[k], sent[k]));
             }
             b.setPreEqAllChannelsTo(eq);
-            b.setLimiterAllChannelsTo(limiterFx(limiterOn(p)));
+            sentLimiter = limiterMode(p);
+            b.setLimiterAllChannelsTo(limiterFx(sentLimiter));
             for (int ch = 0; ch < 2; ch++) {
                 sentIn[ch] = inputGain(p, ch);
                 b.setInputGainByChannelIndex(ch, sentIn[ch]);
             }
             dp = new DynamicsProcessing(0, session, b.build());
-            sentLimiter = limiterOn(p) ? 1 : 0;
             dp.setEnabled(running(p));
             sentEnabled = running(p) ? 1 : 0;
             error = null;
@@ -233,11 +244,70 @@ public final class Eq implements AudioOutputs.Listener {
         virt = null;
     }
 
-    /** The effect runs when the EQ is on, or ReplayGain or balance need it. */
-    private boolean running(Profile p) { return p.on || headroom != 0 || p.balance != 0; }
+    /** Follow the track that plays now. A connected device list alone cannot confirm the route. */
+    public void followOutput(AudioRouting source) {
+        if (source != player) {
+            if (speakerBoost > 0) watchRoute(false);
+            player = source;
+            if (speakerBoost > 0) watchRoute(true);
+        }
+        if (speakerBoost > 0) checkOutput();
+    }
 
-    /** The limiter follows the switch while the EQ is on, and is always on while ReplayGain boosts. */
-    private boolean limiterOn(Profile p) { return (p.on && p.limiter) || headroom > 0; }
+    private void watchRoute(boolean watch) {
+        h.removeCallbacks(checkStarted);
+        if (player == null) return;
+        try {
+            if (watch) {
+                player.addOnRoutingChangedListener(routeChanged, h);
+                // Some players do not report a route until the first buffer reaches the output.
+                h.postDelayed(checkStarted, 150);
+            } else player.removeOnRoutingChangedListener(routeChanged);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot monitor audio output", e);
+            player = null;
+        }
+    }
+
+    private void checkOutput() {
+        AudioDeviceInfo device = null;
+        if (speakerBoost > 0 && player != null) {
+            try { device = player.getRoutedDevice(); }
+            catch (RuntimeException ignored) { } // A released or unknown route gets no boost.
+        }
+        boolean builtIn = device != null && device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
+        if (speaker == builtIn) return;
+        speaker = builtIn;
+        h.removeCallbacks(push);
+        push.run();
+    }
+
+    public int speakerBoost() { return speakerBoost; }
+    public void setSpeakerBoost(int db) {
+        db = Math.max(0, Math.min(MAX_SPEAKER_BOOST, db));
+        if (db == speakerBoost) return;
+        boolean toggle = db == 0 || speakerBoost == 0;
+        speakerBoost = db;
+        if (toggle) {
+            watchRoute(db > 0);
+            checkOutput();
+        }
+        schedulePush();
+        scheduleSave();
+        fire();
+    }
+
+    private int activeBoost() {
+        return speaker && AudioOutputs.SPEAKER.equals(AudioOutputs.get(app).key()) ? speakerBoost : 0;
+    }
+
+    private boolean running(Profile p) { return p.on || headroom != 0 || p.balance != 0 || activeBoost() > 0; }
+
+    /** 0 = off, 1 = normal limiter, 2 and up = limiter with speaker gain. */
+    private int limiterMode(Profile p) {
+        int boost = activeBoost();
+        return boost > 0 || (p.on && p.limiter) || headroom > 0 ? 1 + boost : 0;
+    }
 
     /** Preamp (when the EQ is on) + ReplayGain boost + balance, for channel 0 (left) or 1 (right). */
     private float inputGain(Profile p, int ch) {
@@ -260,9 +330,14 @@ public final class Eq implements AudioOutputs.Listener {
         }
     }
 
-    private static DynamicsProcessing.Limiter limiterFx(boolean on) {
-        // in use, on/off, link group 0, attack 1 ms, release 60 ms, ratio 10:1, threshold -1 dB, no post gain
-        return new DynamicsProcessing.Limiter(true, on, 0, 1f, 60f, 10f, -1f, 0f);
+    private static DynamicsProcessing.Limiter limiterFx(int mode) {
+        if (mode > 1) {
+            // Lower the threshold by the same amount as the gain after limiting.
+            // Both channels share one gain envelope. Leave room for transients.
+            float db = mode - 1;
+            return new DynamicsProcessing.Limiter(true, true, 0, 1f, 100f, 40f, -1.5f - db, db);
+        }
+        return new DynamicsProcessing.Limiter(true, mode == 1, 0, 1f, 60f, 10f, -1f, 0f);
     }
 
     /** True if the effect is running on the player. */
@@ -366,7 +441,8 @@ public final class Eq implements AudioOutputs.Listener {
 
     @Override public void onOutputChanged(String oldKey, String newKey) {
         Log.i(TAG, "output " + oldKey + " -> " + newKey);
-        if (single) { fire(); return; }
+        if (speakerBoost > 0) checkOutput();
+        if (single) { forcePush(); fire(); return; }
         switchTo(newKey, true);
     }
 
@@ -607,8 +683,12 @@ public final class Eq implements AudioOutputs.Listener {
 
     // ---- Effect updates and saving ----
 
+    private void schedulePush() {
+        if (!pushPending) { pushPending = true; h.postDelayed(push, PUSH_MS); }
+    }
+
     private void changed() {
-        if (isEditingActive() && !pushPending) { pushPending = true; h.postDelayed(push, PUSH_MS); }
+        if (isEditingActive()) schedulePush();
         if (isEditingActive()) { h.removeCallbacks(logState); h.postDelayed(logState, 800); }
         scheduleSave();
         fire();
@@ -647,8 +727,8 @@ public final class Eq implements AudioOutputs.Listener {
                 float g = inputGain(p, ch);
                 if (g != sentIn[ch]) { dp.setInputGainbyChannel(ch, g); sentIn[ch] = g; }
             }
-            int lim = limiterOn(p) ? 1 : 0, run = running(p) ? 1 : 0;
-            if (lim != sentLimiter) { dp.setLimiterAllChannelsTo(limiterFx(lim == 1)); sentLimiter = lim; }
+            int lim = limiterMode(p), run = running(p) ? 1 : 0;
+            if (lim != sentLimiter) { dp.setLimiterAllChannelsTo(limiterFx(lim)); sentLimiter = lim; }
             if (run != sentEnabled) { dp.setEnabled(run == 1); sentEnabled = run; }
         } catch (RuntimeException e) {
             Log.w(TAG, "effect lost, making it again", e);
@@ -669,6 +749,7 @@ public final class Eq implements AudioOutputs.Listener {
             for (java.util.Map.Entry<String, Profile> e : profiles.entrySet()) pr.put(e.getKey(), e.getValue().toJson());
         } catch (JSONException e) { Log.w(TAG, "save", e); }
         prefs.edit()
+                .putInt("speakerBoost", speakerBoost)
                 .putBoolean("single", single)
                 .putString("profiles", pr.toString())
                 .putString("user", u.toString())
@@ -676,6 +757,7 @@ public final class Eq implements AudioOutputs.Listener {
     }
 
     private void load() {
+        speakerBoost = Math.max(0, Math.min(MAX_SPEAKER_BOOST, prefs.getInt("speakerBoost", 0)));
         single = prefs.getBoolean("single", false);
         try {
             JSONObject pr = new JSONObject(prefs.getString("profiles", "{}"));

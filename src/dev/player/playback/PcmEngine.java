@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
+import dev.player.fx.Eq;
 import dev.player.library.Song;
 
 import java.nio.ByteBuffer;
@@ -100,6 +101,7 @@ final class PcmEngine {
 
     void release() {
         loadGen++;
+        Eq.get(ctx).followOutput(null);
         Feeder f = feeder;
         feeder = null;
         cur = null;
@@ -143,6 +145,7 @@ final class PcmEngine {
         Feeder f = feeder;
         if (f == null) return;
         wantPlay = false;
+        Eq.get(ctx).followOutput(null);
         if (fade && f.playing) {
             rampTo(0f, FADE_OUT_MS);
             h.postDelayed(() -> { if (!wantPlay && feeder == f) f.pause(); }, FADE_OUT_MS + 20);
@@ -257,6 +260,7 @@ final class PcmEngine {
                     cb.onCompleted(n);
                 } else {
                     f.pause();
+                    Eq.get(ctx).followOutput(null);
                     wantPlay = false;
                     if (wake.isHeld()) wake.release();
                     cb.onCompleted(null);
@@ -380,6 +384,9 @@ final class PcmEngine {
             // Do not let the speaker run out of samples during a long file lookup.
             if (positioning) { playAfterSeek = true; return; }
             try { playNano = System.nanoTime(); at.play(); playing = true; pausedMediaUs = -1; } catch (Exception e) { Log.w(TAG, "play", e); }
+            eng.h.post(() -> {
+                if (eng.feeder == this && eng.wantPlay && playing) Eq.get(eng.ctx).followOutput(at);
+            });
             notifyAll();
         }
 
