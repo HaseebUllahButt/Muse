@@ -218,10 +218,13 @@ public final class Discovery {
                     main.post(() -> {
                         Map<String, byte[]> a = si.getAttributes();
                         String rid = text(a.get("rid"));
-                        if (!rid.isEmpty() && si.getHost() != null) {
+                        // Android caches Direct advertisements after leaving a group.
+                        // A Direct address alone is not a reachable shared Wi-Fi room.
+                        String ip = si.getHost() == null ? null : si.getHost().getHostAddress();
+                        if (!rid.isEmpty() && ip != null && !GO_IP.equals(ip)) {
                             Room r = room(rid);
                             r.name = text(a.get("n")).isEmpty() ? si.getServiceName() : text(a.get("n"));
-                            r.host = si.getHost().getHostAddress();
+                            r.host = ip;
                             r.port = si.getPort();
                             changed.run();
                         }

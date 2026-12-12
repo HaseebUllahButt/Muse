@@ -13,6 +13,7 @@ public final class GuestCore implements Conn.Handler {
         void onJoined(String room);
         /** why: "ended", "removed", "denied", "version", "lost" or "left". */
         void onLeft(String why);
+        default void onOfferFailed() {}
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
         /** Song key is heard at posUs when the host clock reads hostNs. */
@@ -28,7 +29,7 @@ public final class GuestCore implements Conn.Handler {
     private Conn conn;
     private volatile boolean leaving;
     private volatile String why = "lost";
-    private volatile String token = "", hostToken = "";
+    private volatile String token = "";
 
     private final Link.Dialer dialer;
     private volatile boolean slow;
@@ -77,7 +78,7 @@ public final class GuestCore implements Conn.Handler {
 
     public void sendCmd(String cmd, int arg) { send(new Msg("cmd").put("c", cmd).put("arg", arg)); }
 
-    public void primed(long request) { send(new Msg("primed").put("id", request)); }
+    public void primed(long request, int leadMs) { send(new Msg("primed").put("id", request).put("lead", leadMs)); }
 
     public void ready(String key) { send(new Msg("ready").put("key", key)); }
 
@@ -87,14 +88,35 @@ public final class GuestCore implements Conn.Handler {
         send(m);
     }
 
-    public void offer(TrackInfo t) { send(t.into(new Msg("offer"))); }
+    private final java.util.concurrent.ConcurrentHashMap<String, File> offered = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void offer(TrackInfo t, File file, File lyrics) {
+        offered.put(t.key + "/file", file);
+        if (lyrics != null) offered.put(t.key + "/lrc", lyrics);
+        send(t.into(new Msg("offer")));
+    }
+
+    // Open a second link in the same direction as the original join. This also
+    // works when the host cannot dial the guest directly, including Bluetooth.
+    private void sendFile(Msg request) {
+        File file = offered.get(request.str("key") + "/" + request.str("what"));
+        if (file == null || leaving) return;
+        new Thread(() -> {
+            Link link = null;
+            try {
+                link = (dialer != null ? dialer : Link.Tcp.to(host, port, 5000)).dial();
+                Conn upload = new Conn(link, false);
+                upload.sendNow(new Msg("upload").put("id", request.str("id")).put("tok", token));
+                Files.serve(upload, request, (key, what) -> file);
+            } catch (IOException ignored) {
+                if (link != null) link.close();
+            }
+        }, "huddle-share").start();
+    }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
         return Files.fetch(dialer != null ? dialer : Link.Tcp.to(host, port, 5000), token, key, what, dest, p);
     }
-
-    /** True if token is the host's pass (the host may get our offered songs). */
-    public boolean isHost(String t) { return !hostToken.isEmpty() && hostToken.equals(t); }
 
     public void leave() {
         leaving = true;
@@ -114,13 +136,14 @@ public final class GuestCore implements Conn.Handler {
 
     @Override public void onMsg(Conn c, Msg m) {
         switch (m.type) {
+            case "sendFile": sendFile(m); break;
+            case "offerFailed": events.onOfferFailed(); break;
             case "pong":
                 clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;
             case "wait": events.onWaiting(c.code); break;
             case "welcome":
                 token = m.str("tok");
-                hostToken = m.str("htok");
                 events.onJoined(m.str("room"));
                 break;
             case "track": events.onTrack(TrackInfo.from(m)); break;

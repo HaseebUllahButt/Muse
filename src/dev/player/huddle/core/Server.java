@@ -7,7 +7,10 @@ import java.net.Socket;
 
 /** Listens for other phones. A link starts with "get" (file) or "hello" (control). */
 public final class Server {
-    public interface Control { void onHello(Conn c, Msg hello); }
+    public interface Control {
+        void onHello(Conn c, Msg hello);
+        default void onUpload(Conn c, Msg upload) { c.close(); }
+    }
     /** Says if a pass may get files. */
     public interface Gate { boolean allows(String token); }
 
@@ -84,6 +87,7 @@ public final class Server {
             else { c.sendNow(new Msg("nofile")); c.close(); }
             return;
         }
+        if ("upload".equals(first.type) && control != null) { control.onUpload(c, first); return; }
         if ("hello".equals(first.type) && control != null) { control.onHello(c, first); return; }
         c.close();
     }

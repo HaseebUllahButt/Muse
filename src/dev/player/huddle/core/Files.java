@@ -51,13 +51,17 @@ public final class Files {
 
     /** Same, over any kind of link. */
     public static boolean fetch(Link.Dialer dialer, String token, String key, String what, File dest, Progress p) {
-        File part = new File(dest.getPath() + ".part");
+        return receive(null, dialer, token, key, what, dest, p);
+    }
+
+    static boolean receive(Conn upload, Link.Dialer dialer, String token, String key, String what, File dest, Progress p) {
+        File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
         final long[] lastByte = { System.currentTimeMillis() };
         final boolean[] over = { false };
         Thread watch = null;
         try {
-            l = dialer.dial();
+            l = upload == null ? dialer.dial() : upload.link;
             if (l.slow()) lastByte[0] += 90_000;       // the host may first need up to a minute to make the small copy
             // Watchdog: a link with no new bytes for 30 s is cut, so a retry can start (Bluetooth has no read timeout).
             final Link wl = l;
@@ -70,8 +74,8 @@ public final class Files {
             watch.setDaemon(true);
             watch.start();
             if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(l.slow() ? 60000 : 15000);
-            Conn c = new Conn(l, false);
-            c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
+            Conn c = upload == null ? new Conn(l, false) : upload;
+            if (upload == null) c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             if (l.slow()) System.err.println("huddle fetch: head " + head);
             if (!"file".equals(head.type)) return false;

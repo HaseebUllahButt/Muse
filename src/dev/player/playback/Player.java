@@ -491,6 +491,8 @@ public final class Player implements Engine.Callback {
         afterQueueEdit();
     }
 
+    public int speakerLeadMs() { return engine.speakerLeadMs(); }
+    public android.media.AudioDeviceInfo speakerOutput() { return engine.speakerOutput(); }
     public boolean speakerReady() { return engine.primed(); }
     public boolean startPrepared(long timeNs) { return engine.releaseAt(timeNs); }
 

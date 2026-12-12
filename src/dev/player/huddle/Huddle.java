@@ -70,8 +70,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private int role = IDLE;
     private String room = "", lastMessage = "";
-    private boolean guestsControl = true;
-
     // host
     private HostCore host;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> served = new java.util.concurrent.ConcurrentHashMap<>();     // key -> song we can send
@@ -82,7 +80,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     // guest
     private GuestCore guest;
-    private dev.player.huddle.core.Server guestFiles;
     private TrackInfo want, wantNext;
     private String stKey;
     private boolean stPlay;
@@ -146,11 +143,37 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     public void setMyName(String n) { prefs.edit().putString("name", n.trim()).apply(); fire(); }
 
-    public boolean guestsCanControl() { return guestsControl; }
+    public boolean canControl() { return role == HOSTING || role == JOINED; }
 
-    public void setGuestsCanControl(boolean on) { guestsControl = on; fire(); }
+    public Song sessionSong() {
+        if (role == HOSTING) return player.getCurrent();
+        return role == JOINED && want != null ? ready.get(want.key) : null;
+    }
 
-    /** The people in the session, me first. */
+    // Only tracks announced as the current song belong to this room's history.
+    private final java.util.LinkedHashMap<String, Song> recent = new java.util.LinkedHashMap<>();
+
+    private void remember(String key, Song song) {
+        if (key == null || song == null) return;
+        recent.remove(key);
+        recent.put(key, song);
+    }
+
+    public List<Song> choices() {
+        ArrayList<Song> songs = new ArrayList<>(recent.values());
+        java.util.Collections.reverse(songs);
+        HashSet<String> paths = new HashSet<>();
+        for (Song song : songs) paths.add(song.path);
+        if (!Library.hasPermission(app)) return songs;
+        if (libraryByKey != null) for (String key : recent.keySet()) {
+            Song local = libraryByKey.get(key);
+            if (local != null) paths.add(local.path);
+        }
+        for (Song song : Library.get().songs()) if (paths.add(song.path)) songs.add(song);
+        return songs;
+    }
+
+    /** The people in the session. */
     public List<Person> people() {
         ArrayList<Person> out = new ArrayList<>();
         if (role == HOSTING) {
@@ -171,10 +194,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** One line about this phone's sync, for guests. */
     public String syncText() {
         if (role != JOINED) return "";
-        if (want == null) return "Waiting for the host to play a song";
+        if (want == null) return "Connected";
         if (progress >= 0 && !ready.containsKey(want.key)) return "Getting the song… " + progress + "%";
         if (guestWarming != 0 || (stPlay && guest != null && guest.toLocal(stAt) > System.nanoTime())) return "Starting together…";
-        if (!stPlay) return "Paused by the host";
+        if (!stPlay) return "Paused";
         if (inSync) return "In sync";
         return "Catching up…";
     }
@@ -190,14 +213,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     public String outputName() { return latency.outputName(); }
-
-    public int delayMs() { return latency.extraMs(); }
-
-    public void setDelayMs(int ms) {
-        latency.setExtraMs(ms);
-        if (role == HOSTING) sendHostState();
-        settleUntil = 0;
-    }
 
     private static String memberStatus(HostCore.Member m) {
         switch (m.status) {
@@ -254,7 +269,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Runnable bluetooth = () -> {
             if (role != JOINING) return;
             if (r.dev == null || r.psm <= 0 || !discovery.bluetoothOn()) {
-                failJoin(r.pass == null && r.dev == null ? "Turn on Bluetooth on both phones to join without shared Wi-Fi." : fail);
+                failJoin(discovery.bluetoothOff() && r.pass == null && r.dev == null ? "Turn on Bluetooth on both phones to join without shared Wi-Fi." : fail);
                 return;
             }
             lastMessage = "No Wi-Fi link. Using Bluetooth: songs take about a minute to arrive.";
@@ -412,11 +427,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         lastPort = port;
         work.execute(() -> {
             try {
-                if (guestFiles == null) guestFiles = new dev.player.huddle.core.Server(this::findFile,
-                        tok -> { GuestCore x = guest; return x != null && x.isHost(tok); }, null);
                 int timeout = connectTimeoutMs;
                 connectTimeoutMs = 6000;
-                g.connect(myName(), deviceId(), guestFiles.port(), timeout);
+                g.connect(myName(), deviceId(), 0, timeout);
             } catch (Exception e) {
                 Log.w(TAG, "connect failed", e);
                 main.post(() -> {
@@ -469,6 +482,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             host.close();
             host = null;
             discovery.stopAdvertise();
+            recent.clear();
+            offers.incrementAndGet();
             served.clear();
             sendFile.clear();
         } else {
@@ -484,6 +499,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void endGuest() {
+        recent.clear();
         wifiAttempt++;
         BtLink.unboost();
         if (guestUdp != null) { guestUdp.close(); guestUdp = null; }
@@ -492,7 +508,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
         player.syncSpeed(1f);
         player.setExact(false);
         speed = 1f;
-        if (guestFiles != null) { guestFiles.close(); guestFiles = null; }
         discovery.disconnectDirect();
         want = wantNext = laterNext = null;
         readySent = null;
@@ -607,6 +622,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     // ---- Host ----
 
+    private final java.util.concurrent.atomic.AtomicInteger offers = new java.util.concurrent.atomic.AtomicInteger();
     private final HostCore.Events hostEvents = new HostCore.Events() {
         @Override public void onMembersChanged() { main.post(() -> { checkStart(); fire(); }); }
 
@@ -621,7 +637,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onCommand(HostCore.Member m, String cmd, int arg) {
             main.post(() -> {
-                if (!guestsControl || role != HOSTING) return;
+                if (role != HOSTING) return;
                 switch (cmd) {
                     case "play": player.resume(); break;
                     case "pause": player.pause(); break;
@@ -633,19 +649,37 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
 
         @Override public void onOffer(HostCore.Member m, TrackInfo t) {
-            if (!guestsControl) return;
+            HostCore session = host;
+            if (session == null) return;
+            int selection = offers.incrementAndGet();
+            main.post(() -> {
+                if (host == session && offers.get() == selection) {
+                    lastMessage = "Getting " + t.title + " from " + m.name + "…";
+                    fire();
+                }
+            });
             work.execute(() -> {
-                File f = cacheFile(t, t.ext);
-                boolean ok = f.isFile() || host.fetchFrom(m, t.key, "file", f, null);
-                if (ok && t.hasLrc) host.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null);
+                Song known = served.get(t.key);
+                File f = known == null ? cacheFile(t, t.ext) : new File(known.path);
+                boolean ok = known != null || (f.isFile() && f.length() == t.size) || session.fetchFrom(m, t.key, "file", f, null);
+                if (known == null && ok && t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null);
                 main.post(() -> {
-                    if (!ok || role != HOSTING) return;
-                    Song s = external(t, f);
+                    if (role != HOSTING || session != host || selection != offers.get()) return;
+                    if (!session.members.contains(m)) { lastMessage = ""; fire(); return; }
+                    if (!ok) {
+                        m.conn.send(new dev.player.huddle.core.Msg("offerFailed"));
+                        lastMessage = "Could not get the song from " + m.name + ". Try again on Wi-Fi.";
+                        fire();
+                        return;
+                    }
+                    Song s = known != null ? known : external(t, f);
                     served.put(t.key, s);
-                    player.playNext(s);
-                    player.next();
-                    if (!player.isPlaying()) player.resume();
-                    lastMessage = m.name + " played " + t.title;
+                    if (player.getCurrent() == null) player.play(List.of(s), 0);
+                    else {
+                        player.playNext(s);
+                        player.playAt(player.getIndex() + 1);
+                    }
+                    lastMessage = "";
                     fire();
                 });
             });
@@ -692,23 +726,37 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return true;
     }
 
+    // Allow time for the audio already queued at the speaker, network travel
+    // and decoder scheduling. The frame clock itself already includes that queue.
+    private int startLeadMs(long roundTripNs) {
+        int queued = player.speakerLeadMs();
+        int travel = (int) Math.min(500, roundTripNs / 1_000_000L);
+        int lead = queued > 0 ? Math.max(700, queued + 500) : 900;
+        return Math.min(2000, lead + travel + Math.abs(latency.extraMs()));
+    }
+
     private void releaseWhenReady(long request) {
         if (warming != request || host == null) return;
         boolean ready = player.speakerReady();
-        for (HostCore.Member m : host.members)
-            if (hostKey.equals(m.readyKey) && m.primed != request) ready = false;
+        int lead = startLeadMs(0);
+        for (HostCore.Member m : host.members) {
+            if (!hostKey.equals(m.readyKey)) continue;
+            if (m.primed != request) ready = false;
+            else lead = Math.max(lead, m.leadMs);
+        }
         // A client without hardware timestamps can still follow the clock.
         if (!ready && System.nanoTime() - request < 3_000_000_000L) {
             main.postDelayed(() -> releaseWhenReady(request), 30);
             return;
         }
         warming = 0;
-        startAt = System.nanoTime() + 900_000_000L + Math.abs(latency.extraMs()) * 1_000_000L;
+        if (!ready) lead = Math.max(lead, 900);
+        startAt = System.nanoTime() + lead * 1_000_000L;
         player.startPrepared(startAt - latency.extraMs() * 1_000_000L);
         sendHostState();
-        main.postDelayed(this::sendHostState, 1300);
-        main.postDelayed(this::sendHostState, 1650);
-        Log.i(TAG, "group ready " + ready + " after " + (System.nanoTime() - request) / 1_000_000 + " ms");
+        main.postDelayed(this::sendHostState, lead + 400);
+        main.postDelayed(this::sendHostState, lead + 750);
+        Log.i(TAG, "group ready " + ready + ", lead " + lead + " ms after " + (System.nanoTime() - request) / 1_000_000 + " ms");
     }
 
     private void checkStart() {
@@ -730,6 +778,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Song cur = player.getCurrent();
         TrackInfo t = toSend(cur);
         hostKey = t == null ? null : t.key;
+        remember(hostKey, cur);
         host.setTrack(t);
         announceNext();
         main.post(this::sendHostState);
@@ -841,7 +890,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if ("small".equals(what)) return btCopy(key);
         if ("file".equals(what) && sendFile.containsKey(key)) return sendFile.get(key);
         Song s = served.get(key);
-        if (s == null) s = ready.get(key);
         if (s == null) return null;
         File f = new File(s.path);
         if ("lrc".equals(what)) return lrcOf(f);
@@ -914,7 +962,26 @@ public final class Huddle implements Player.Listener, Player.Remote {
             });
         }
 
-        @Override public void onTrack(TrackInfo t) { main.post(() -> { guestWarming = 0; want = t; progress = -1; readySent = null; ensure(t, true); follow(); fire(); }); }
+        @Override public void onOfferFailed() {
+            main.post(() -> {
+                if (role != JOINED) return;
+                lastMessage = "Could not share this song. Try again.";
+                fire();
+            });
+        }
+
+        @Override public void onTrack(TrackInfo t) {
+            main.post(() -> {
+                if (lastMessage.startsWith("Sharing ")) lastMessage = "";
+                guestWarming = 0;
+                want = t;
+                progress = -1;
+                readySent = null;
+                ensure(t, true);
+                follow();
+                fire();
+            });
+        }
 
         @Override public void onNext(TrackInfo t) { main.post(() -> { wantNext = t; ensure(t, false); }); }
 
@@ -1030,7 +1097,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (guestWarming != 0) {
             if (!acknowledged && player.speakerReady()) {
                 acknowledged = true;
-                guest.primed(guestWarming);
+                guest.primed(guestWarming, startLeadMs(guest.clock.bestRttNs()));
             }
             return;
         }
@@ -1056,6 +1123,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             inSync = false;
         }
         if (!stKey.equals(readySent) && guest.clock.samples() >= 3) {
+            remember(stKey, s);
             readySent = stKey;
             guest.ready(stKey);
         }
@@ -1140,29 +1208,42 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     // Guest controls go to the host.
     @Override public boolean onCommand(String cmd, int arg) {
+        if (role == HOSTING && ("next".equals(cmd) || "prev".equals(cmd))) {
+            offers.incrementAndGet();
+            lastMessage = "";
+        }
         if (role == HOSTING && "seek".equals(cmd) && player.isPlaying() && waitingSong == null
                 && hostKey != null && !host.members.isEmpty())
             return schedule(Math.max(0, Math.min(arg, player.getDuration() - 500)));
         if (role != JOINED || guest == null) return false;
-        GuestCore g = guest;
-        work.execute(() -> g.sendCmd(cmd, arg));
+        guest.sendCmd(cmd, arg);
         return true;
     }
 
     // A song picked on a guest plays for everyone.
     @Override public boolean onPlay(Song s) {
-        if (role != JOINED || s.isExternal()) return false;
+        if (role == HOSTING) {
+            offers.incrementAndGet();
+            lastMessage = "";
+            return false;
+        }
+        if (role != JOINED) return false;
+        if (s.isExternal() && !recent.containsValue(s)) return false;
         offer(s);
         return true;
     }
 
     private void offer(Song s) {
         TrackInfo t = info(s);
-        if (t == null || guest == null) return;
+        if (t == null || guest == null) {
+            lastMessage = "Could not share this song. Choose another song.";
+            fire();
+            return;
+        }
         ready.put(t.key, s);
         GuestCore g = guest;
-        work.execute(() -> g.offer(t));
-        lastMessage = "Sent " + s.title + " to the " + NAME;
+        g.offer(t, new File(s.path), lrcOf(new File(s.path)));
+        lastMessage = "Sharing " + s.title + "…";
         fire();
     }
 

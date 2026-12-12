@@ -147,6 +147,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (!pcm.isPlaying()) pcm.start(false);
     }
 
+    int speakerLeadMs() { return pcm == null ? 0 : pcm.speakerLeadMs(); }
+    android.media.AudioDeviceInfo speakerOutput() { return pcm == null ? null : pcm.speakerOutput(); }
     boolean primed() { return pcm != null && pcm.primed(); }
     boolean releaseAt(long timeNs) { return pcm != null && pcm.releaseAt(timeNs); }
 

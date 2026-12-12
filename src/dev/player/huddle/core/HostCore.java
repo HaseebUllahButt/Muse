@@ -4,6 +4,9 @@ import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -33,6 +36,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
         public volatile String status = "joining", readyKey = "";
         public volatile long primed;
+        public volatile int leadMs;
         public volatile int progress = -1, errMs;
         /** On a slow link (Bluetooth). */
         public volatile boolean slow;
@@ -100,10 +104,33 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public void kick(Member m) { m.conn.sendAndClose(new Msg("bye").put("why", "removed")); }
 
-    /** Gets a guest's song file (after an offer). */
+    private record Request(Member member, CompletableFuture<Conn> link) {}
+    private final ConcurrentHashMap<String, Request> requests = new ConcurrentHashMap<>();
+
+    @Override public void onUpload(Conn c, Msg upload) {
+        Request r = requests.get(upload.str("id"));
+        if (r == null || !members.contains(r.member) || !r.member.token.equals(upload.str("tok"))
+                || !r.link.complete(c)) c.close();
+    }
+
     public boolean fetchFrom(Member m, String key, String what, File dest, Files.Progress p) {
-        if (m.slow) return false;          // songs offered over Bluetooth are not fetched back
-        return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
+        if (!members.contains(m)) return false;
+        if (m.filePort > 0 && !m.slow) // older phones listen on a separate Wi-Fi port
+            return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
+        String id = randomToken();
+        Request r = new Request(m, new CompletableFuture<>());
+        requests.put(id, r);
+        try {
+            m.conn.send(new Msg("sendFile").put("id", id).put("key", key).put("what", what));
+            Conn c = r.link.get(15, TimeUnit.SECONDS);
+            return Files.receive(c, null, null, key, what, dest, p);
+        } catch (Exception e) {
+            return false;
+        } finally {
+            requests.remove(id);
+            r.link.thenAccept(Conn::close);
+            r.link.cancel(false);
+        }
     }
 
     public void close() {
@@ -161,6 +188,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
             case "primed":
+                int lead = m.integer("lead");
+                who.leadMs = lead <= 0 ? 900 : Math.min(2000, lead);
                 who.primed = m.lng("id");
                 break;
             case "ready":

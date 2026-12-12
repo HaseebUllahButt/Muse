@@ -5,10 +5,7 @@ import android.content.SharedPreferences;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 
-/**
- * Extra sound delay of the current output (phone speaker, wired, each Bluetooth headphone).
- * The user sets it with the "earlier / later" slider; it is saved per output.
- */
+/** Residual calibration after Android's output timestamps, scoped to the active route. */
 final class Latency {
     private final AudioManager audio;
     private final SharedPreferences prefs;
@@ -20,7 +17,9 @@ final class Latency {
 
     /** Stable id of the current output, for example "bt:Buds Pro". */
     String outputId() {
-        AudioDeviceInfo[] outs = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+        AudioDeviceInfo routed = dev.player.playback.Player.get().speakerOutput();
+        AudioDeviceInfo[] outs = routed == null ? audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                : new AudioDeviceInfo[] { routed };
         String wired = null;
         for (AudioDeviceInfo d : outs) {
             int t = d.getType();
@@ -39,10 +38,9 @@ final class Latency {
         return "wired".equals(id) ? "Wired headphones" : "Phone speaker";
     }
 
-    boolean isBluetooth() { return outputId().startsWith("bt:"); }
-
-    /** Extra delay in ms for the current output (positive = sound comes out late). */
-    int extraMs() { return prefs.getInt(outputId(), 0); }
-
-    void setExtraMs(int ms) { prefs.edit().putInt(outputId(), ms).apply(); }
+    // Keep small measured speaker corrections. Discard large legacy slider offsets.
+    int extraMs() {
+        int ms = prefs.getInt(outputId(), 0);
+        return Math.abs(ms) <= 10 ? ms : 0;
+    }
 }

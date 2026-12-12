@@ -171,6 +171,11 @@ final class PcmEngine {
         if (wantPlay) g.play();
     }
 
+    int speakerLeadMs() { return feeder == null ? 0 : feeder.leadMs; }
+    android.media.AudioDeviceInfo speakerOutput() {
+        AudioTrack track = feeder == null ? null : feeder.at;
+        return track == null ? null : track.getRoutedDevice();
+    }
     boolean primed() { return feeder != null && feeder.warm; }
 
     boolean releaseAt(long timeNs) {
@@ -286,6 +291,7 @@ final class PcmEngine {
         private volatile float vol = 1f;
         private volatile long startNs;
         private volatile boolean warm;
+        private volatile int leadMs;
         private volatile long playNano;      // speaker timestamps older than the last start are stale
 
         /** What each stretch of written samples is: track frames [t0, t1) hold media [m0, m1) of a song. */
@@ -489,16 +495,18 @@ final class PcmEngine {
                 if (target == Long.MAX_VALUE) {
                     // The other speakers are still getting ready. Keep the clock
                     // running, so the eventual start is a frame count on each phone.
-                    heardFrame(System.nanoTime());
-                    warm = tsFrame >= rate / 4;
+                    long heard = heardFrame(System.nanoTime());
+                    if (tsFrame >= rate / 4 || (tsFrame < 0 && heard >= rate / 2)) {
+                        leadMs = (int) Math.max(0, (written - heard) * 1000L / rate);
+                        warm = true;
+                    }
                     write(new short[2 * (rate / 100)], startUs, startUs);
                     continue;
                 }
-                long left = heardFrame(target) - written;
-                if (tsFrame < 0) {
-                    if (System.nanoTime() + written * 1_000_000_000L / rate >= startNs) return;
-                    left = rate / 100;
-                }
+                // Without hardware timestamps, project the playback head forward.
+                // Only silence still queued counts toward the remaining delay.
+                long now = System.nanoTime();
+                long left = heardFrame(now) - written + (target - now) * rate / 1_000_000_000L;
                 if (left <= 0) return;
                 write(new short[2 * (int) Math.min(left, rate / 100)], startUs, startUs);
             }
