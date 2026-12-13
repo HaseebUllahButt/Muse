@@ -69,6 +69,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     private final SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = this::onPrefChanged;
     private final dev.player.fx.SleepTimer.Listener sleepListener = this::updateSleepChip;
+    private final Runnable libraryListener = this::onLibraryLoaded;
 
     private final View libraryShade, statusScrim;
     private final BlurBackgroundView backdrop;
@@ -282,7 +283,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
 
         player.addListener(this);
         huddle.addListener(this);
-        Library.get().addListener(this::onLibraryLoaded);
+        Library.get().addListener(libraryListener);
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
         dev.player.fx.SleepTimer.get(c).addListener(sleepListener);
         applyPalette();
@@ -298,6 +299,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         handler.removeCallbacksAndMessages(null);
         player.removeListener(this);
         huddle.removeListener(this);
+        Library.get().removeListener(libraryListener);
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
         dev.player.fx.SleepTimer.get(getContext()).removeListener(sleepListener);
         player.stopSeek();
