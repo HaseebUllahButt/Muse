@@ -23,7 +23,7 @@ public final class LibIcons {
             INFO = 105, SHARE = 106, DELETE = 107, CHECK = 108, CLOSE = 109, DRAG = 110, SORT = 111, EDIT = 112,
             GRID = 113, LIST = 114, GENRE = 115, YEAR = 116, ALBUM_ARTIST = 117, RECENT_ADDED = 118, HISTORY = 119,
             MOST_PLAYED = 120, SETTINGS = 121, EXCLUDE = 122, IMPORT = 123, EXPORT = 124, PLUS = 125, CHEVRON = 126,
-            REMOVE = 127, PHONE = 128, SELECT = 129, RESCAN = 130, TIMER = 131, ARROW_UP = 132, ARROW_DOWN = 133,
+            REMOVE = 127, PHONE = 128, SELECT = 129, RESCAN = Icons.REFRESH, TIMER = 131, ARROW_UP = 132, ARROW_DOWN = 133,
             HEART = 134, HEART_FILLED = 135, MIX = 136;
     private static final int FIRST = 100, LAST = 136;
 
@@ -261,10 +261,6 @@ public final class LibIcons {
             case SELECT:
                 s.addCircle(12, 12, 9, Path.Direction.CW);
                 s.moveTo(8, 12.3f); s.lineTo(10.9f, 15.2f); s.lineTo(16.3f, 9.3f);
-                break;
-            case RESCAN:
-                r.set(4.5f, 4.5f, 19.5f, 19.5f); s.addArc(r, -60, 280);
-                poly(s, 15.5f, 2.8f, 16.3f, 6.2f, 19.8f, 5.6f);
                 break;
             case TIMER:
                 s.addCircle(12, 13, 8, Path.Direction.CW);

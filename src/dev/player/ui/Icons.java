@@ -267,8 +267,8 @@ public final class Icons {
                 break;
             case REFRESH:
                 r.set(4.5f, 4.5f, 19.5f, 19.5f);
-                s.addArc(r, -60, 300);
-                poly(s, 14.5f, 3, 17.75f, 5.5f, 14.75f, 8.5f);
+                s.addArc(r, 15, 300);
+                poly(s, 17.3f, 2.7f, 17.3f, 6.7f, 13.3f, 6.7f);
                 break;
             case TIMER:
                 s.addCircle(12, 13, 8, Path.Direction.CW);
