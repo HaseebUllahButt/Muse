@@ -66,6 +66,8 @@ public class PlaybackService extends Service implements Player.Listener {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable leaveForeground = () -> {
         if (player.isPlaying() || !foreground) return;
+        // Paused by a call that should resume after it: stay ready, as Android 12+ may not let us back.
+        if (player.resumePending()) { handler.postDelayed(this.leaveForeground, PAUSED_FOREGROUND_MS); return; }
         stopForeground(false);
         foreground = false;
         push();
@@ -103,7 +105,10 @@ public class PlaybackService extends Service implements Player.Listener {
     };
 
     private final BroadcastReceiver noisy = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { if (player.isPlaying()) player.pause(); }
+        @Override public void onReceive(Context c, Intent i) {
+            if (player.isPlaying()) player.pause();
+            else player.cancelResume();   // unplugged during a call: do not come back on the loudspeaker
+        }
     };
 
     @Override public void onCreate() {
@@ -196,6 +201,9 @@ public class PlaybackService extends Service implements Player.Listener {
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
+    /** True while the playback notification is foreground (Android 12+ allows playing again from the background). */
+    boolean isForeground() { return foreground && !closing; }
+
     /** Headset button: 1 press = play/pause, 2 = next, 3 = previous (Prefs.HEADSET_MULTI_PRESS). */
     private boolean onHeadsetButton(Intent i) {
         KeyEvent e = i == null ? null : i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
@@ -226,8 +234,14 @@ public class PlaybackService extends Service implements Player.Listener {
         if (player.isPlaying()) {
             handler.removeCallbacks(leaveForeground);
             if (!foreground) {      // rare (first play, or long after a pause): must happen here
-                startForeground(NOTIFICATION_ID, buildNotification(snap()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-                foreground = true;
+                try {
+                    startForeground(NOTIFICATION_ID, buildNotification(snap()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                    foreground = true;
+                } catch (IllegalStateException e) {
+                    // Android 12+ refuses this from the background. Pause rather than play with no notification.
+                    android.util.Log.w("PlaybackService", "cannot show the notification, pausing", e);
+                    handler.post(player::pauseNoNotification);
+                }
             }
         } else if (foreground && !handler.hasCallbacks(leaveForeground)) {
             handler.postDelayed(leaveForeground, PAUSED_FOREGROUND_MS);

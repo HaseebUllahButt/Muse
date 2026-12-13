@@ -179,6 +179,18 @@ public final class Player implements Engine.Callback {
         savePosition();
     }
 
+    /** The service could not show its notification (Android 12+, from the background): pause here only. */
+    void pauseNoNotification() {
+        resumeOnFocus = false;
+        pauseInternal();
+    }
+
+    /** True while paused by a call (or other short interruption) that resumes when it ends. */
+    boolean resumePending() { return resumeOnFocus; }
+
+    /** Do not resume when the interruption ends (headphones were unplugged meanwhile). */
+    void cancelResume() { resumeOnFocus = false; }
+
     /** Stop immediately, keeping the queue and position for the next explicit play. */
     void stopFromNotification() {
         stopSeek();
@@ -462,8 +474,12 @@ public final class Player implements Engine.Callback {
     };
 
     private void onOutputChanged(String oldKey, String newKey) {
+        // Headphones gone (also during a call): never resume on the loudspeaker afterwards.
+        if (AudioOutputs.isHeadset(oldKey) && !AudioOutputs.isHeadset(newKey)) resumeOnFocus = false;
+        // Only while the notification is still up: Android 12+ will not let a background app bring it back.
         if (AudioOutputs.isHeadset(newKey) && !AudioOutputs.isHeadset(oldKey) && !playing
-                && q.current() != null && settings.getBoolean(Prefs.RESUME_ON_HEADSET, false)) {
+                && q.current() != null && settings.getBoolean(Prefs.RESUME_ON_HEADSET, false)
+                && service != null && service.isForeground()) {
             Log.i(TAG, "headphones connected, resuming");
             resume();
         }
@@ -758,6 +774,8 @@ public final class Player implements Engine.Callback {
         } catch (RuntimeException e) {
             serviceStarting = false;
             Log.w(TAG, "cannot start service", e);
+            // Android 12+ from the background: do not play without the notification.
+            if (e instanceof IllegalStateException) main.post(this::pauseNoNotification);
         }
     }
 
