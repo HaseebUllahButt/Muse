@@ -60,11 +60,21 @@ final class BtLink implements Link {
      * Held only while this phone is a Bluetooth guest.
      */
     private static android.bluetooth.BluetoothGatt boost;
+    /** A hung Bluetooth service can block these calls for about 13 s. Keep them off the main thread, in order. */
+    private static final java.util.concurrent.ExecutorService BOOST = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "huddle-bt-boost");
+        t.setDaemon(true);
+        return t;
+    });
+
+    static void boost(android.content.Context app, BluetoothDevice dev) { BOOST.execute(() -> boostNow(app, dev)); }
+
+    static void unboost() { BOOST.execute(BtLink::unboostNow); }
 
     @SuppressLint("MissingPermission")
-    static synchronized void boost(android.content.Context app, BluetoothDevice dev) {
+    private static synchronized void boostNow(android.content.Context app, BluetoothDevice dev) {
         if (boost != null && boost.getDevice().equals(dev)) return;
-        unboost();
+        unboostNow();
         try {
             boost = dev.connectGatt(app, false, new android.bluetooth.BluetoothGattCallback() {
                 @Override public void onConnectionStateChange(android.bluetooth.BluetoothGatt g, int status, int state) {
@@ -81,7 +91,7 @@ final class BtLink implements Link {
     }
 
     @SuppressLint("MissingPermission")
-    static synchronized void unboost() {
+    private static synchronized void unboostNow() {
         if (boost == null) return;
         try { boost.disconnect(); boost.close(); } catch (Exception ignored) { }
         boost = null;
