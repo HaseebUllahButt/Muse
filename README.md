@@ -47,7 +47,8 @@ When only line times are available, Muse estimates the word times within each li
 Songs without timing do not show lyrics.
 
 Local playback works offline. Online features such as cover art and lyrics
-can send song and artist names to external services.
+can send song and artist names to external services. Missing covers download
+only on Wi-Fi, never on mobile data.
 
 ## Listen together with Huddle
 

@@ -105,7 +105,7 @@ public class SettingsScreen extends PanelFrame {
         sep(card);
         switchRow(card, "Lyrics from the internet", "Find timed lyrics online", Prefs.LYRICS_ONLINE, true);
         sep(card);
-        switchRow(card, "Covers from the internet", "Find missing covers online", Prefs.ART_ONLINE, true);
+        switchRow(card, "Covers from the internet", "Find missing covers online over Wi-Fi", Prefs.ART_ONLINE, true);
         sep(card);
         switchRow(card, "Keep screen on", "While the player is open", Prefs.KEEP_SCREEN_ON, false);
 

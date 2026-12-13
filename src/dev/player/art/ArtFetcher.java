@@ -20,7 +20,7 @@ import dev.player.Prefs;
 import dev.player.library.Song;
 
 /**
- * Downloads missing covers, two at a time, newest request first. Old requests that pile up while the user
+ * Downloads missing covers on Wi-Fi only, two at a time, newest request first. Old requests that pile up while the user
  * scrolls fast are dropped (they come back if the song is shown again). One download per song.
  */
 public final class ArtFetcher {
@@ -93,7 +93,7 @@ public final class ArtFetcher {
             Long t = retryAt.get(key(s));
             if (t != null && System.currentTimeMillis() < t) return PLAN_LATER;
         }
-        return hasInternet() ? PLAN_TRY : PLAN_LATER;
+        return onFreeNetwork() ? PLAN_TRY : PLAN_LATER;
     }
 
     /** Starts (or joins) the download for this song. Main thread. */
@@ -136,7 +136,7 @@ public final class ArtFetcher {
     }
 
     private int lookUp(Song s) {
-        if (!enabled()) return LATER;
+        if (!enabled() || !onFreeNetwork()) return LATER;
         if (store.image(s.id, s.path) != null) return FOUND;
         String artist = s.artist.equals("Unknown artist") ? null : s.artist;
         String album = s.album.equals("Unknown album") ? null : s.album;
@@ -157,14 +157,16 @@ public final class ArtFetcher {
         return LATER;
     }
 
-    private boolean hasInternet() {
+    /** Covers download only on Wi-Fi or another network that does not count data, never on mobile data. */
+    private boolean onFreeNetwork() {
         try {
             ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
             Network n = cm == null ? null : cm.getActiveNetwork();
             NetworkCapabilities nc = n == null ? null : cm.getNetworkCapabilities(n);
-            return nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            return nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
         } catch (RuntimeException e) {
-            return true;
+            return false;
         }
     }
 

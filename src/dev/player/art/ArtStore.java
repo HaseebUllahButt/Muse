@@ -6,6 +6,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Downloaded covers on disk, in the app's own files folder (never next to the music).
@@ -13,8 +16,11 @@ import java.security.MessageDigest;
  */
 public final class ArtStore {
     private static final long NONE_TTL_MS = 14L * 24 * 3600 * 1000;
+    /** Oldest covers go first once the folder is bigger than this. */
+    private static final long BUDGET = 64L << 20;
 
     private final File dir;
+    private final AtomicInteger writes = new AtomicInteger();
 
     public ArtStore(Context c) {
         dir = new File(c.getApplicationContext().getFilesDir(), "online-art");
@@ -23,7 +29,11 @@ public final class ArtStore {
     /** The saved cover for this song, or null. */
     public File image(long id, String path) {
         File f = new File(dir, name(id, path) + ".img");
-        return f.isFile() && f.length() > 0 ? f : null;
+        if (!f.isFile() || f.length() <= 0) return null;
+        // Mark it as used, so trimming keeps covers that are still shown.
+        long now = System.currentTimeMillis();
+        if (now - f.lastModified() > 3_600_000) f.setLastModified(now);
+        return f;
     }
 
     /** True when a lookup in the last 14 days found nothing. */
@@ -48,7 +58,31 @@ public final class ArtStore {
             return false;
         }
         new File(dir, n + ".none").delete();
-        return tmp.renameTo(out);
+        boolean ok = tmp.renameTo(out);
+        if (ok && writes.getAndIncrement() % 32 == 0) trim();
+        return ok;
+    }
+
+    /** Same rule as ThumbnailCache.trim(): delete the least recently used files until well under the budget. */
+    private synchronized void trim() {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long total = 0;
+        for (File f : files) total += f.length();
+        if (total <= BUDGET) return;
+        class Entry {
+            final File file;
+            final long used;
+            Entry(File f) { file = f; used = f.lastModified(); }
+        }
+        ArrayList<Entry> entries = new ArrayList<>(files.length);
+        for (File f : files) if (!f.getName().endsWith(".tmp")) entries.add(new Entry(f)); // another download may be writing
+        entries.sort(Comparator.comparingLong(e -> e.used));
+        for (Entry e : entries) {
+            long bytes = e.file.length();
+            if (e.file.delete()) total -= bytes;
+            if (total <= BUDGET * 9 / 10) break;
+        }
     }
 
     /** Remembers that nothing was found. */
