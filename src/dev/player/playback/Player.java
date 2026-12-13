@@ -248,8 +248,11 @@ public final class Player implements Engine.Callback {
         int i = q.nextIndex(true);
         if (i < 0) return;
         q.index = i;
-        open(playing, 0, +1);
+        open(wantsPlay(), 0, +1);
     }
+
+    /** Playing, or a song is opening that will play when ready (a skip then keeps playing). */
+    private boolean wantsPlay() { return playing || (opening && openPlay); }
 
     /** Restarts the song if past 3 s, otherwise goes to the previous song. */
     public void prev() {
@@ -264,7 +267,7 @@ public final class Player implements Engine.Callback {
         int i = q.prevIndex();
         if (i < 0) return;
         q.index = i;
-        open(playing, 0, -1);
+        open(wantsPlay(), 0, -1);
     }
 
     /** Jumps to item i of the queue and plays it. */
@@ -320,7 +323,7 @@ public final class Player implements Engine.Callback {
         if (i < 0 || i >= q.order.size()) return;
         boolean wasCurrent = q.remove(i);
         fireQueue();
-        if (wasCurrent) open(playing, 0, 0);
+        if (wasCurrent) open(wantsPlay(), 0, 0);
         else { updateNext(); save(); }
     }
 
