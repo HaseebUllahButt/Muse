@@ -602,6 +602,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             nextChained = false;
             cur.gain = old.gain;
             applyVolume(cur);
+            // The chain is set in the background; if the song ended before that, start the next one here.
+            if (wantPlay) {
+                try { if (!cur.mp.isPlaying()) cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "next start", e); }
+            }
             releaseLater(old.mp);
             applySpeed(cur);
             cb.onCompleted(cur.song);
