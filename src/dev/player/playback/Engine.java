@@ -365,7 +365,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (pcm != null) { pcm.start(fade); return; }
         if (cur == null) return;
         wantPlay = true;
-        boolean wasRunning = !cur.fresh && cur.mp.isPlaying();
+        // First start of a song opened in the background, or a pause still queued there: start on IO
+        // too, after that work, so a late pause can never win over this start.
+        boolean queued = cur.fresh || cur.io > 0;
+        boolean wasRunning = !queued && cur.mp.isPlaying();
         if (fade) {
             if (!wasRunning) { cur.gain = 0f; applyVolume(cur); }
             cur.ramp(1f, FADE_IN_MS, false, null);
@@ -373,13 +376,12 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             cur.gain = 1f; cur.to = 1f; cur.done = null;
             applyVolume(cur);
         }
-        if (!wasRunning && cur.fresh) {
-            // First start of a song opened in the background: start() blocks for a few ms, so on IO too.
+        if (queued) {
             final Track t = cur;
             t.fresh = false;
             t.io++;
             IO.execute(() -> {
-                try { t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
+                try { if (!t.mp.isPlaying()) t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
                 h.post(() -> { t.io--; if (t == cur && wantPlay) applySpeed(t); });
             });
         } else if (!wasRunning) {
@@ -401,7 +403,11 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         dropFading();                     // a running crossfade ends at once on pause
         if (cur.io > 0) {                 // a background start may still be running: pause after it, in order
             final Track t = cur;
-            IO.execute(() -> { try { if (t.mp.isPlaying()) t.mp.pause(); } catch (IllegalStateException ignored) { } });
+            t.io++;                       // counted, so a quick play after this queues behind it
+            IO.execute(() -> {
+                try { if (t.mp.isPlaying()) t.mp.pause(); } catch (IllegalStateException ignored) { }
+                h.post(() -> t.io--);
+            });
             return;
         }
         if (!cur.mp.isPlaying()) { cur.ramp(cur.gain, 1, false, null); return; }
