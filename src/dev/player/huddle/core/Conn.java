@@ -24,6 +24,16 @@ public final class Conn {
 
     /** The same 4 digits show on both phones when the link is safe. */
     public final int code;
+    private final byte[] binding;
+
+    /** Prove membership on this new link without sending the previous link's token. */
+    String resumeProof(String token) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(token.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256"));
+            return java.util.Base64.getEncoder().encodeToString(mac.doFinal(binding));
+        } catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
+    }
 
     /** Opens a locked link over a Wi-Fi socket. server = this side accepted the link. */
     public Conn(Socket s, boolean server) throws IOException { this(new Link.Tcp(s), server); }
@@ -34,6 +44,7 @@ public final class Conn {
         Secure sec = Secure.handshake(new BufferedInputStream(l.input(), 128 * 1024),
                 new BufferedOutputStream(l.output(), 128 * 1024), server);
         code = sec.code;
+        binding = sec.binding;
         in = new DataInputStream(sec.in);
         out = new DataOutputStream(sec.out);
     }

@@ -20,6 +20,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import dev.player.library.Song;
+import dev.player.library.Folder;
+import dev.player.library.Library;
 import dev.player.library.Text;
 
 /**
@@ -64,6 +66,22 @@ public final class PlaylistStore {
         return out;
     }
 
+    public List<Folder> sharedFolders() {
+        Library lib = Library.get();
+        ArrayList<Folder> folders = new ArrayList<>();
+        for (Playlist p : all()) if (p.huddleFolder())
+            folders.add(new Folder(p.id, p.name(), lib.songs(p.songIds())));
+        folders.addAll(lib.sharedFolders());
+        return folders;
+    }
+
+    public List<Playlist> sessions(long masterId) {
+        ArrayList<Playlist> children = new ArrayList<>();
+        Playlist master = get(masterId);
+        if (master != null) for (Playlist p : lists) if (p.sessionOf(master)) children.add(p);
+        return children;
+    }
+
     /** The playlist with this id, or null. */
     public Playlist get(long id) {
         for (Playlist p : lists) if (p.id == id) return p;
@@ -81,6 +99,23 @@ public final class PlaylistStore {
         String base = name.trim().isEmpty() ? "Playlist" : name.trim();
         if (!exists(base)) return base;
         for (int i = 2; ; i++) if (!exists(base + " " + i)) return base + " " + i;
+    }
+
+    Playlist findHuddle(String group, String event) {
+        for (Playlist p : lists) if (p.group.equals(group) && p.event.equals(event)) return p;
+        return null;
+    }
+
+    Playlist huddle(String group, String event, String title) {
+        Playlist p = findHuddle(group, event);
+        if (p != null) return p;
+        p = new Playlist(nextId++, uniqueName(title));
+        p.group = group;
+        p.event = event;
+        p.created = p.modified = System.currentTimeMillis();
+        lists.add(p);
+        changed();
+        return p;
     }
 
     /** Makes a new empty playlist (the name is made unique). */
@@ -139,7 +174,7 @@ public final class PlaylistStore {
         touch(p);
     }
 
-    private void touch(Playlist p) {
+    void touch(Playlist p) {
         p.modified = System.currentTimeMillis();
         changed();
     }
@@ -161,6 +196,8 @@ public final class PlaylistStore {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
                 Playlist p = new Playlist(o.getLong("id"), o.optString("name", "Playlist"));
+                p.group = o.optString("group", "");
+                p.event = o.optString("event", "");
                 p.created = o.optLong("created");
                 p.modified = o.optLong("modified");
                 JSONArray ids = o.optJSONArray("songs");
@@ -186,6 +223,8 @@ public final class PlaylistStore {
                 JSONObject o = new JSONObject();
                 o.put("id", p.id);
                 o.put("name", p.name);
+                if (!p.group.isEmpty()) o.put("group", p.group);
+                if (!p.event.isEmpty()) o.put("event", p.event);
                 o.put("created", p.created);
                 o.put("modified", p.modified);
                 JSONArray ids = new JSONArray();

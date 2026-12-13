@@ -63,11 +63,25 @@ can send song and artist names to external services.
 If a phone does not appear, keep Huddle open on both phones. Turn on Bluetooth
 and allow nearby device access. Some Android versions also ask for location access.
 
-In **Huddle settings**, use **Ask before people join** to review each request.
-Turn on **Save received songs** to keep copies in Music, grouped by sender.
-Open **Shared songs** and select a sender. Each sender's folder starts with the
-first song you received from that person. New songs go at the end.
-The same order applies in **Folders** and when you play the folder.
+In **Huddle settings**, use **Ask before people join** to review new listeners.
+Once everyone has joined, turn on **Hide this Huddle**. Current listeners stay connected.
+Turn it off to let more people find and join the session.
+
+## Save shared music
+
+Open **Library → Shared songs** to see each group's folder.
+Muse lists the host first, then the listeners in the order they joined.
+Tap **Rename** inside the folder to give it a name on your phone.
+The same people use the same folder even if they change names or switch hosts.
+A new installation has a new ID.
+
+The folder lists songs in play order and links to songs you already have.
+Turn on **Save received songs** to keep new audio files in **Music/Huddles**.
+Before the next Huddle, choose **Separate session playlists** in Huddle settings.
+Turn it on to add a dated playlist inside the group folder for each session.
+Turn it off to add songs only to the group's main list.
+Previous playlists and older sender folders stay available.
+
 **Recently added** still shows your newest songs first.
 
 ## Build and install

@@ -29,6 +29,8 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import dev.player.library.Folder;
+import dev.player.playlists.PlaylistStore;
+import dev.player.playlists.Playlist;
 import dev.player.library.Library;
 import dev.player.library.MusicFolders;
 import dev.player.library.Text;
@@ -274,7 +276,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
-            b.append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn());
+            b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn());
             Song s = huddle.sessionSong();
             b.append(s == null ? "" : s.path).append(Player.get().isPlaying());
         }
@@ -370,8 +372,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         LinearLayout c = card(CARD);
         List<Huddle.Person> members = huddle.people();
         boolean synced = members.size() > 1 && members.stream().allMatch(p -> p.me || "In sync".equals(p.status));
-        roomPlayer(c, synced ? "In sync" : "Hosting");
-        if (!huddle.discovery.bluetoothOn()) {
+        roomPlayer(c, huddle.hidden() ? "Private Huddle" : synced ? "In sync" : "Hosting");
+        if (!huddle.hidden() && !huddle.discovery.bluetoothOn()) {
             hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
         }
 
@@ -394,7 +396,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         listeners();
         List<Huddle.Person> people = huddle.people();
         for (Huddle.Person p : people) personRow(p);
-        if (people.size() <= 1) {
+        if (!huddle.hidden() && people.size() <= 1) {
             TextView w = text("Ask others to open Huddle and tap your name.", 14, GREY, false);
             w.setPadding(px(2), px(6), px(2), px(6));
             body.addView(w);
@@ -577,9 +579,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         private final ArrayList<Folder> people = new ArrayList<>();
         private final TextView up = text("", 16, WHITE, true);
         private String folder;
+        private String parentFolder;
+        private void upFolder() {
+            String parent = parentFolder;
+            parentFolder = null;
+            openFolder(parent);
+        }
         private boolean folderList() { return inSaved && folder == null; }
 
         private void openFolder(String path) {
+            if (path == null) parentFolder = null;
             folder = path;
             if (search.length() > 0) search.setText("");
             else filter();
@@ -607,7 +616,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             close.setContentDescription("Close song picker");
             close.setBackground(round(background, 22));
             tap(close, () -> {
-                if (inSaved && folder != null) openFolder(null);
+                if (inSaved && folder != null) upFolder();
                 else dismiss();
             });
             header.addView(close, new LinearLayout.LayoutParams(px(44), px(44)));
@@ -638,11 +647,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             up.setCompoundDrawablesWithIntrinsicBounds(Icons.make(HuddleActivity.this, Icons.BACK, WHITE, 20), null, null, null);
             up.setCompoundDrawablePadding(px(10));
             up.setGravity(Gravity.CENTER_VERTICAL);
-            up.setOnClickListener(v -> openFolder(null));
+            up.setOnClickListener(v -> upFolder());
             pane.addView(up, matchWrap(0, 0, 0, 6, px(44)));
             dialog.setOnKeyListener((d, key, event) -> {
                 if (key != android.view.KeyEvent.KEYCODE_BACK || !inSaved || folder == null) return false;
-                if (event.getAction() == android.view.KeyEvent.ACTION_UP) openFolder(null);
+                if (event.getAction() == android.view.KeyEvent.ACTION_UP) upFolder();
                 return true;
             });
             mine.setOnClickListener(v -> { inSaved = inRoom = false; filter(); });
@@ -661,10 +670,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             list.setFastScrollEnabled(true);
             list.setAdapter(this);
             list.setOnItemClickListener((parent, view, index, id) -> {
-                if (folderList()) {
-                    if (index < people.size()) openFolder(people.get(index).path);
+                if (index < people.size()) {
+                    parentFolder = folder;
+                    openFolder(people.get(index).path);
                     return;
                 }
+                index -= people.size();
                 if (!huddle.canControl() || index >= shown.size()) return;
                 Player.get().play(new ArrayList<>(shown), index);
                 dismiss();
@@ -722,16 +733,24 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             shown.clear();
             Folder selected = null;
             if (inSaved && !local.isEmpty()) {
-                for (Folder f : Library.get().sharedFolders()) {
-                    if (f.path.equals(folder)) selected = f;
-                    if (q.isEmpty() || Text.fold(f.label).contains(q) || Text.fold(f.name).contains(q)
-                            || f.songs.stream().anyMatch(song -> matches(song, q))) people.add(f);
+                PlaylistStore store = PlaylistStore.get(HuddleActivity.this);
+                for (Folder f : store.sharedFolders()) {
+                    if (folder == null) {
+                        if (matches(f, q)) people.add(f);
+                    } else if (f.path.equals(folder) || f.path.equals(parentFolder)) {
+                        if (f.path.equals(folder)) selected = f;
+                        for (Playlist session : store.sessions(f.playlistId)) {
+                            Folder child = new Folder(session.id, session.name(), Library.get().songs(session.songIds()));
+                            if (child.path.equals(folder)) selected = child;
+                            else if (f.path.equals(folder) && matches(child, q)) people.add(child);
+                        }
+                    }
                 }
             }
             if (selected == null) folder = null;
             up.setVisibility(selected == null ? View.GONE : View.VISIBLE);
             if (selected != null) up.setText(selected.label);
-            search.setHint(folderList() ? "Search senders or songs" : "Find a song or artist");
+            search.setHint(folderList() ? "Search groups or songs" : "Find a song or artist");
             List<Song> source = inRoom ? history : selected != null ? selected.songs : local;
             if (!folderList()) for (Song song : source) {
                 if (matches(song, q) || (inRoom && Text.fold(huddle.sharedBy(song)).contains(q))) shown.add(song);
@@ -744,15 +763,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             list.setSelection(0);
         }
 
+        private boolean matches(Folder f, String q) {
+            return q.isEmpty() || Text.fold(f.label).contains(q) || Text.fold(f.name).contains(q)
+                    || f.songs.stream().anyMatch(song -> matches(song, q));
+        }
+
         private boolean matches(Song s, String q) {
             return s.titleKey.contains(q) || s.artistKey.contains(q) || s.albumKey.contains(q) || s.fileKey.contains(q);
         }
 
-        @Override public int getCount() { return folderList() ? people.size() : shown.size(); }
-        @Override public Object getItem(int i) { return folderList() ? people.get(i) : shown.get(i); }
-        @Override public long getItemId(int i) { return folderList() ? i : shown.get(i).id; }
+        @Override public int getCount() { return people.size() + shown.size(); }
+        @Override public Object getItem(int i) { return i < people.size() ? people.get(i) : shown.get(i - people.size()); }
+        @Override public long getItemId(int i) { return i < people.size() ? i : shown.get(i - people.size()).id; }
         @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int i) { return folderList() ? 1 : 0; }
+        @Override public int getItemViewType(int i) { return i < people.size() ? 1 : 0; }
 
         private View folderRow(Folder f, View recycled) {
             LinearLayout item = (LinearLayout) recycled;
@@ -778,8 +802,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
 
         @Override public View getView(int i, View recycled, ViewGroup parent) {
-            if (folderList()) return folderRow(people.get(i), recycled);
-            Song song = shown.get(i);
+            if (i < people.size()) return folderRow(people.get(i), recycled);
+            Song song = shown.get(i - people.size());
             LinearLayout item = (LinearLayout) recycled;
             if (item == null) {
                 item = row();
@@ -884,6 +908,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             ask.setOnCheckedChangeListener((v, on) -> huddle.setAskFirst(on));
             pane.addView(ask, matchWrap(0, 10, 0, 0, px(52)));
         }
+        if (huddle.role() == Huddle.HOSTING) {
+            Switch hide = settingSwitch();
+            hide.setText("Hide this Huddle");
+            hide.setTextColor(WHITE);
+            hide.setTextSize(16);
+            hide.setChecked(huddle.hidden());
+            hide.setOnCheckedChangeListener((v, on) -> huddle.setHidden(on));
+            pane.addView(hide, matchWrap(0, 4, 0, 0, px(44)));
+            pane.addView(text("Current listeners stay. No one new can find or join this Huddle.", 14, GREY, false));
+        }
         Switch keep = settingSwitch();
         keep.setText("Save received songs");
         keep.setTextColor(WHITE);
@@ -891,7 +925,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         keep.setChecked(huddle.autoSave());
         keep.setOnCheckedChangeListener((v, on) -> huddle.setAutoSave(on));
         pane.addView(keep, matchWrap(0, 8, 0, 0, px(44)));
-        pane.addView(text("Music / sender’s name", 14, GREY, false));
+        Switch separate = settingSwitch();
+        separate.setText("Separate session playlists");
+        separate.setTextColor(WHITE);
+        separate.setTextSize(16);
+        separate.setChecked(huddle.separateSessions());
+        separate.setOnCheckedChangeListener((v, on) -> huddle.setSeparateSessions(on));
+        pane.addView(separate, matchWrap(0, 6, 0, 0, px(44)));
+        pane.addView(text("Each group has one folder in Shared songs. Add a dated playlist for each new session.", 14, GREY, false));
         pane.addView(text("Automatic sync", 16, WHITE, true), matchWrap(0, 16, 0, 4));
         timing = text("", 14, GREY, false);
         updateTiming();

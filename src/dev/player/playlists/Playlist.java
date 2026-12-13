@@ -10,6 +10,12 @@ public final class Playlist {
     String name;
     final ArrayList<Long> songIds = new ArrayList<>();
     long created, modified;
+    String group = "", event = "";
+
+    public boolean huddleFolder() { return !group.isEmpty() && event.isEmpty(); }
+    public boolean sessionOf(Playlist folder) {
+        return folder.huddleFolder() && !event.isEmpty() && group.equals(folder.group);
+    }
 
     Playlist(long id, String name) {
         this.id = id;

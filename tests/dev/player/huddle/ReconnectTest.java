@@ -88,8 +88,32 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
                     expect("lost");
                 }
             }
+            String event = host.group().event;
+            String group = host.group().key;
+            host.setHidden(true);
+            connect(host, null);
+            expect("hidden");
+            if (host.members.size() != 1 || !host.waiting.isEmpty()) throw new AssertionError("Hidden join");
+            session = guest.session();
+            host.members.get(0).conn.close();
+            expect("lost");
+            guest = connect(host, session);
+            expect("joined");
+            expect("direct 2412");
+            expect("song false 3");
+            if (!event.equals(host.group().event) || !group.equals(host.group().key))
+                throw new AssertionError("Reconnect changed the folder");
+            session = guest.session();
             host.kick(host.members.get(0));
             expect("removed");
+            connect(host, session);
+            expect("hidden");
+            host.setHidden(false);
+            connect(host, null);
+            expect("joined");
+            expect("direct 2412");
+            expect("song false 3");
+            System.out.println("Hidden joins, private recovery and reopening passed");
             System.out.println("Huddle session identity, repeated drops, play state and removal passed");
         } finally {
             host.close();

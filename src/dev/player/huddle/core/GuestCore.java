@@ -23,6 +23,7 @@ public final class GuestCore implements Conn.Handler {
         default void onPrime(String key, int position, long request) {}
         void onState(String key, boolean playing, long posUs, long hostNs);
         void onMembers(List<String> names);
+        default void onGroup(RoomGroup group) {}
     }
 
     public final String host;
@@ -40,12 +41,13 @@ public final class GuestCore implements Conn.Handler {
     public static final class Session {
         public final String roomId;
         public final int bluetoothPort;
-        private final String key;
+        private final String key, ticket;
 
         private Session(Msg welcome) {
             roomId = welcome.str("rid");
             bluetoothPort = welcome.integer("bt");
             key = welcome.str("htok");
+            ticket = welcome.str("tok");
         }
 
         private boolean matches(Msg welcome) {
@@ -147,6 +149,7 @@ public final class GuestCore implements Conn.Handler {
         }
         finally { locked.set(true); guard.interrupt(); }
         conn.send(new Msg("hello").put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
+                .put("resume", previous == null ? null : conn.resumeProof(previous.ticket))
                 .put("slow", slow).put("rid", previous == null ? null : previous.roomId));
         conn.setIdleLimit(10_000);                         // the host answers every ping
         conn.start(this);
@@ -265,6 +268,11 @@ public final class GuestCore implements Conn.Handler {
             case "next": events.onNext(TrackInfo.from(m)); break;
             case "prime": events.onPrime(m.str("key"), m.integer("pos"), m.lng("id")); break;
             case "state": events.onState(m.str("key"), m.bool("play"), m.lng("pos"), m.lng("at")); break;
+            case "group": {
+                RoomGroup group = RoomGroup.read(m);
+                if (group != null) events.onGroup(group);
+                break;
+            }
             case "members":
                 String names = m.str("names");
                 events.onMembers(names.isEmpty() ? List.of() : Arrays.asList(names.split("\n")));

@@ -125,7 +125,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private static String adhocTitle;
 
     private final Runnable onLibrary = this::refresh;
-    private final Runnable onPlaylists = () -> rebuild(PLAYLISTS, PLAYLIST, HOME, SEARCH);
+    private final Runnable onPlaylists = () -> rebuild(PLAYLISTS, PLAYLIST, SHARED, HOME, SEARCH);
     private final Runnable onStats = () -> rebuild(LIKED, PLAYLISTS, MIX, HOME);
     private final Runnable queueRebuild = () -> rebuild(QUEUE, HOME);
     public LibraryPages(Context c) {
@@ -875,7 +875,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         Stats st = actions.stats();
         h.addTile(LibIcons.RECENT_ADDED, "Recently added", String.valueOf(recent.size()), () -> push(newPage(RECENT, null)));
         int received = 0;
-        for (Folder f : lib.sharedFolders()) received += f.songs.size();
+        for (Folder f : PlaylistStore.get(c).sharedFolders()) received += f.songs.size();
         h.addTile(Icons.PEOPLE, "Shared songs", received == 0 ? "" : String.valueOf(received),
                 () -> push(newPage(SHARED, null)));
         h.addTile(Icons.SONG, "All songs", String.valueOf(lib.songs().size()), () -> push(newPage(ALL_SONGS, null)));
@@ -950,20 +950,22 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     }
 
     private void buildShared(Page p) {
-        List<Folder> folders = Library.get().sharedFolders();
+        PlaylistStore store = PlaylistStore.get(getContext());
+        List<Folder> folders = store.sharedFolders();
         if (p.key == null) {
             for (Folder f : folders) {
                 Item item = new Item();
                 item.row = new Row(f.label, null, count(f.songs.size()), Row.ALBUM, null);
                 item.row.icon = Icons.FOLDER;
                 item.row.style = Row.SMALL;
+                item.playlist = store.get(f.playlistId);
                 item.click = () -> push(newPage(SHARED, f.path));
                 p.items.add(item);
                 p.songs.addAll(f.songs);
             }
-            header(p, "Shared songs", folders.isEmpty() ? null : "Shared by  ·  " + count(p.songs.size()));
+            header(p, "Shared songs", folders.isEmpty() ? null : count(p.songs.size()));
             if (folders.isEmpty()) {
-                p.list.setEmpty(Icons.PEOPLE, "No shared songs yet", "Songs you save from a Huddle appear here by sender.",
+                p.list.setEmpty(Icons.PEOPLE, "No shared songs yet", "Listen together to save a group playlist here.",
                         "Open Huddle", () -> getContext().startActivity(new Intent(getContext(), dev.player.huddle.HuddleActivity.class)));
             } else {
                 p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
@@ -973,13 +975,20 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         for (Folder f : folders) {
             if (!f.path.equals(p.key)) continue;
             header(p, f.label, count(f.songs.size()) + " · " + totalTime(f.songs));
+            Playlist master = store.get(f.playlistId);
+            if (master != null) {
+                p.header.addButton(LibIcons.EDIT, "Rename", false, () -> actions.renamePlaylist(master));
+                List<Playlist> sessions = store.sessions(master.id);
+                for (Playlist session : sessions) playlistItem(p, session, PLAYLIST);
+                if (!sessions.isEmpty() && !f.songs.isEmpty()) headerRow(p, "All songs");
+            }
             for (Song song : f.songs) songItem(p, song, null);
             p.list.setFastScrollMode(LibraryListView.FAST_THUMB);
             playButton(p);
             return;
         }
         header(p, "Shared songs", null);
-        p.list.setEmpty(Icons.FOLDER, "Folder unavailable", "No saved songs from this sender are visible.", null, null);
+        p.list.setEmpty(Icons.FOLDER, "Folder unavailable", "No saved songs are visible.", null, null);
     }
 
     private void buildRecent(Page p) {

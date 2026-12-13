@@ -72,6 +72,7 @@ public final class Discovery {
     private NsdManager.RegistrationListener nsdReg;
     private WifiP2pDnsSdServiceInfo p2pService;
     private String ownRid;
+    private boolean hidden;
     final BleLink ble;
     private volatile String groupSsid, groupPass;
     /** Direct internet link (host): our addresses, the secret, and what to do with a guest's addresses. */
@@ -304,6 +305,7 @@ public final class Discovery {
     void advertise(String name, String rid, int port, DirectDetails details, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
         directDetails = details;
         btListener = ble.listen(onBtLink);
+        hidden = false;
         ownRid = rid;
         advName = name;
         advPort = port;
@@ -313,8 +315,29 @@ public final class Discovery {
         startDirectGroup(rid);
     }
 
+    // Stop publishing the room without tearing down links that listeners already use.
+    void setHidden(boolean hide) {
+        hidden = hide;
+        if (hide) {
+            main.removeCallbacks(stayVisible);
+            ble.stopAdvertise();
+            if (nsdReg != null) {
+                try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { }
+                nsdReg = null;
+            }
+            if (ch != null && p2pService != null) {
+                p2p.removeLocalService(ch, p2pService, null);
+                p2pService = null;
+            }
+        } else {
+            advertiseWifi();
+            startBleAdvert();
+            advertiseDirect();
+        }
+    }
+
     void advertiseWifi() {
-        if (ownRid == null) return;
+        if (ownRid == null || hidden) return;
         if (nsdReg != null) {
             try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { }
         }
@@ -348,7 +371,7 @@ public final class Discovery {
     private void startBleAdvert() {
         String rid = ownRid, name = advName;
         int port = advPort;
-        if (rid == null) return;
+        if (rid == null || hidden) return;
         try {                                          // Bluetooth is extra: a failure must not stop the Huddle
             ble.advertise(rid, port, name, new BleLink.HostInfo() {
                 @Override public BleLink.Info now() {
@@ -474,15 +497,20 @@ public final class Discovery {
             groupFreq = group.getFrequency();
             directDetails.update(ssid, pass, groupFreq);
             Log.i(TAG, "Direct group ready on " + groupFreq + " MHz");
-            if (p2pService != null) return;
-            HashMap<String, String> txt = new HashMap<>();
-            txt.put("rid", ownRid);
-            txt.put("n", advName);
-            txt.put("p", String.valueOf(advPort));
-            p2pService = WifiP2pDnsSdServiceInfo.newInstance(ownRid, TYPE, txt);
-            p2p.addLocalService(ch, p2pService, null);
-            main.post(stayVisible);
+            advertiseDirect();
         });
+    }
+
+    @SuppressLint("MissingPermission")
+    private void advertiseDirect() {
+        if (hidden || ownRid == null || groupPass == null || ch == null || p2pService != null) return;
+        HashMap<String, String> txt = new HashMap<>();
+        txt.put("rid", ownRid);
+        txt.put("n", advName);
+        txt.put("p", String.valueOf(advPort));
+        p2pService = WifiP2pDnsSdServiceInfo.newInstance(ownRid, TYPE, txt);
+        p2p.addLocalService(ch, p2pService, null);
+        main.post(stayVisible);
     }
 
     /** The host must search now and then, or other phones cannot see its Wi-Fi Direct room. */
@@ -523,6 +551,7 @@ public final class Discovery {
         groupAttempt++;
         if (startingGroup && ch != null) p2p.cancelConnect(ch, null);
         startingGroup = false;
+        boolean ownsGroup = groupSsid != null;
         ownRid = null;
         directDetails = null;
         advOnBtLink = null;
@@ -534,9 +563,9 @@ public final class Discovery {
         if (nsdReg != null) { try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { } nsdReg = null; }
         if (ch != null && p2pService != null) {
             p2p.removeLocalService(ch, p2pService, null);
-            p2p.removeGroup(ch, null);
             p2pService = null;
         }
+        if (ch != null && ownsGroup) p2p.removeGroup(ch, null);
     }
 
     // ---- Joining (guest) ----

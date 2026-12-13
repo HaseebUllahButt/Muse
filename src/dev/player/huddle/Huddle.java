@@ -11,6 +11,9 @@ import android.provider.Settings;
 import android.util.Log;
 
 import dev.player.huddle.core.Msg;
+import dev.player.huddle.core.RoomGroup;
+import dev.player.playlists.HuddleHistory;
+import dev.player.playlists.PlaylistStore;
 import dev.player.huddle.core.Link;
 import dev.player.huddle.core.Udp;
 import dev.player.huddle.core.ClockSync;
@@ -81,6 +84,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private String room = "", lastMessage = "";
     // host
     private HostCore host;
+    private HuddleHistory history;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> served = new java.util.concurrent.ConcurrentHashMap<>();     // key -> song we can send
     private String hostKey, hostNextKey;
 
@@ -275,10 +279,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Starts a session on this phone. */
     public void host() {
-        if (role != IDLE) return;
+        if (role != IDLE || myName().isEmpty()) return;
         try {
             String rid = UUID.randomUUID().toString().substring(0, 8);
-            host = new HostCore(myName(), rid, this::findFile, hostEvents);
+            host = new HostCore(myName(), rid, this::findFile, hostEvents, deviceId());
             room = myName();
             loadIndex();
             role = HOSTING;
@@ -306,7 +310,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Use Wi-Fi Direct first. An approved Bluetooth link can also arrange a local hotspot. */
     public void join(Discovery.Room r) {
-        if (role != IDLE) return;
+        if (role != IDLE || myName().isEmpty()) return;
         role = JOINING;
         joinedRoom = r;
         loadIndex();
@@ -657,6 +661,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             hotspot.close();
             discovery.stopAdvertise();
             recent.clear();
+            history = null;
+            saved.clear();
             sharers.clear();
             lookup++;
             offers.incrementAndGet();
@@ -691,6 +697,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         joinedRoom = null;
         lookup++;
         recent.clear();
+        history = null;
+        saved.clear();
         sharers.clear();
         ready.clear();
         wifiAttempt++;
@@ -717,16 +725,26 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Lets a phone in; it is remembered and joins without asking next time. */
     public void allow(HostCore.Member m) {
-        if (role != HOSTING) return;
+        HostCore active = host;
+        if (role != HOSTING || active.hidden() || !active.waiting.contains(m)) return;
         java.util.Set<String> t = new HashSet<>(trusted());
         t.add(m.id);
         prefs.edit().putStringSet("trusted", t).apply();
-        work.execute(() -> host.allow(m));
+        work.execute(() -> active.allow(m));
     }
 
     public void deny(HostCore.Member m) { if (role == HOSTING) work.execute(() -> host.deny(m)); }
 
-    /** If on, the host must tap Allow for each new phone. Off: phones join at once. */
+    public boolean hidden() { return host != null && host.hidden(); }
+
+    public void setHidden(boolean hide) {
+        if (role != HOSTING || host.hidden() == hide) return;
+        host.setHidden(hide);
+        discovery.setHidden(hide);
+        if (hide) HuddleService.clearAsk(app);
+        fire();
+    }
+
     public boolean askFirst() { return prefs.getBoolean("ask_first", false); }
 
     public void setAskFirst(boolean on) { prefs.edit().putBoolean("ask_first", on).apply(); fire(); }
@@ -787,6 +805,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final HashSet<String> saved = new HashSet<>();
     private final ExecutorService saves = Executors.newSingleThreadExecutor();
 
+    public boolean separateSessions() { return prefs.getBoolean("session_playlists", true); }
+    public void setSeparateSessions(boolean enabled) { prefs.edit().putBoolean("session_playlists", enabled).apply(); }
+
+    private void groupChanged(RoomGroup group) {
+        if (group == null) return;
+        if (history == null) history = new HuddleHistory(PlaylistStore.get(app), group, separateSessions());
+        else history.update(group);
+    }
+
     public boolean autoSave() { return prefs.getBoolean("save_music", true); }
 
     public void setAutoSave(boolean enabled) {
@@ -798,29 +825,45 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Only keep songs selected for playback. A prefetched next song can still change. */
     private void keep(Song song, boolean automatic) {
-        if (song == null || !song.isExternal() || (automatic && !autoSave())) return;
+        if (song == null) return;
+        HuddleHistory book = history;
+        if (book != null) {
+            book.reserve(song.path);
+            if (!song.isExternal()) { book.saved(song.path, song.id); return; }
+        }
+        if (!song.isExternal() || (automatic && !autoSave())) return;
         File src = new File(song.path);
         if (!cache.equals(src.getParentFile()) || !saved.add(song.path)) return;
         for (Song local : Library.get().songs()) {
             if (local.size == src.length() && local.title.equals(song.title) && local.artist.equals(song.artist)
-                    && new File(local.path).isFile()) return;
+                    && new File(local.path).isFile()) {
+                if (book != null) book.saved(song.path, local.id);
+                return;
+            }
         }
-        String name = sharedBy(song), tag = senderTag(song);
+        String name = book == null ? sharedBy(song) : book.name();
+        String tag = book == null ? senderTag(song) : book.key();
         saves.execute(() -> {
-            String directory = SaveSong.directory(app, name, tag);
-            boolean ok = SaveSong.save(app, src, song.title, song.artist, directory);
+            String directory = book == null ? SaveSong.directory(app, name, tag)
+                    : SaveSong.groupDirectory(app, name, tag, book.separate() ? book.event : "", book.started);
+            long id = SaveSong.save(app, src, song.title, song.artist, directory);
+            boolean ok = id >= 0;
             if (ok) Lyrics.keepReceived(app, song);
             main.post(() -> {
                 if (ok) {
                     String path = SaveSong.folder(directory);
-                    dev.player.library.MusicFolders.includeReceived(app, path);
+                    if (book == null) dev.player.library.MusicFolders.includeReceived(app, path);
+                    else {
+                        dev.player.library.MusicFolders.includePath(app, SaveSong.folder("Music/Huddles"));
+                        book.saved(song.path, id);
+                    }
                     Library.get().reload(app, () -> {
                         if (canControl()) loadIndex();
                     });
                     Log.i(TAG, "received song available in Music");
                     if (!automatic) lastMessage = "Saved to " + directory;
                 } else {
-                    saved.remove(song.path);
+                    if (book == history) saved.remove(song.path);
                     lastMessage = "Could not save " + song.title + " to " + directory;
                 }
                 fire();
@@ -840,7 +883,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final HostCore.Events hostEvents = new HostCore.Events() {
         @Override public void onMembersChanged() {
             main.post(() -> {
-                if (host != null) hotspot.membersChanged(host);
+                if (host != null) {
+                    hotspot.membersChanged(host);
+                    if (!host.members.isEmpty() && host.group() != null) {
+                        boolean first = history == null;
+                        groupChanged(host.group());
+                        if (first) keep(player.getCurrent(), true);
+                    }
+                }
                 checkStart();
                 fire();
             });
@@ -874,8 +924,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onJoinRequest(HostCore.Member m) {
             main.post(() -> {
-                if (role != HOSTING) return;
-                if (!askFirst() || trusted().contains(m.id)) { work.execute(() -> host.allow(m)); return; }
+                HostCore active = host;
+                if (role != HOSTING || active.hidden() || !active.waiting.contains(m)) return;
+                if (!askFirst() || trusted().contains(m.id)) { work.execute(() -> active.allow(m)); return; }
                 HuddleService.ask(app, m.name);
                 fire();
             });
@@ -938,7 +989,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     Song s = known != null ? known : external(t, f);
                     served.put(t.key, s);
                     sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
-                    keep(s, true);
                     if (player.getCurrent() == null) player.play(List.of(s), 0);
                     else {
                         player.playNext(s);
@@ -1046,6 +1096,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         TrackInfo t = toSend(cur);
         hostKey = t == null ? null : t.key;
         remember(hostKey, cur);
+        if (!host.members.isEmpty() && hostKey != null) {
+            groupChanged(host.group());
+            keep(cur, true);
+        }
         host.setTrack(t == null ? null : t.fromPerson(sharedBy(cur), senderTag(cur)));
         announceNext();
         main.post(this::sendHostState);
@@ -1256,6 +1310,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 role = IDLE;
                 lastMessage = "ended".equals(why) ? "The host ended the " + NAME + "."
                         : "removed".equals(why) ? "The host removed you."
+                        : "hidden".equals(why) ? "This Huddle is closed to new listeners."
                         : "denied".equals(why) ? "The host did not let you in."
                         : "version".equals(why) ? "Update the app on both phones."
                         : "full".equals(why) ? "This " + NAME + " is full."
@@ -1325,6 +1380,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         && scheduledAt != hostNs)) { settleUntil = 0; follow(); fire(); }
             });
         }
+
+        @Override public void onGroup(RoomGroup group) { post(() -> groupChanged(group)); }
 
         @Override public void onMembers(List<String> n) { post(() -> { names = new ArrayList<>(n); fire(); }); }
     }

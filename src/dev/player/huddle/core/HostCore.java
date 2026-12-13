@@ -72,6 +72,25 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public final List<Member> members = new CopyOnWriteArrayList<>();
     public final List<Member> waiting = new CopyOnWriteArrayList<>();
     private final String hostToken = randomToken();
+    private final java.util.LinkedHashMap<String, String> participants = new java.util.LinkedHashMap<>();
+    private final String event = java.util.UUID.randomUUID().toString();
+    private final long started = System.currentTimeMillis();
+    private volatile RoomGroup group;
+    private volatile boolean hidden;
+    private final ConcurrentHashMap<String, String> tickets = new ConcurrentHashMap<>();
+
+    public RoomGroup group() { return group; }
+    public boolean hidden() { return hidden; }
+    public synchronized void setHidden(boolean value) {
+        if (hidden == value) return;
+        hidden = value;
+        tickets.clear();
+        if (value) {
+            for (Member m : members) tickets.put(m.id, m.token);
+            for (Member m : waiting) deny(m);
+        }
+    }
+
     private final Server server;
     private final Events events;
     private volatile Msg direct;
@@ -79,6 +98,11 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private volatile Msg track = new Msg("track"), next = new Msg("next"), state;
 
     public HostCore(String roomName, String roomId, Files.Source files, Events events) throws IOException {
+        this(roomName, roomId, files, events, roomId);
+    }
+
+    public HostCore(String roomName, String roomId, Files.Source files, Events events, String hostId) throws IOException {
+        participants.put(RoomGroup.tag(hostId), roomName);
         this.roomName = roomName;
         this.roomId = roomId;
         this.events = events;
@@ -121,8 +145,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public synchronized void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
         members.add(m);
+        if (hidden) tickets.put(m.id, m.token);
+        participants.putIfAbsent(RoomGroup.tag(m.id), m.name);
+        group = new RoomGroup(event, started, participants);
         m.conn.send(new Msg("welcome").put("guestAp", members.size() == 1).put("room", roomName)
                 .put("rid", roomId).put("bt", bluetoothPort).put("tok", m.token).put("htok", hostToken));
+        broadcast(group.message());
         if (direct != null) m.conn.send(direct);
         m.conn.send(track);
         m.conn.send(next);
@@ -138,7 +166,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         events.onMembersChanged();
     }
 
-    public void kick(Member m) { end(m, "removed"); }
+    public synchronized void kick(Member m) { tickets.remove(m.id, m.token); end(m, "removed"); }
 
     private void end(Member m, String why) {
         synchronized (m) {
@@ -218,19 +246,28 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         events.onMembersChanged();
     }
 
-    @Override public void onHello(Conn c, Msg hello) {
+    @Override public synchronized void onHello(Conn c, Msg hello) {
         // A router may have assigned this address to a different Huddle.
         if (hello.has("rid") && !roomId.equals(hello.str("rid"))) { c.close(); return; }
         if (hello.integer("v") != VERSION) {
             c.sendAndClose(new Msg("bye").put("why", "version"));
             return;
         }
+        String id = hello.str("id");
+        String name = hello.str("name").replaceAll("[\\p{C}]", "").trim();
+        if (id.isEmpty() || name.isEmpty()) { c.close(); return; }
+        if (hidden) {
+            String ticket = tickets.get(id);
+            if (ticket == null || !roomId.equals(hello.str("rid")) || !c.resumeProof(ticket).equals(hello.str("resume"))) {
+                c.sendAndClose(new Msg("bye").put("why", "hidden"));
+                return;
+            }
+        }
         boolean replacing = members.stream().anyMatch(m -> m.id.equals(hello.str("id")));
         if ((!replacing && members.size() >= MAX_MEMBERS) || waiting.size() >= MAX_WAITING) {
             c.sendAndClose(new Msg("bye").put("why", "full"));
             return;
         }
-        String name = hello.str("name");
         if (name.length() > 40) name = name.substring(0, 40);
         for (Member old : members) if (old.id.equals(hello.str("id"))) {
             synchronized (old) {
@@ -246,7 +283,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         waiting.add(m);
         c.send(new Msg("wait"));
         c.start(this);
-        events.onJoinRequest(m);
+        if (hidden) allow(m); else events.onJoinRequest(m);
         events.onMembersChanged();
     }
 
@@ -257,7 +294,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             c.send(new Msg("pong").put("t0", m.str("t0")).put("t1", got).put("t2", System.nanoTime()));
             return;
         }
-        if ("bye".equals(m.type)) { c.close(); return; }
+        if ("bye".equals(m.type)) { tickets.remove(who.id, who.token); c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
             case "guestHotspot":

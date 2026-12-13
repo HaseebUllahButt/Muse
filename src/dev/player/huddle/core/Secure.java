@@ -32,8 +32,9 @@ final class Secure {
     final InputStream in;
     final OutputStream out;
     final int code;
+    final byte[] binding;
 
-    private Secure(InputStream in, OutputStream out, int code) { this.in = in; this.out = out; this.code = code; }
+    private Secure(InputStream in, OutputStream out, int code, byte[] binding) { this.binding = binding; this.in = in; this.out = out; this.code = code; }
 
     static Secure handshake(InputStream rawIn, OutputStream rawOut, boolean server) throws IOException {
         try {
@@ -61,7 +62,7 @@ final class Secure {
             byte[] base = sha(secret, client, srv, "huddle-1".getBytes());
             byte[] c2s = sha(base, "c2s".getBytes()), s2c = sha(base, "s2c".getBytes());
             int code = ((base[0] & 0xff) << 16 | (base[1] & 0xff) << 8 | (base[2] & 0xff)) % 10000;
-            return new Secure(new OpenIn(rawIn, server ? c2s : s2c), new SealOut(rawOut, server ? s2c : c2s), code);
+            return new Secure(new OpenIn(rawIn, server ? c2s : s2c), new SealOut(rawOut, server ? s2c : c2s), code, sha(base, "resume".getBytes()));
         } catch (GeneralSecurityException e) {
             throw new IOException("lock failed", e);
         }

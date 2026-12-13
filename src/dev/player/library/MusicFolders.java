@@ -93,6 +93,11 @@ public final class MusicFolders {
     /** Include the sender even if a parent folder already covers the new song. */
     public static void includeReceived(Context c, String path) {
         c.getSharedPreferences("huddle", Context.MODE_PRIVATE).edit().putBoolean("received:" + path, true).apply();
+        includePath(c, path);
+    }
+
+    /** Group playlists already provide the Shared songs view. Include the media files only once. */
+    public static void includePath(Context c, String path) {
         Set<String> folders = get(c);
         if (insideAny(path, folders)) return;
         folders.add(path);
