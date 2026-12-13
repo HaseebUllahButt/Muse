@@ -269,6 +269,7 @@ public final class Library {
         scannedWithPermission = s.permitted;
         loaded = true;
         loading = false;
+        running = null; // The local list below owns the callbacks until delivery.
         version++;
         for (Runnable r : new ArrayList<>(listeners)) r.run();
         for (Runnable r : callbacks) r.run();
