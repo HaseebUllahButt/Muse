@@ -797,7 +797,10 @@ public final class Player implements Engine.Callback {
                     .setOnAudioFocusChangeListener(this::onFocusChange, main)
                     .build();
         }
-        return audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false;
+        ducked = false;                 // focus is ours again: back to full volume
+        applyVolume();
+        return true;
     }
 
     private void onFocusChange(int change) {
@@ -809,6 +812,7 @@ public final class Player implements Engine.Callback {
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
                 resumeOnFocus = false;
+                ducked = false;           // the pause fades at the old level; the next play is at full volume
                 pauseInternal();
                 audio.abandonAudioFocusRequest(focus);
                 break;
