@@ -359,6 +359,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         loadIndex();
         room = r.name;
         lastMessage = "";
+        // Start now, while the screen is in front. Android 12+ may refuse it later from the background.
+        HuddleService.start(app);
         fire();
         discovery.stopScan();
         String fail = "Could not reach " + r.name + ". Move closer and try again.";
@@ -558,6 +560,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         room = "remote Huddle";
         lastMessage = "";
         remoteInvite = new RemoteInvite(app, null, key);
+        HuddleService.start(app);
         fire();
         connect("Internet", 0, remoteInvite, () -> failJoin(remoteInvite.expired()
                 ? "This invite expired or another phone used it."

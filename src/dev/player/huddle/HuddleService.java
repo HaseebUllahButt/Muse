@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 import dev.player.R;
 
@@ -26,6 +27,7 @@ public class HuddleService extends Service implements Huddle.Listener {
     private static final String ASK_CHANNEL = "huddle_ask";
     private Huddle huddle;
     private WifiManager.WifiLock wifiLock;
+    private static volatile boolean running;
     private String shown = "";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable refresh = () -> huddle.networkChanged();
@@ -42,9 +44,17 @@ public class HuddleService extends Service implements Huddle.Listener {
         }
     };
 
-    static void start(Context c) { c.startForegroundService(new Intent(c, HuddleService.class)); }
+    // Android 12+ refuses this while the app is in the background. Never crash for it.
+    static void start(Context c) {
+        if (running) return;
+        try { c.startForegroundService(new Intent(c, HuddleService.class)); }
+        catch (RuntimeException e) { Log.w("Huddle", "cannot start the Huddle service", e); }
+    }
 
-    static void stop(Context c) { c.stopService(new Intent(c, HuddleService.class)); }
+    static void stop(Context c) {
+        running = false;
+        c.stopService(new Intent(c, HuddleService.class));
+    }
 
     /** Tells the host that someone wants to join (shows even when the app is closed). */
     static void ask(Context c, String who) {
@@ -66,13 +76,13 @@ public class HuddleService extends Service implements Huddle.Listener {
 
     @Override public void onCreate() {
         super.onCreate();
+        running = true;
         huddle = Huddle.get(this);
         NotificationManager nm = getSystemService(NotificationManager.class);
         NotificationChannel ch = new NotificationChannel(CHANNEL, Huddle.NAME, NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
-        int type = Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : 0;
-        startForeground(ID, build(), type);
+        showForeground();
         WifiManager wm = getSystemService(WifiManager.class);
         wifiLock = wm.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "huddle");
@@ -81,14 +91,22 @@ public class HuddleService extends Service implements Huddle.Listener {
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network, main);
     }
 
+    private void showForeground() {
+        int type = Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : 0;
+        startForeground(ID, build(), type);
+    }
+
     @Override public int onStartCommand(Intent i, int flags, int id) {
-        if (i != null && ACTION_LEAVE.equals(i.getAction())) huddle.leave();
-        else if (huddle.role() == Huddle.IDLE) stopSelf();
+        if (i != null && ACTION_LEAVE.equals(i.getAction())) { huddle.leave(); return START_NOT_STICKY; }
+        // A start can reach a service that is still closing. Android still expects the notification again.
+        try { showForeground(); } catch (RuntimeException e) { Log.w("Huddle", "cannot show the Huddle notice", e); }
+        if (huddle.role() == Huddle.IDLE) stopSelf();
+        else running = true;
         return START_NOT_STICKY;
     }
 
     @Override public void onHuddleChanged() {
-        if (huddle.role() == Huddle.IDLE) { stopSelf(); return; }
+        if (huddle.role() == Huddle.IDLE) { running = false; stopSelf(); return; }
         String text = text();
         if (text.equals(shown)) return;
         getSystemService(NotificationManager.class).notify(ID, build());
@@ -123,6 +141,7 @@ public class HuddleService extends Service implements Huddle.Listener {
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
         main.removeCallbacks(refresh);
         huddle.removeListener(this);
+        running = false;
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         stopForeground(true);
         super.onDestroy();
