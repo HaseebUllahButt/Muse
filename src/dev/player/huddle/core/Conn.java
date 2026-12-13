@@ -124,6 +124,13 @@ public final class Conn {
         return true;
     }
 
+    void voice(int speaker, String name, String audio) {
+        if (queue.size() >= 12) return;
+        Msg m = new Msg("voice").put("speaker", speaker).put("name", name).put("audio", audio);
+        m.expiresNs = System.nanoTime() + 100_000_000L;
+        send(m);
+    }
+
     /** Sends a last message, then closes the link. */
     public void sendAndClose(Msg m) {
         if (!send(m)) return;
@@ -149,8 +156,8 @@ public final class Conn {
                 if (m == STOP) break;
                 if (m == CLOSE) { synchronized (out) { out.flush(); } close(); break; }
                 synchronized (out) {
-                    m.write(out);
-                    if (queue.isEmpty()) out.flush();
+                    if (m.expiresNs == 0 || System.nanoTime() < m.expiresNs) m.write(out);
+                    if (queue.isEmpty() || m.expiresNs != 0) out.flush();
                 }
             }
         } catch (InterruptedException | IOException e) {

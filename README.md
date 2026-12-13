@@ -60,6 +60,16 @@ can send song and artist names to external services.
    group and keeps playback in sync.
 6. Tap **Leave** to disconnect. The host can tap **End Huddle** for everyone.
 
+### Talk while you listen
+
+Press and hold the microphone in Huddle or on the player. If Android asks for microphone
+access, allow it and hold the button again. Everyone with voice support hears you.
+The music gets quieter while anyone talks. Release the button to stop sending your voice.
+The music returns to its previous volume after the last person stops.
+Muse sends voice through the host over the encrypted Huddle connections. It does not save voice clips.
+
+### Connection tips
+
 If a phone does not appear, keep Huddle open on both phones. Turn on Bluetooth
 and allow nearby device access. Some Android versions also ask for location access.
 

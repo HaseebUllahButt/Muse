@@ -5,6 +5,8 @@ import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.huddle.core.RoomGroup;
+import dev.player.huddle.core.Voice;
+import dev.player.huddle.core.VoiceMix;
 import java.io.File;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -17,7 +19,12 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     private final LinkedBlockingQueue<String> messages = new LinkedBlockingQueue<>();
     private HostCore accepting;
 
-    public void onJoinRequest(HostCore.Member m) { accepting.allow(m); }
+    private final LinkedBlockingQueue<HostCore.Member> requests = new LinkedBlockingQueue<>();
+    private volatile boolean ask;
+    public void onJoinRequest(HostCore.Member m) {
+        if (ask) requests.add(m);
+        else accepting.allow(m);
+    }
     public void onMembersChanged() {}
     public void onCommand(HostCore.Member m, String cmd, int arg) {}
     public void onOffer(HostCore.Member m, TrackInfo t) {}
@@ -32,6 +39,59 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     private final LinkedBlockingQueue<Integer> positions = new LinkedBlockingQueue<>();
     public void onGroup(RoomGroup group) { received = group; }
     public void onMembers(List<String> names, int self) { positions.add(self); }
+
+    public void onVoice(HostCore host, int id, String name, short[] pcm) { onVoice(id, name, pcm); }
+    public void onVoice(int id, String name, short[] pcm) { messages.add(name + " " + pcm[0]); }
+
+    private void checkTalk() throws Exception {
+        short[] a = new short[Voice.SAMPLES], b = new short[Voice.SAMPLES];
+        for (int i = 0; i < a.length; i++) a[i] = (short) (14000 * Math.cos(i * 2 * Math.PI * 440 / Voice.RATE));
+        java.util.Arrays.fill(b, (short) 20000);
+        String packet = Voice.encode(a);
+        short[] decoded = Voice.decode(packet);
+        double error = 0;
+        for (int i = 0; i < a.length; i++) error += Math.pow(a[i] - decoded[i], 2);
+        if (Math.sqrt(error / a.length) > 600 || Voice.decode("bad") != null
+                || Voice.decode("/".repeat(packet.length())) != null) throw new AssertionError("Voice codec");
+        VoiceMix mix = new VoiceMix();
+        short[] out = new short[Voice.SAMPLES];
+        mix.offer(1, "A", a, 0);
+        mix.offer(2, "B", b, 10);
+        if (!"A +1".equals(mix.read(out, 15)) || out[0] != 17000) throw new AssertionError("Voice overlap");
+        if (!"B".equals(mix.read(out, 165)) || out[0] != 0 || mix.read(out, 200) != null)
+            throw new AssertionError("Lost speaker kept music quiet");
+
+        HostCore host = new HostCore("Host", "talk", (k, w) -> null, this);
+        ReconnectTest other = new ReconnectTest();
+        try {
+            ask = true;
+            GuestCore guest = connect(host, null);
+            HostCore.Member waiting = requests.poll(3, TimeUnit.SECONDS);
+            if (waiting == null || guest.canTalk() || host.canTalk()) throw new AssertionError("Talk before approval");
+            host.onMsg(waiting.conn, new dev.player.huddle.core.Msg("voice").put("audio", packet));
+            if (!messages.isEmpty()) throw new AssertionError("Heard a waiting guest");
+            ask = false;
+            host.allow(waiting);
+            expect("joined");
+            GuestCore second = new GuestCore("127.0.0.1", host.port(), other);
+            second.connect("Second", "second", 0);
+            other.expect("joined");
+            if (!host.canTalk() || !guest.canTalk() || !second.canTalk()) throw new AssertionError("Voice unavailable");
+            guest.talk(packet);
+            expect("Guest 14000");
+            other.expect("Guest 14000");
+            host.talk(Voice.encode(b));
+            expect("Host 20000");
+            other.expect("Host 20000");
+            second.talk(packet);
+            expect("Second 14000");
+            expect("Second 14000");
+            host.sendState("seek", true, 1234, System.nanoTime());
+            other.expect("seek true 1234");
+            expect("seek true 1234");
+            System.out.println("Voice codec, overlap, timeout, encrypted relay, no self-echo and seek passed");
+        } finally { host.close(); }
+    }
 
     private static void checkTiming() {
         ClockSync clock = new ClockSync();
@@ -224,6 +284,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
 
     public static void main(String[] args) throws Exception {
         checkTiming();
+        new ReconnectTest().checkTalk();
         new ReconnectTest().checkGroups();
         new ReconnectTest().run();
     }

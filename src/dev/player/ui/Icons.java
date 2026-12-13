@@ -21,9 +21,9 @@ public final class Icons {
             FOLDER = 15, ALBUM = 16, ARTIST = 17, PLAYLIST = 18, QUEUE = 19, SONG = 20, SCROLL_TOP = 21,
             REWIND = 22, FFWD = 23, CAT_PREV = 24, CAT_NEXT = 25, SETTINGS = 26, INFO = 27, CLOSE = 28,
             REFRESH = 29, TIMER = 30, WARNING = 31, CHECK = 32, CHEVRON = 33, HEART = 34, HEART_FILLED = 35,
-            PEOPLE = 36, DELETE = 37;
+            PEOPLE = 36, DELETE = 37, MIC = 38;
     /** Number of icon types. */
-    public static final int COUNT = 38;
+    public static final int COUNT = 39;
 
     private static final float STROKE = 2f;
     /** Small stroke on solid shapes so their corners come out rounded. */
@@ -264,6 +264,13 @@ public final class Icons {
             case CLOSE:
                 s.moveTo(6, 6); s.lineTo(18, 18);
                 s.moveTo(18, 6); s.lineTo(6, 18);
+                break;
+            case MIC:
+                r.set(9, 2, 15, 14);
+                s.addRoundRect(r, 3, 3, Path.Direction.CW);
+                r.set(5, 4, 19, 18);
+                s.addArc(r, 0, 180);
+                s.moveTo(12, 18); s.lineTo(12, 22);
                 break;
             case REFRESH:
                 r.set(4.5f, 4.5f, 19.5f, 19.5f);

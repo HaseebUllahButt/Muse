@@ -160,6 +160,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         footer.setOrientation(LinearLayout.VERTICAL);
         root.addView(footer);
         screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams micSize = new LinearLayout.LayoutParams(-2, px(48));
+        micSize.gravity = Gravity.CENTER_HORIZONTAL;
+        micSize.setMargins(px(20), px(6), px(20), px(6));
+        screen.addView(new TalkButton(this), micSize);
         screen.addView(tabs);
         setContentView(screen);
         if (android.os.Build.VERSION.SDK_INT >= 33) {

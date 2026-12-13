@@ -804,7 +804,25 @@ public final class Player implements Engine.Callback {
         }
     }
 
-    private void applyVolume() { engine.setVolume(debugMute ? 0f : ducked ? 0.2f : 1f); }
+    private final android.animation.ValueAnimator voiceFade = new android.animation.ValueAnimator();
+    private float voiceGain = 1f;
+    private boolean voiceActive;
+
+    public void dimForVoice(boolean active) {
+        if (voiceActive == active) return;
+        voiceActive = active;
+        voiceFade.cancel();
+        voiceFade.removeAllUpdateListeners();
+        voiceFade.setFloatValues(voiceGain, active ? .3f : 1f);
+        voiceFade.setDuration(active ? 75 : 260);
+        voiceFade.addUpdateListener(a -> {
+            voiceGain = (float) a.getAnimatedValue();
+            applyVolume();
+        });
+        voiceFade.start();
+    }
+
+    private void applyVolume() { engine.setVolume(debugMute ? 0f : Math.min(voiceGain, ducked ? 0.2f : 1f)); }
 
     // ---- Saving and restoring ----
 

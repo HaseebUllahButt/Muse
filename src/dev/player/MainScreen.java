@@ -137,6 +137,8 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         ImageView down = icon(R.drawable.muse_down, "Library", 24, () -> selectTab(TabBar.LIBRARY));
         header.addView(down, square(48));
         header.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
+        header.addView(new dev.player.huddle.TalkButton(c), new LinearLayout.LayoutParams(-2, Ui.dpi(48)));
+        header.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
         ImageView menuButton = icon(0, "More options", 24, this::showAppMenu);
         menuButton.setImageDrawable(Icons.make(c, Icons.MORE, Ui.TEXT_PRIMARY, 24));
         header.addView(menuButton, square(48));

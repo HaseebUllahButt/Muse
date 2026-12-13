@@ -71,6 +71,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SharedPreferences prefs;
     private final Player player;
+    final Talk talk;
     final Latency latency;
     final Discovery discovery;
     private final Hotspot hotspot;
@@ -139,6 +140,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         prefs = app.getSharedPreferences("huddle", Context.MODE_PRIVATE);
         savedSongIds = app.getSharedPreferences("huddle_song_ids", Context.MODE_PRIVATE);
         player = Player.init(app);
+        talk = new Talk(app, player, this::fire);
         latency = new Latency(app);
         hotspot = new Hotspot(app);
         discovery = new Discovery(app, this::discoveryChanged);
@@ -319,6 +321,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             room = myName();
             loadIndex();
             role = HOSTING;
+            talk.reset(host);
             lastMessage = "";
             discovery.stopScan();
             discovery.advertise(room, rid, host.port(), host::setDirect, link -> {
@@ -712,8 +715,20 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
     }
 
+    boolean canTalk() {
+        return role == HOSTING && host != null && host.canTalk()
+                || role == JOINED && guest != null && guest.canTalk();
+    }
+
+    void holdToTalk() {
+        if (!canTalk()) return;
+        if (role == HOSTING) talk.hold(host::talk);
+        else talk.hold(guest::talk);
+    }
+
     /** Ends hosting or leaves the session. */
     public void leave() {
+        talk.reset(null);
         if (role == HOSTING) {
             if (waitingSong != null) player.syncPlay(false);
             main.removeCallbacks(hostTick);
@@ -987,12 +1002,17 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private final java.util.concurrent.atomic.AtomicInteger offers = new java.util.concurrent.atomic.AtomicInteger();
     private final HostCore.Events hostEvents = new HostCore.Events() {
+        @Override public void onVoice(HostCore source, int speaker, String name, short[] pcm) {
+            talk.receive(source, speaker, name, pcm);
+        }
+
         @Override public void onMembersChanged() {
             HostCore session = host;
             String key = hostKey;
             Song delivered = deliveredSong(session, key);
             main.post(() -> {
                 if (session == null || session != host) return;
+                if (!canTalk()) talk.reset(session);
                 hotspot.membersChanged(session);
                 player.refreshNext();
                 groupChanged(session.group());
@@ -1499,6 +1519,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> {
                 if (role != JOINING) return;
                 role = JOINED;
+                talk.reset(source);
                 pendingFail = null;
                 boolean restored = reconnecting();
                 finishRecovery();
@@ -1573,9 +1594,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
             });
         }
 
+        @Override public void onVoice(int speaker, String name, short[] pcm) {
+            talk.receive(source, speaker, name, pcm);
+        }
+
         @Override public void onLeft(String why) {
             post(() -> {
                 if (role != JOINED && role != JOINING) return;
+                talk.reset(null);
                 guest = null;
                 hotspot.close();
                 checkingInternet = requestingHotspot = upgrading = directUpgrade = false;

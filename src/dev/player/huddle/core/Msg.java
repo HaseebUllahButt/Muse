@@ -9,6 +9,8 @@ import java.util.Map;
 /** One small message: a type plus text fields. Plain Java so the laptop test tool can use it. */
 public final class Msg {
     public final String type;
+    // Local only. Stale voice must never delay transport controls.
+    long expiresNs;
     private final LinkedHashMap<String, String> f = new LinkedHashMap<>();
 
     public Msg(String type) { this.type = type; }
