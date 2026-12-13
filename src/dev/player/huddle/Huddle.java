@@ -771,20 +771,27 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 dial(ip, target.port, null);
                 return;
             }
+            // The address that won the last Wi-Fi race can differ from the discovery listing.
+            // Keep it while discovery refreshes target.lan, even if that list stays empty.
+            boolean retryLocal = originalDialer == null && originalIp != null && !onlyDirect;
             boolean fresh = target.host != null && !target.host.equals(triedHost);
-            if (!fresh && target.dev != null && target.psm > 0 && discovery.bluetoothOn() && now >= nextFallback) {
+            if (!fresh && !(retryLocal && attempts == 1) && target.dev != null && target.psm > 0
+                    && discovery.bluetoothOn() && now >= nextFallback) {
                 nextFallback = now + 15000;
                 dial("Bluetooth", target.psm, BtLink.to(app, target.dev, target.psm));
                 return;
             }
             List<String> ips = new ArrayList<>();
             if (target.host != null) ips.add(target.host);
+            if (retryLocal && !ips.contains(originalIp)) ips.add(originalIp);
             if (target.lan != null) for (String ip : target.lan)
                 if (!ips.contains(ip) && !"192.168.49.1".equals(ip)) ips.add(ip);
             ips.removeAll(BleLink.localAddresses());
             if (!ips.isEmpty() && !onlyDirect) {
-                triedHost = target.host;
-                dial(ips.get(fresh ? 0 : (attempts - 1) % ips.size()), target.port, null);
+                String ip = attempts == 1 && ips.contains(originalIp) ? originalIp
+                        : ips.get(fresh ? 0 : (attempts - 1) % ips.size());
+                if (ip.equals(target.host)) triedHost = ip;
+                dial(ip, ip.equals(originalIp) ? originalPort : target.port, null);
             } else if (originalDialer != null || "192.168.49.1".equals(originalIp)) {
                 dial(originalIp, originalPort, originalDialer);
             } else failed();
