@@ -22,7 +22,7 @@ public final class GuestCore implements Conn.Handler {
         /** Song key is heard at posUs when the host clock reads hostNs. */
         default void onPrime(String key, int position, long request) {}
         void onState(String key, boolean playing, long posUs, long hostNs);
-        void onMembers(List<String> names);
+        void onMembers(List<String> names, int self);
         default void onGroup(RoomGroup group) {}
     }
 
@@ -275,7 +275,7 @@ public final class GuestCore implements Conn.Handler {
             }
             case "members":
                 String names = m.str("names");
-                events.onMembers(names.isEmpty() ? List.of() : Arrays.asList(names.split("\n")));
+                events.onMembers(names.isEmpty() ? List.of() : Arrays.asList(names.split("\n")), m.integer("self"));
                 break;
             case "bye":
                 why = m.str("why");

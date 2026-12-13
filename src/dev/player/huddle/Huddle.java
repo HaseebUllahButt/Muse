@@ -103,6 +103,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Sharer(String name, String tag, String key) { this.name = name; this.tag = tag; this.key = key; }
     }
     private final HashMap<Song, Sharer> sharers = new HashMap<>();
+    private int selfIndex;
     private List<String> names = new ArrayList<>();
     private int progress = -1, errMs;
     private boolean inSync;
@@ -229,7 +230,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             boolean meShown = false;
             for (int i = 0; i < names.size(); i++) {
                 String n = names.get(i);
-                boolean me = !meShown && i > 0 && n.equals(myName());
+                boolean me = selfIndex > 0 ? i == selfIndex : !meShown && i > 0 && n.equals(myName());
                 meShown |= me;
                 out.add(new Person(n, i == 0 ? "Host" : "", me, null));
             }
@@ -715,6 +716,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         guestWarming = scheduledAt = 0;
         haveState = false;
         names = new ArrayList<>();
+        selfIndex = 0;
         progress = -1;
     }
 
@@ -1383,7 +1385,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onGroup(RoomGroup group) { post(() -> groupChanged(group)); }
 
-        @Override public void onMembers(List<String> n) { post(() -> { names = new ArrayList<>(n); fire(); }); }
+        @Override public void onMembers(List<String> n, int self) {
+            post(() -> { names = new ArrayList<>(n); selfIndex = self; fire(); });
+        }
     }
 
     /** Makes sure the song file is here: from this phone's library, the cache, or the host. */

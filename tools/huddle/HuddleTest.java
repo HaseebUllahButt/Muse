@@ -72,7 +72,7 @@ public class HuddleTest {
             public void onTrack(TrackInfo t) { System.out.println("track " + t); cur[0] = t; }
             public void onNext(TrackInfo t) { System.out.println("next " + t + (t == null ? "" : " (" + t.ext + ", " + t.size / 1024 + " KB)")); nxt[0] = t; }
             public void onState(String key, boolean play, long pos, long at) { st[0] = play ? 1 : 0; st[1] = pos; st[2] = at; }
-            public void onMembers(List<String> n) { System.out.println("members " + n); }
+            public void onMembers(List<String> n, int self) { System.out.println("members " + n); }
         });
         g[0].connect("Laptop", "laptop-guest", 0);
         long start = now();

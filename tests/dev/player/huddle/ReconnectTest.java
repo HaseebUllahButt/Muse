@@ -3,6 +3,7 @@ package dev.player.huddle;
 import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
+import dev.player.huddle.core.RoomGroup;
 import java.io.File;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -26,7 +27,40 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     public void onState(String key, boolean play, long pos, long at) { messages.add(key + " " + play + " " + pos); }
     public void onTrack(TrackInfo t) {}
     public void onNext(TrackInfo t) {}
-    public void onMembers(List<String> names) {}
+    private volatile RoomGroup received;
+    private final LinkedBlockingQueue<Integer> positions = new LinkedBlockingQueue<>();
+    public void onGroup(RoomGroup group) { received = group; }
+    public void onMembers(List<String> names, int self) { positions.add(self); }
+
+    private void checkGroups() throws Exception {
+        HostCore first = new HostCore("Host", "one", (k, w) -> null, this, "host-id");
+        HostCore second = new HostCore("New name", "two", (k, w) -> null, this, "guest-id");
+        try {
+            connect(first, null);
+            expect("joined");
+            if (!Integer.valueOf(1).equals(positions.poll(3, TimeUnit.SECONDS))
+                    || !"Host · Guest".equals(received.title) || !first.group().key.equals(received.key)
+                    || !first.group().event.equals(received.event)) throw new AssertionError("Guest folder");
+            RoomGroup pair = first.group();
+            accepting = second;
+            new GuestCore("127.0.0.1", second.port(), this).connect("Renamed", "host-id", 0, 1500, null);
+            expect("joined");
+            if (!Integer.valueOf(1).equals(positions.poll(3, TimeUnit.SECONDS))
+                    || !pair.key.equals(received.key) || pair.event.equals(received.event))
+                throw new AssertionError("Different host or names split the group");
+            accepting = first;
+            new GuestCore("127.0.0.1", first.port(), this).connect("Guest", "third-id", 0, 1500, null);
+            expect("joined");
+            Integer a = positions.poll(3, TimeUnit.SECONDS), b = positions.poll(3, TimeUnit.SECONDS);
+            if (a == null || b == null || a.equals(b) || a + b != 3 || !"Host · Guest · Guest".equals(received.title)
+                    || pair.key.equals(received.key) || !pair.event.equals(received.event))
+                throw new AssertionError("Two listeners with one name");
+            System.out.println("Group identity, host changes and duplicate names passed");
+        } finally {
+            first.close();
+            second.close();
+        }
+    }
 
     private void expect(String result) throws Exception {
         String actual = messages.poll(3, TimeUnit.SECONDS);
@@ -122,5 +156,8 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         }
     }
 
-    public static void main(String[] args) throws Exception { new ReconnectTest().run(); }
+    public static void main(String[] args) throws Exception {
+        new ReconnectTest().checkGroups();
+        new ReconnectTest().run();
+    }
 }

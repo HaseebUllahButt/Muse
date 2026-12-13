@@ -240,9 +240,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private void broadcast(Msg m) { for (Member x : members) x.conn.send(m); }
 
     private void sendMembers() {
+        List<Member> current = new java.util.ArrayList<>(members);
         StringBuilder b = new StringBuilder(roomName);       // host first
-        for (Member x : members) b.append('\n').append(x.name);
-        broadcast(new Msg("members").put("names", b.toString()));
+        for (Member x : current) b.append('\n').append(x.name);
+        String names = b.toString();
+        int self = 1;
+        for (Member x : current) x.conn.send(new Msg("members").put("names", names).put("self", self++));
         events.onMembersChanged();
     }
 

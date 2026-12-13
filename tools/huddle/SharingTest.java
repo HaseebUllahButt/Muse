@@ -33,7 +33,7 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
     public void onTrack(TrackInfo t) {}
     public void onNext(TrackInfo t) {}
     public void onState(String key, boolean playing, long us, long ns) {}
-    public void onMembers(List<String> names) {}
+    public void onMembers(List<String> names, int self) {}
 
     public static void main(String[] args) throws Exception { new SharingTest().run(args); }
 
