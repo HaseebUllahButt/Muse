@@ -109,9 +109,34 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
             sender.setAccept(test.host::acceptLink);
             InetSocketAddress target = receiver.punch(List.of(new InetSocketAddress("127.0.0.1", sender.port())), 2000);
             if (target == null) throw new AssertionError("Missing UDP path");
-            GuestCore guest = new GuestCore("127.0.0.1", 0, receiver.dialer(target), test);
+            CountDownLatch dialing = new CountDownLatch(1), finishDial = new CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+            Link.Dialer path = new Link.Dialer() {
+                public Link dial() throws java.io.IOException { return receiver.connect(target, 2000); }
+                public Link transfer() throws java.io.IOException {
+                    if (attempts.incrementAndGet() == 1) {
+                        dialing.countDown();
+                        try {
+                            if (!finishDial.await(3, TimeUnit.SECONDS)) throw new AssertionError("Late dial");
+                        } catch (InterruptedException e) { throw new java.io.InterruptedIOException(); }
+                    }
+                    return dial();
+                }
+            };
+            GuestCore guest = new GuestCore("127.0.0.1", 0, path, test);
             guest.connect("Guest", "guest", 0);
             if (!test.joined.await(3, TimeUnit.SECONDS)) throw new AssertionError("Join");
+            try (var queued = guest.download("A"); var opening = guest.download("B")) {
+                var early = java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> opening.fetch(OpusFile.NORMAL, dest, null));
+                if (!dialing.await(3, TimeUnit.SECONDS)) throw new AssertionError("Did not dial");
+                onUi.accept(() -> guest.prioritize("C"));
+                onUi.accept(() -> guest.prioritize("A"));
+                finishDial.countDown();
+                if (early.get(3, TimeUnit.SECONDS) || queued.fetch(OpusFile.NORMAL, dest, null)
+                        || opening.fetch("lrc", dest, null) || attempts.get() != 1 || dest.exists())
+                    throw new AssertionError("A cancelled request started after a later skip");
+            }
             var pending = java.util.concurrent.CompletableFuture.supplyAsync(
                     () -> guest.fetch("old", OpusFile.NORMAL, dest, null));
             if (!serving.await(3, TimeUnit.SECONDS)) throw new AssertionError("No download");
@@ -124,7 +149,8 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
             release.countDown();
             if (!guest.fetch("new", OpusFile.NORMAL, dest, null)
                     || !Arrays.equals(test.data, java.nio.file.Files.readAllBytes(dest.toPath()))
-                    || test.host.connectedCount(System.nanoTime()) != 2)
+                    || test.host.connectedCount(System.nanoTime()) != 2
+                    || dir.list((d, name) -> name.startsWith("skip.") && name.endsWith(".part")).length != 0)
                 throw new AssertionError("Lost session or replacement song");
             onUi.accept(guest::leave);
             System.out.println("UDP skip and replacement song passed on one connection");

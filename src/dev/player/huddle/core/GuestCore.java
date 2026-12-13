@@ -42,7 +42,12 @@ public final class GuestCore implements Conn.Handler {
     private String activeUpgrade;
     private volatile Link.Dialer local;
     private volatile boolean leaving;
-    private final java.util.concurrent.ConcurrentHashMap<Link, String> downloads = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<Download> downloads = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.Executor aborts = java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "huddle-cancel");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile String why = "lost";
     private volatile String token = "";
 
@@ -125,7 +130,7 @@ public final class GuestCore implements Conn.Handler {
                 conn = fresh;
                 local = path;
                 route++;
-                downloads.keySet().forEach(Link::abort);
+                downloads.forEach(Download::cancel);
                 fresh.setIdleLimit(fresh.link.internet() ? 3200 : 4500);
                 resync();
                 fresh.start(this);
@@ -226,39 +231,67 @@ public final class GuestCore implements Conn.Handler {
         }, "huddle-share").start();
     }
 
-    /** A skip should not leave the new selection waiting behind a large transfer. */
+    /** Register before queueing work so a skip also cancels pending connections and lyrics. */
+    public Download download(String key) {
+        Download d = new Download(key);
+        downloads.add(d);
+        return d;
+    }
+
     public void prioritize(String key) {
-        downloads.forEach((link, song) -> { if (!key.equals(song)) link.abort(); });
+        for (Download d : downloads) if (!key.equals(d.key)) d.cancel();
+    }
+
+    public final class Download implements AutoCloseable {
+        private final String key;
+        private final Conn owner = conn;
+        private volatile boolean cancelled;
+        private volatile Link active;
+
+        private Download(String key) { this.key = key; }
+
+        public boolean cancelled() {
+            return cancelled || leaving || owner == null || owner != conn || owner.isClosed();
+        }
+
+        private void cancel() {
+            cancelled = true;
+            Link link = active;
+            // A Bluetooth close can block. Never call the transport from the screen thread.
+            if (link != null) aborts.execute(link::abort);
+        }
+
+        public boolean fetch(String what, File dest, Files.Progress p) {
+            if (cancelled() || token.isEmpty()) return false;
+            try {
+                return Files.receive(null, () -> {
+                    Link link = transfer().transfer();
+                    active = link;
+                    if (cancelled()) {
+                        link.abort();
+                        throw new IOException("Song or connection changed");
+                    }
+                    return link;
+                }, token, key, what, dest, (done, total) -> {
+                    owner.fileProgress();
+                    if (p != null) p.on(done, total);
+                }, this::cancelled);
+            } finally {
+                active = null;
+            }
+        }
+
+        @Override public void close() { downloads.remove(this); }
     }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
-        // A dead transfer must not keep the song marked as loading on the replacement link.
-        Conn owner = conn;
-        if (leaving || owner == null || owner.isClosed() || token.isEmpty()) return false;
-        Link[] active = new Link[1];
-        try {
-            return Files.fetch(() -> {
-                Link link = transfer().transfer();
-                active[0] = link;
-                downloads.put(link, key);
-                if (leaving || owner != conn || owner.isClosed()) {
-                    link.close();
-                    throw new IOException("Connection changed");
-                }
-                return link;
-            }, token, key, what, dest, (done, total) -> {
-                owner.fileProgress();
-                if (p != null) p.on(done, total);
-            });
-        } finally {
-            if (active[0] != null) downloads.remove(active[0]);
-        }
+        try (Download d = download(key)) { return d.fetch(what, dest, p); }
     }
 
     public synchronized void leave() {
         leaving = true;
         why = "left";
-        downloads.keySet().forEach(Link::abort);
+        downloads.forEach(Download::cancel);
         if (standby != null) standby.close();
         if (conn != null) conn.sendAndClose(new Msg("bye"));
     }
@@ -355,7 +388,7 @@ public final class GuestCore implements Conn.Handler {
     @Override public synchronized void onClosed(Conn c) {
         if (c != conn) { if (c == standby) standby = null; return; }
         route++;
-        downloads.keySet().forEach(Link::abort);
+        downloads.forEach(Download::cancel);
         if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {
             standby.send(new Msg("fallback").put("ticket", activeUpgrade));
             activeUpgrade = null;

@@ -154,6 +154,10 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             if (first.allReady(song.key)) throw new AssertionError("Started after transfer failure");
             listener.status = "wait";
             if (!first.allReady(song.key)) throw new AssertionError("Listener ready");
+            first.onMsg(listener.conn, new dev.player.huddle.core.Msg("ready").put("key", "skipped"));
+            first.onMsg(listener.conn, new dev.player.huddle.core.Msg("buffered").put("key", "skipped"));
+            if (!first.allReady(song.key) || !first.canChain())
+                throw new AssertionError("Late confirmation changed the selected song");
             RoomGroup pair = first.group();
             accepting = second;
             new GuestCore("127.0.0.1", second.port(), this).connect("Renamed", "host-id", 0, 1500, null);

@@ -137,6 +137,11 @@ public final class Files {
     }
 
     static boolean receive(Conn upload, Link.Dialer dialer, String token, String key, String what, File dest, Progress p) {
+        return receive(upload, dialer, token, key, what, dest, p, () -> false);
+    }
+
+    static boolean receive(Conn upload, Link.Dialer dialer, String token, String key, String what,
+                           File dest, Progress p, BooleanSupplier cancelled) {
         File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
         final AtomicLong lastByte = new AtomicLong();
@@ -158,6 +163,7 @@ public final class Files {
             watch.start();
             if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? OpusFile.PREPARE_MS : 15000);
             Conn c = upload == null ? new Conn(l, false) : upload;
+            if (cancelled.getAsBoolean()) return false;
             if (upload == null) c.sendNow(new Msg("get").put("chunks", audio).put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             if (l.slow()) System.err.println("huddle fetch: head " + head);
@@ -172,6 +178,7 @@ public final class Files {
             byte[] buf = new byte[64 * 1024];
             try (OutputStream out = new FileOutputStream(part)) {
                 while (chunks || done < size) {
+                    if (cancelled.getAsBoolean()) return false;
                     int n;
                     if (chunks) {
                         n = in.readInt();
@@ -192,7 +199,7 @@ public final class Files {
                 }
             }
             if (done != size || (audio && !OpusFile.hasHeader(part))) return false;
-            if (!part.renameTo(dest)) return false;
+            if (cancelled.getAsBoolean() || !part.renameTo(dest)) return false;
             if (p != null) p.on(size, size);
             return true;
         } catch (IOException e) {

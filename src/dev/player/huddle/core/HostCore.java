@@ -169,8 +169,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public boolean allReady(String key) {
-        if (!missing.isEmpty()) return false;
-        for (Member m : members) if (!key.equals(m.readyKey) || "failed".equals(m.status)) return false;
+        if (key == null || !missing.isEmpty()) return false;
+        long now = System.nanoTime();
+        for (Member m : members)
+            if (!m.conn.responding(now) || !key.equals(m.readyKey) || "failed".equals(m.status)) return false;
         return true;
     }
 
@@ -183,7 +185,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public boolean canChain() {
         if (!missing.isEmpty()) return false;
         String key = next.str("key");
-        for (Member m : members) if (key.isEmpty() || !key.equals(m.bufferedKey)) return false;
+        long now = System.nanoTime();
+        for (Member m : members)
+            if (!m.conn.responding(now) || key.isEmpty() || !key.equals(m.bufferedKey)) return false;
         return true;
     }
 
@@ -486,11 +490,13 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 who.primed = m.lng("id");
                 break;
             case "buffered":
+                if (!next.str("key").equals(m.str("key"))) return;
                 who.bufferedKey = m.str("key");
                 updateChain();
                 events.onMembersChanged();
                 break;
             case "ready":
+                if (!track.str("key").equals(m.str("key"))) return;
                 who.status = "wait";
                 who.readyKey = m.str("key");
                 events.onMembersChanged();

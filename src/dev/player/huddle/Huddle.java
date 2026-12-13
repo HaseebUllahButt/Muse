@@ -105,8 +105,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private boolean haveState;
     private long lastStateNs;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> ready = new java.util.concurrent.ConcurrentHashMap<>();      // key -> playable song here
-    private final HashSet<String> loading = new HashSet<>();
-    private final HashSet<String> cancelled = new HashSet<>();
+    private final HashMap<String, GuestCore.Download> loading = new HashMap<>();
     private volatile SongIndex libraryByKey;
     private final SharedPreferences savedSongIds;
     private List<Song> indexing;
@@ -842,6 +841,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         unsaved.clear();
         sharers.clear();
         ready.clear();
+        loading.clear();
         chainKey = "";
         wifiAttempt++;
         BtLink.unboost();
@@ -1723,8 +1723,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 offeredSong = null;
                 want = t;
                 laterNext = null;
-                for (String key : loading) if (t == null || !key.equals(t.key)) cancelled.add(key);
                 guest.prioritize(t == null ? "" : t.key);
+                loading.values().removeIf(GuestCore.Download::cancelled);
                 progress = -1;
                 readySent = null;
                 ensure(t, true);
@@ -1797,7 +1797,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Makes sure the song file is here: from this phone's library, the cache, or the host. */
     private void ensure(TrackInfo t, boolean current) {
-        if (role != JOINED || t == null || ready.containsKey(t.key) || loading.contains(t.key)) return;
+        if (role != JOINED || t == null || ready.containsKey(t.key)) return;
+        GuestCore.Download pending = loading.get(t.key);
+        if (pending != null && !pending.cancelled()) return;
         Song local = libraryByKey == null ? null : libraryByKey.find(t);
         if (local != null) {
             Log.i(TAG, "guest reused song without transfer");
@@ -1818,34 +1820,37 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (current && retryTransfer != null) return;
         boolean small = !findingWifi() && (g.slow() || g.clock.bestRttNs() > 80_000_000L);
         if (!current && !loading.isEmpty()) { laterNext = t; return; }   // Give the current song all available bandwidth.
-        loading.add(t.key);
+        GuestCore.Download request = g.download(t.key);
+        loading.put(t.key, request);
         if (current) { progress = 0; sendStatus("loading"); }
         long t0 = System.currentTimeMillis();
-        int route = g.route();
         transfers.execute(() -> {
-            boolean ok = g.fetch(t.key, small ? OpusFile.COMPACT : OpusFile.NORMAL, f, (done, total) -> {
-                int p = (int) (done * 100 / Math.max(1, total));
-                main.post(() -> {
-                    if (guest == g && route == g.route() && want != null && want.key.equals(t.key) && progress != p) {
-                        progress = p;
-                        sendStatus("loading");
-                        fire();
-                    }
+            boolean got;
+            try (request) {
+                got = request.fetch(small ? OpusFile.COMPACT : OpusFile.NORMAL, f, (done, total) -> {
+                    int p = (int) (done * 100 / Math.max(1, total));
+                    main.post(() -> {
+                        if (loading.get(t.key) == request && !request.cancelled() && guest == g
+                                && want != null && want.key.equals(t.key) && progress != p) {
+                            progress = p;
+                            sendStatus("loading");
+                            fire();
+                        }
+                    });
                 });
-            });
-            if (ok && t.hasLrc) g.fetch(t.key, "lrc", cacheFile(t, "lrc"), null);
-            boolean got = ok;
-            Log.i(TAG, (ok ? "got " : "FAILED ") + t.title + " (opus, " + f.length() / 1024 + " KB) in "
-                    + (System.currentTimeMillis() - t0) + " ms");
+                if (got && t.hasLrc) request.fetch("lrc", cacheFile(t, "lrc"), null);
+            }
+            Log.i(TAG, (got ? "got " : request.cancelled() ? "skipped " : "FAILED ") + t.title + " (opus, "
+                    + f.length() / 1024 + " KB) in " + (System.currentTimeMillis() - t0) + " ms");
             main.post(() -> {
-                loading.remove(t.key);
-                boolean skipped = cancelled.remove(t.key);
+                // A rapid A, B, A switch may already have started another request for A.
+                if (!loading.remove(t.key, request)) return;
                 TrackInfo n = laterNext;
                 if (n != null && loading.isEmpty()) {
                     laterNext = null;
                     main.post(() -> { if (n == wantNext) ensure(n, false); });
                 }
-                if (g != guest || (!got && (skipped || route != g.route()))) {
+                if (g != guest || request.cancelled()) {
                     if (want != null && want.key.equals(t.key)) ensure(want, true);
                     else if (wantNext != null && wantNext.key.equals(t.key)) ensure(wantNext, false);
                     return;
