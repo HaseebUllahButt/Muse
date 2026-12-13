@@ -362,6 +362,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
         // Start now, while the screen is in front. Android 12+ may refuse it later from the background.
         HuddleService.start(app);
         fire();
+        // Do not spin forever if Bluetooth or Direct never answers. Waiting for the host's yes is fine.
+        int attempt = ++joinAttempt;
+        main.postDelayed(() -> {
+            if (attempt != joinAttempt || role != JOINING || waitCode >= 0 || recovery != null) return;
+            GuestCore g = guest;
+            guest = null;
+            if (g != null) g.leave();
+            failJoin("Could not reach " + r.name + ". Move closer and try again.");
+        }, 35000);
         discovery.stopScan();
         String fail = "Could not reach " + r.name + ". Move closer and try again.";
         // Last link: Bluetooth only. Slow, so songs come as small copies.
@@ -466,6 +475,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private int wifiAttempt;
+    /** Each join and each end bumps this, so an old join time limit does nothing. */
+    private int joinAttempt;
 
     // Race verified local addresses and a direct internet link. Give those a short head
     // start so Android need not form a new Direct group on a working network.
@@ -848,6 +859,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         loading.clear();
         chainKey = "";
         wifiAttempt++;
+        joinAttempt++;
         BtLink.unboost();
         if (guestUdp != null) { guestUdp.close(); guestUdp = null; }
         main.removeCallbacks(guestTick);
@@ -1589,6 +1601,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> {
                 if (role != JOINING) return;
                 role = JOINED;
+                joinAttempt++;
                 talk.reset(source);
                 pendingFail = null;
                 boolean restored = reconnecting();
