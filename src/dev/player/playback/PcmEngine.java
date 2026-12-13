@@ -512,7 +512,7 @@ final class PcmEngine {
                     long heard = heardFrame(System.nanoTime());
                     // Use the real output clock as soon as it advances. Keep
                     // the longer fallback for phones without audio timestamps.
-                    if (tsFrame >= rate / 16 || (tsFrame < 0 && heard >= rate / 2)) {
+                    if (tsFrame >= rate / 16 || (tsFrame < 0 && heard >= rate)) {
                         leadMs = (int) Math.max(0, (written - heard) * 1000L / rate);
                         warm = true;
                     }
@@ -522,10 +522,11 @@ final class PcmEngine {
                 // Without hardware timestamps, project the playback head forward.
                 // Only silence still queued counts toward the remaining delay.
                 long now = System.nanoTime();
-                long left = heardFrame(now) - written + (target - now) * rate / 1_000_000_000L;
+                long heard = heardFrame(now);
+                long left = heard - written + (target - now) * rate / 1_000_000_000L;
                 if (left <= 0) {
                     Log.d(TAG, "First sample " + (-left * 1000 / rate) + " ms late, queue "
-                            + (written - heardFrame(now)) * 1000 / rate + " ms");
+                            + (written - heard) * 1000 / rate + " ms, timestamp " + (tsFrame >= 0));
                     if (musicBuffer > 0) at.setBufferSizeInFrames(musicBuffer);
                     return;
                 }
@@ -534,6 +535,8 @@ final class PcmEngine {
         }
 
         @Override public void run() {
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO); }
+            catch (SecurityException ignored) { }
             feeding = song;
             feedUs = startUs;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -552,14 +555,15 @@ final class PcmEngine {
                     }
                 }
                 while (!quit) {
-                    if (!inputDone) {
-                        int i = dec.dequeueInputBuffer(5000);
-                        if (i >= 0) {
-                            ByteBuffer b = dec.getInputBuffer(i);
-                            int n = ex.readSampleData(b, 0);
-                            if (n < 0) { dec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true; }
-                            else { dec.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0); ex.advance(); }
-                        }
+                    // Fill available decoder buffers before waiting for output.
+                    // The first seek needs several packets of decoder history.
+                    while (!inputDone) {
+                        int i = dec.dequeueInputBuffer(0);
+                        if (i < 0) break;
+                        ByteBuffer b = dec.getInputBuffer(i);
+                        int n = ex.readSampleData(b, 0);
+                        if (n < 0) { dec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true; }
+                        else { dec.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0); ex.advance(); }
                     }
                     int o = dec.dequeueOutputBuffer(info, 5000);
                     if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {

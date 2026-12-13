@@ -150,7 +150,8 @@ final class BleLink {
         if (scanner == null) return;
         scanCb = new ScanCallback() {
             @Override public void onScanResult(int type, ScanResult r) {
-                if (r.getScanRecord() == null) return;
+                if (r.getScanRecord() == null || (foreground &&
+                        android.os.SystemClock.elapsedRealtimeNanos() - r.getTimestampNanos() > 3_000_000_000L)) return;
                 byte[] d = r.getScanRecord().getManufacturerSpecificData(MAKER);
                 if (d == null || d.length < 10) return;
                 String rid = new String(d, 0, 8, StandardCharsets.US_ASCII);

@@ -189,12 +189,12 @@ public final class Discovery {
         return ch;
     }
 
-    /** Rooms found, newest last. Rooms not seen for 30 s drop out. */
+    /** Direct scans are infrequent. Bluetooth beacons arrive several times per second. */
     public List<Room> rooms() {
         long now = System.currentTimeMillis();
         ArrayList<Room> out = new ArrayList<>();
         for (Room r : rooms.values())
-            if ((r.host != null || now - r.seen < 30_000) && !r.rid.equals(ownRid)) out.add(r);
+            if ((r.host != null || now - r.seen < (r.dev == null ? 20_000 : 5500)) && !r.rid.equals(ownRid)) out.add(r);
         return out;
     }
 
@@ -218,7 +218,7 @@ public final class Discovery {
         startBleScan();
         scanWifi();
         // Searching for other Direct groups interferes with joining the one we already know.
-        if (!recovering) startDirectScan();
+        if (!recovering && wifiOn()) startDirectScan();
         main.post(rescan);
     }
 
@@ -286,7 +286,9 @@ public final class Discovery {
         @Override public void run() {
             if (!scanning) return;
             startBleScan(); // retry a failed scan after Bluetooth comes back or Android lifts a scan limit
-            if (!recovering) discoverDirect();
+            // Android's peer search shares the radio with Bluetooth and can delay
+            // opening the private channel. Bluetooth already carries Direct details.
+            if (!recovering && !bluetoothOn()) discoverDirect();
             for (WifiListing listing : wifiListings.values()) verify(listing);
             changed.run();
             main.postDelayed(this, 8000);
@@ -382,7 +384,7 @@ public final class Discovery {
         p2p.setDnsSdResponseListeners(ch, (name, type, dev) -> { },
                 (domain, txt, dev) -> {
                     String rid = txt.get("rid");
-                    if (rid == null || !domain.contains("_huddle")) return;
+                    if (!scanning || recovering || rid == null || !domain.contains("_huddle")) return;
                     Room r = room(rid);
                     if (r.name == null) Log.i(TAG, "found " + txt.get("n") + " over Wi-Fi Direct");
                     if (r.name == null) r.name = txt.get("n");
