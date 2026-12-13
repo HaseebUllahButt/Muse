@@ -65,6 +65,9 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     private TrackInfo pendingTrack;
     private final ArtLoader art;
     private final WaveformExtractor waves;
+    /** Song whose wave is shown or on its way (null = not asked yet, for example while the app was hidden). */
+    private Song waveSong;
+    private boolean waveDone;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = this::onPrefChanged;
@@ -1046,6 +1049,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
             nav.setMiniVisible(scene);
             nav.setProgress(0);
             wave.setWave(null);
+            waveSong = null;
             wave.setPosition(0, pendingTrack.durationMs);
             viz.setVisibility(INVISIBLE);
             placeCover(scene);
@@ -1075,6 +1079,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
             backdrop.setArt(null, null, false);
             nav.setTrack("", "", null);
             wave.setWave(null);
+            waveSong = null;
             wave.setPosition(0, 0);
             fileMissing = false;
             updateLike(null);
@@ -1096,12 +1101,34 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         });
 
         wave.setWave(null);
-        if (!fileMissing) waves.request(song.uri(), 100, (src, h) -> {
-            if (pendingTrack == null && song == player.getCurrent()) wave.setWave(h);
-        });
+        waveSong = null;
+        loadWave(song);
         wave.setPosition(player.getPosition(), player.getDuration());
         handler.removeCallbacks(preloadNeighbours);
         handler.postDelayed(preloadNeighbours, NEIGHBOUR_DELAY_MS);
+    }
+
+    /** Decodes the song's wave, only while the window is visible (it reads the whole file). */
+    private void loadWave(Song song) {
+        if (fileMissing || getWindowVisibility() != VISIBLE) return;
+        waveSong = song;
+        waveDone = false;
+        waves.request(song.uri(), 100, (src, h) -> {
+            if (pendingTrack != null || song != player.getCurrent()) return;
+            wave.setWave(h);
+            waveDone = true;
+        });
+    }
+
+    @Override protected void onWindowVisibilityChanged(int v) {
+        super.onWindowVisibilityChanged(v);
+        if (v != VISIBLE) {               // hidden: stop decoding; the current wave is asked again on return
+            waves.cancel();
+            if (!waveDone) waveSong = null;
+            return;
+        }
+        Song s = player.getCurrent();
+        if (s != null && pendingTrack == null && s != waveSong) loadWave(s);
     }
 
     private final Runnable preloadNeighbours = this::preloadNeighbours;
@@ -1125,7 +1152,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
 
     private void preloadNextWave() {
         Song s = at(player.getIndex() + 1);
-        if (s != null && !s.isExternal()) waves.request(s.uri(), 100, (src, h) -> { });
+        if (s != null && !s.isExternal() && getWindowVisibility() == VISIBLE) waves.request(s.uri(), 100, (src, h) -> { });
     }
 
     @Override public void onPlayStateChanged(boolean playing) { setPlayState(playing, true); }

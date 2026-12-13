@@ -39,6 +39,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         /** ReplayGain volume factor (0..1) for a song. Never blocks: if the tags are not read yet it
          *  returns a safe guess, reads them in the background and calls refreshGains() after. */
         float songGain(Song s);
+        /** The system media service restarted and took the current player with it. posMs = where it was. */
+        default void onServerDied(int posMs) { onError(); }
     }
 
     private static final String TAG = "Engine";
@@ -365,7 +367,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (pcm != null) { pcm.start(fade); return; }
         if (cur == null) return;
         wantPlay = true;
-        boolean wasRunning = !cur.fresh && cur.mp.isPlaying();
+        // First start of a song opened in the background, or a pause still queued there: start on IO
+        // too, after that work, so a late pause can never win over this start.
+        boolean queued = cur.fresh || cur.io > 0;
+        boolean wasRunning = !queued && cur.mp.isPlaying();
         if (fade) {
             if (!wasRunning) { cur.gain = 0f; applyVolume(cur); }
             cur.ramp(1f, FADE_IN_MS, false, null);
@@ -373,13 +378,12 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             cur.gain = 1f; cur.to = 1f; cur.done = null;
             applyVolume(cur);
         }
-        if (!wasRunning && cur.fresh) {
-            // First start of a song opened in the background: start() blocks for a few ms, so on IO too.
+        if (queued) {
             final Track t = cur;
             t.fresh = false;
             t.io++;
             IO.execute(() -> {
-                try { t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
+                try { if (!t.mp.isPlaying()) t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
                 h.post(() -> { t.io--; if (t == cur && wantPlay) applySpeed(t); });
             });
         } else if (!wasRunning) {
@@ -401,7 +405,11 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         dropFading();                     // a running crossfade ends at once on pause
         if (cur.io > 0) {                 // a background start may still be running: pause after it, in order
             final Track t = cur;
-            IO.execute(() -> { try { if (t.mp.isPlaying()) t.mp.pause(); } catch (IllegalStateException ignored) { } });
+            t.io++;                       // counted, so a quick play after this queues behind it
+            IO.execute(() -> {
+                try { if (t.mp.isPlaying()) t.mp.pause(); } catch (IllegalStateException ignored) { }
+                h.post(() -> t.io--);
+            });
             return;
         }
         if (!cur.mp.isPlaying()) { cur.ramp(cur.gain, 1, false, null); return; }
@@ -596,6 +604,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             nextChained = false;
             cur.gain = old.gain;
             applyVolume(cur);
+            // The chain is set in the background; if the song ended before that, start the next one here.
+            if (wantPlay) {
+                try { if (!cur.mp.isPlaying()) cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "next start", e); }
+            }
             releaseLater(old.mp);
             applySpeed(cur);
             cb.onCompleted(cur.song);
@@ -612,7 +624,15 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         Log.w(TAG, "error " + what + "/" + extra);
         if (next != null && mp == next.mp) { dropNext(); return true; }
         if (fading != null && mp == fading.mp) { dropFading(); return true; }
-        if (cur != null && mp == cur.mp) { release(); cb.onError(); }
+        if (cur != null && mp == cur.mp) {
+            Track t = cur;
+            // The dead player cannot be asked: estimate from the last position read.
+            long pos = t.lastAt == 0 ? 0 : t.lastPos + (wantPlay ? (long) ((SystemClock.uptimeMillis() - t.lastAt) * speed) : 0);
+            if (t.durMs > 0) pos = Math.min(pos, Math.max(0, t.durMs - 500));
+            release();
+            if (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED) cb.onServerDied((int) pos);   // the song is fine: open it again
+            else cb.onError();
+        }
         return true;
     }
 }

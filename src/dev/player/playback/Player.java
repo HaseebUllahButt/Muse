@@ -52,14 +52,15 @@ public final class Player implements Engine.Callback {
     }
 
     private static final String TAG = "Player";
-    private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 5000, SEEK_TICK_MS = 200, PROGRESS_MS = 1000;
+    private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 30000, SEEK_TICK_MS = 200, PROGRESS_MS = 1000;
     /** A song counts as played after half its length or this long, whichever comes first. */
     private static final int PLAYED_MS = 30000, TRANSITION_KEEP_MS = 10000;
     private static Player instance;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final SharedPreferences prefs, settings;
+    /** prefs holds the queue; place holds only the index and position, saved often (a small file to rewrite). */
+    private final SharedPreferences prefs, place, settings;
     private final AudioManager audio;
     private final Engine engine;
     private final int sessionId;
@@ -80,6 +81,9 @@ public final class Player implements Engine.Callback {
         return t;
     });
     private int errorsInRow;
+    private long serverDiedAt;        // last restart of the system media service (elapsedRealtime)
+    /** Play was pressed before the last session was restored (app just started): play once it is. */
+    private boolean playAfterRestore;
     private int seekDir, seekTicks;
     private AudioFocusRequest focus;
     PlaybackService service;          // set by the service while it runs
@@ -99,6 +103,7 @@ public final class Player implements Engine.Callback {
     private Player(Context c) {
         app = c.getApplicationContext();
         prefs = app.getSharedPreferences("player", Context.MODE_PRIVATE);
+        place = app.getSharedPreferences("player_place", Context.MODE_PRIVATE);
         audio = app.getSystemService(AudioManager.class);
         int sid = audio.generateAudioSessionId();
         sessionId = sid > 0 ? sid : 0;
@@ -157,7 +162,7 @@ public final class Player implements Engine.Callback {
     /** Starts or continues playback of the current song. */
     public void resume() {
         if (remote("play", 0)) return;
-        if (q.current() == null) return;
+        if (q.current() == null) { if (!restored) playAfterRestore = true; return; }
         if (opening) { openPlay = true; return; }   // starts when it is ready
         if (!engine.hasSong()) { open(true, pendingSeek, 0); return; }
         if (!requestFocus()) return;
@@ -169,6 +174,7 @@ public final class Player implements Engine.Callback {
     public void pause() {
         if (remote("pause", 0)) return;
         resumeOnFocus = false;
+        playAfterRestore = false;
         pauseInternal();
     }
 
@@ -178,6 +184,18 @@ public final class Player implements Engine.Callback {
         setPlaying(false);
         savePosition();
     }
+
+    /** The service could not show its notification (Android 12+, from the background): pause here only. */
+    void pauseNoNotification() {
+        resumeOnFocus = false;
+        pauseInternal();
+    }
+
+    /** True while paused by a call (or other short interruption) that resumes when it ends. */
+    boolean resumePending() { return resumeOnFocus; }
+
+    /** Do not resume when the interruption ends (headphones were unplugged meanwhile). */
+    void cancelResume() { resumeOnFocus = false; }
 
     /** Stop immediately, keeping the queue and position for the next explicit play. */
     void stopFromNotification() {
@@ -234,8 +252,11 @@ public final class Player implements Engine.Callback {
         int i = q.nextIndex(true);
         if (i < 0) return;
         q.index = i;
-        open(playing, 0, +1);
+        open(wantsPlay(), 0, +1);
     }
+
+    /** Playing, or a song is opening that will play when ready (a skip then keeps playing). */
+    private boolean wantsPlay() { return playing || (opening && openPlay); }
 
     /** Restarts the song if past 3 s, otherwise goes to the previous song. */
     public void prev() {
@@ -250,7 +271,7 @@ public final class Player implements Engine.Callback {
         int i = q.prevIndex();
         if (i < 0) return;
         q.index = i;
-        open(playing, 0, -1);
+        open(wantsPlay(), 0, -1);
     }
 
     /** Jumps to item i of the queue and plays it. */
@@ -306,7 +327,7 @@ public final class Player implements Engine.Callback {
         if (i < 0 || i >= q.order.size()) return;
         boolean wasCurrent = q.remove(i);
         fireQueue();
-        if (wasCurrent) open(playing, 0, 0);
+        if (wasCurrent) open(wantsPlay(), 0, 0);
         else { updateNext(); save(); }
     }
 
@@ -462,8 +483,12 @@ public final class Player implements Engine.Callback {
     };
 
     private void onOutputChanged(String oldKey, String newKey) {
+        // Headphones gone (also during a call): never resume on the loudspeaker afterwards.
+        if (AudioOutputs.isHeadset(oldKey) && !AudioOutputs.isHeadset(newKey)) resumeOnFocus = false;
+        // Only while the notification is still up: Android 12+ will not let a background app bring it back.
         if (AudioOutputs.isHeadset(newKey) && !AudioOutputs.isHeadset(oldKey) && !playing
-                && q.current() != null && settings.getBoolean(Prefs.RESUME_ON_HEADSET, false)) {
+                && q.current() != null && settings.getBoolean(Prefs.RESUME_ON_HEADSET, false)
+                && service != null && service.isForeground()) {
             Log.i(TAG, "headphones connected, resuming");
             resume();
         }
@@ -677,6 +702,17 @@ public final class Player implements Engine.Callback {
         skipBroken(wasPlaying, +1, q.current());
     }
 
+    /** The system media service restarted: open the same song again where it was, with a new equalizer. */
+    @Override public void onServerDied(int posMs) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean again = now - serverDiedAt < 10000;
+        serverDiedAt = now;
+        if (again || q.current() == null) { onError(); return; }   // keeps failing: skip as before
+        Log.w(TAG, "media service restarted, reopening at " + posMs + " ms");
+        Eq.get(app).recreate();
+        open(playing, posMs, 0);
+    }
+
     private void message(String text) {
         if (toast != null) toast.cancel();
         toast = Toast.makeText(app, text, Toast.LENGTH_SHORT);
@@ -758,6 +794,8 @@ public final class Player implements Engine.Callback {
         } catch (RuntimeException e) {
             serviceStarting = false;
             Log.w(TAG, "cannot start service", e);
+            // Android 12+ from the background: do not play without the notification.
+            if (e instanceof IllegalStateException) main.post(this::pauseNoNotification);
         }
     }
 
@@ -779,7 +817,10 @@ public final class Player implements Engine.Callback {
                     .setOnAudioFocusChangeListener(this::onFocusChange, main)
                     .build();
         }
-        return audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false;
+        ducked = false;                 // focus is ours again: back to full volume
+        applyVolume();
+        return true;
     }
 
     private void onFocusChange(int change) {
@@ -791,6 +832,7 @@ public final class Player implements Engine.Callback {
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
                 resumeOnFocus = false;
+                ducked = false;           // the pause fades at the old level; the next play is at full volume
                 pauseInternal();
                 audio.abandonAudioFocusRequest(focus);
                 break;
@@ -832,20 +874,21 @@ public final class Player implements Engine.Callback {
         final ArrayList<Song> order = q.shuffle ? new ArrayList<>(q.order) : null;
         final int index = q.index, pos = getPosition(), repeat = q.repeat, cat = category;
         final boolean shuffle = q.shuffle;
-        SAVE.execute(() -> prefs.edit()
-                .putString("original", ids(original))
-                .putString("order", order != null ? ids(order) : "")
-                .putInt("index", index)
-                .putInt("pos", pos)
-                .putBoolean("shuffle", shuffle)
-                .putInt("repeat", repeat)
-                .putInt("category", cat)
-                .apply());
+        SAVE.execute(() -> {
+            place.edit().putInt("index", index).putInt("pos", pos).apply();
+            prefs.edit()
+                    .putString("original", ids(original))
+                    .putString("order", order != null ? ids(order) : "")
+                    .putBoolean("shuffle", shuffle)
+                    .putInt("repeat", repeat)
+                    .putInt("category", cat)
+                    .apply();
+        });
     }
 
     private void savePosition() {
         final int index = q.index, pos = getPosition();
-        SAVE.execute(() -> prefs.edit().putInt("index", index).putInt("pos", pos).apply());
+        SAVE.execute(() -> place.edit().putInt("index", index).putInt("pos", pos).apply());
     }
 
     /** Called after each library load; restores the last session once, paused. */
@@ -854,6 +897,8 @@ public final class Player implements Engine.Callback {
         restored = true;
         Library lib = Library.get();
         List<Song> original = songs(lib, prefs.getString("original", ""));
+        boolean play = playAfterRestore;
+        playAfterRestore = false;
         if (original.isEmpty()) return;
         boolean shuffle = prefs.getBoolean("shuffle", false);
         List<Song> order = shuffle ? songs(lib, prefs.getString("order", "")) : original;
@@ -868,10 +913,12 @@ public final class Player implements Engine.Callback {
         }
         q.repeat = prefs.getInt("repeat", REPEAT_OFF);
         category = prefs.getInt("category", CATEGORY_ALBUM);
-        q.index = Math.max(0, Math.min(prefs.getInt("index", 0), q.order.size() - 1));
+        // Older versions saved the place with the queue: read it from there once.
+        SharedPreferences at = place.contains("index") ? place : prefs;
+        q.index = Math.max(0, Math.min(at.getInt("index", 0), q.order.size() - 1));
         fireQueue();
         fireModes();
-        open(false, prefs.getInt("pos", 0), 0);
+        open(play, at.getInt("pos", 0), 0);
         Log.i(TAG, "restored " + q.order.size() + " songs at " + q.index);
     }
 
