@@ -31,7 +31,7 @@ final class SaveSong {
         return "Music/" + dev.player.library.MusicFolders.senderFolder(c, base, tag) + "/";
     }
 
-    static String groupDirectory(Context c, String title, String key, String event, long started) {
+    static String groupDirectory(Context c, String title, String key) {
         var paths = c.getSharedPreferences("huddle_paths", Context.MODE_PRIVATE);
         String master = paths.getString("id:" + key, null);
         if (master == null) {
@@ -42,13 +42,7 @@ final class SaveSong {
             paths.edit().putString("id:" + key, master)
                     .putString("name:" + dev.player.library.SharedSender.key(master), key).apply();
         }
-        String root = "Music/Huddles/" + master + "/";
-        if (event.isEmpty()) return root;
-        String stamp = new java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.ROOT)
-                .format(new java.util.Date(started));
-        String child = dev.player.library.SharedSender.directory(stamp, event, k -> paths.getString(key + "/" + k, null));
-        paths.edit().putString(key + "/" + child, event).apply();
-        return root + child + "/";
+        return "Music/Huddles/" + master + "/";
     }
 
     static String folder(String directory) {

@@ -664,6 +664,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             recent.clear();
             history = null;
             saved.clear();
+            unsaved.clear();
             sharers.clear();
             lookup++;
             offers.incrementAndGet();
@@ -700,6 +701,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         recent.clear();
         history = null;
         saved.clear();
+        unsaved.clear();
         sharers.clear();
         ready.clear();
         wifiAttempt++;
@@ -805,14 +807,21 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private final HashSet<String> saved = new HashSet<>();
+    private final HashMap<String, Song> unsaved = new HashMap<>();
     private final ExecutorService saves = Executors.newSingleThreadExecutor();
 
-    public boolean separateSessions() { return prefs.getBoolean("session_playlists", true); }
-    public void setSeparateSessions(boolean enabled) { prefs.edit().putBoolean("session_playlists", enabled).apply(); }
+    HuddleHistory history() { return canControl() ? history : null; }
+
+    // A playlist choice also saves music that was only in the listening cache.
+    void savePlaylist() {
+        if (history == null || history.selection() == null) return;
+        for (Song song : new ArrayList<>(unsaved.values())) keep(song, true);
+        fire();
+    }
 
     private void groupChanged(RoomGroup group) {
         if (group == null) return;
-        if (history == null) history = new HuddleHistory(PlaylistStore.get(app), group, separateSessions());
+        if (history == null) history = new HuddleHistory(PlaylistStore.get(app), group);
         else history.update(group);
     }
 
@@ -833,7 +842,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
             book.reserve(song.path);
             if (!song.isExternal()) { book.saved(song.path, song.id); return; }
         }
-        if (!song.isExternal() || (automatic && !autoSave())) return;
+        if (!song.isExternal() || saved.contains(song.path)) return;
+        if (automatic && !autoSave() && (book == null || book.selection() == null)) {
+            if (book != null) unsaved.put(song.path, song);
+            return;
+        }
+        unsaved.remove(song.path);
         File src = new File(song.path);
         if (!cache.equals(src.getParentFile()) || !saved.add(song.path)) return;
         for (Song local : Library.get().songs()) {
@@ -847,7 +861,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         String tag = book == null ? senderTag(song) : book.key();
         saves.execute(() -> {
             String directory = book == null ? SaveSong.directory(app, name, tag)
-                    : SaveSong.groupDirectory(app, name, tag, book.separate() ? book.event : "", book.started);
+                    : SaveSong.groupDirectory(app, name, tag);
             long id = SaveSong.save(app, src, song.title, song.artist, directory);
             boolean ok = id >= 0;
             if (ok) Lyrics.keepReceived(app, song);

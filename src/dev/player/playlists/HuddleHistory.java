@@ -2,85 +2,146 @@ package dev.player.playlists;
 
 import dev.player.huddle.core.RoomGroup;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.Locale;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
-/** One live session. Library IDs let both phones include their own songs without extra copies. */
+/** One live session. Create a folder or playlist only when it has a song to keep. */
 public final class HuddleHistory {
     private final PlaylistStore store;
     private final LinkedHashMap<String, Long> played = new LinkedHashMap<>();
-    private final Set<Long> added = new HashSet<>();
-    private Playlist master, session;
+    private final List<Target> choices = new ArrayList<>();
+    private RoomGroup group;
+    private Target master, selected;
     private boolean fresh;
-    private final boolean separate;
-    public final String event;
-    public final long started;
 
-    public HuddleHistory(PlaylistStore store, RoomGroup group, boolean separate) {
+    public HuddleHistory(PlaylistStore store, RoomGroup group) {
         this.store = store;
-        this.separate = separate;
-        event = group.event;
-        started = group.started;
-        update(group);
+        this.group = group;
     }
 
-    /** If someone else joins, move just this session's additions into the expanded group. */
-    public void update(RoomGroup group) {
-        if (!event.equals(group.event) || (master != null && master.group.equals(group.key))) return;
+    public String key() { return group.key; }
+    public String name() {
+        Playlist folder = store.findHuddle(key(), "");
+        return folder == null ? store.uniqueName(group.title) : folder.name();
+    }
+
+    public List<Playlist> playlists() {
+        Playlist folder = store.findHuddle(key(), "");
+        return folder == null ? Collections.emptyList() : store.sessions(folder.id);
+    }
+
+    public String selection() {
+        if (selected == null) return null;
+        if (selected.list == null) return selected.name;
+        return store.get(selected.list.id) == selected.list ? selected.list.name() : null;
+    }
+
+    public void create(String name) {
+        if (!name.trim().isEmpty()) select(new Target(null, store.uniqueName(name)));
+    }
+
+    /** A null choice returns to All songs. Keep older choices intact. */
+    public void choose(Playlist playlist) {
+        if (playlist == null) { select(null); return; }
+        if (!playlists().contains(playlist)) return;
+        for (Target t : choices) if (t.list == playlist) { select(t); return; }
+        select(new Target(playlist, playlist.name()));
+    }
+
+    private void select(Target target) {
+        if (selected != null) {
+            selected.through = played.size();
+            if (selected.list == null && played.isEmpty()) choices.remove(selected);
+        }
+        selected = target;
+        if (target == null) return;
+        if (!choices.contains(target)) choices.add(target);
+        target.through = Integer.MAX_VALUE;
+        if (master != null) target.backfill();
+    }
+
+    /** An explicit playlist stays with its original group. Never add another group's songs to it. */
+    public void update(RoomGroup next) {
+        if (!group.event.equals(next.event) || key().equals(next.key)) return;
+        if (master != null && choices.isEmpty()) {
+            Playlist old = master.list;
+            if (old.songIds.removeAll(master.added)) store.touch(old);
+            if (fresh && old.songIds.isEmpty() && store.sessions(old.id).isEmpty()) store.delete(old);
+        }
+        group = next;
+        choices.clear();
+        selected = null;
         if (master != null) {
-            if (master.songIds.removeAll(added)) store.touch(master);
-            if (fresh && master.songIds.isEmpty()) store.delete(master);
-            added.clear();
+            openFolder();
+            master.backfill();
         }
-        fresh = store.findHuddle(group.key, "") == null;
-        master = store.huddle(group.key, "", group.title);
-        if (separate) {
-            String date = new SimpleDateFormat("d MMM yyyy · HH:mm", Locale.getDefault()).format(new Date(group.started));
-            if (session == null) session = store.huddle(group.key, event, master.name() + " · " + date);
-            else {
-                session.group = group.key;
-                store.rename(session, master.name() + " · " + date);
-                store.touch(session);
-            }
-        }
-        for (Long id : played.values()) if (id != null && !master.songIds.contains(id)) {
-            master.songIds.add(id);
-            added.add(id);
-        }
-        if (!added.isEmpty()) store.touch(master);
     }
 
-    public String name() { return master.name(); }
-    public String key() { return master.group; }
-    public boolean separate() { return separate; }
+    private void openFolder() {
+        fresh = store.findHuddle(key(), "") == null;
+        master = new Target(store.huddle(key(), "", group.title), group.title);
+    }
+
     public void reserve(String key) { played.putIfAbsent(key, null); }
 
-    /** Downloads can finish after a later local track. Keep first-play order in both lists. */
     public void saved(String key, long id) {
         if (id < 0 || played.get(key) != null) return;
         played.put(key, id);
-        if (insert(master, key, id)) added.add(id);
-        if (session != null) insert(session, key, id);
+        if (master == null) openFolder();
+        master.insert(key, id);
+        for (Target target : choices) target.insert(key, id);
     }
 
-    private boolean insert(Playlist p, String key, long id) {
-        if (store.get(p.id) != p || p.songIds.contains(id)) return false;
-        int index = p.songIds.size();
-        boolean after = false;
-        for (var entry : played.entrySet()) {
-            Long next = entry.getValue();
-            if (after && next != null && (p != master || added.contains(next))) {
-                int position = p.songIds.indexOf(next);
-                if (position >= 0) { index = position; break; }
-            }
-            if (entry.getKey().equals(key)) after = true;
+    private final class Target {
+        Playlist list;
+        final String name;
+        final Set<Long> added = new HashSet<>();
+        int through = Integer.MAX_VALUE;
+
+        Target(Playlist list, String name) {
+            this.list = list;
+            this.name = name;
         }
-        p.songIds.add(index, id);
-        store.touch(p);
-        return true;
+
+        private void open() {
+            if (list == null) list = store.huddle(key(), UUID.randomUUID().toString(), name);
+        }
+
+        void backfill() {
+            open();
+            Set<Long> have = new HashSet<>(list.songIds);
+            int before = list.songIds.size();
+            for (Long id : played.values()) if (id != null && have.add(id)) {
+                list.songIds.add(id);
+                added.add(id);
+            }
+            if (list.songIds.size() != before) store.touch(list);
+        }
+
+        /** A download can finish after a later song or a change of destination. */
+        void insert(String key, long id) {
+            if (list != null && (store.get(list.id) != list || list.songIds.contains(id))) return;
+            boolean found = false;
+            int count = 0, index = -1;
+            for (var entry : played.entrySet()) {
+                if (++count > through) break;
+                Long next = entry.getValue();
+                if (found && next != null && added.contains(next)) {
+                    index = list.songIds.indexOf(next);
+                    if (index >= 0) break;
+                }
+                if (entry.getKey().equals(key)) found = true;
+            }
+            if (!found) return;
+            open();
+            list.songIds.add(index < 0 ? list.songIds.size() : index, id);
+            added.add(id);
+            store.touch(list);
+        }
     }
 }

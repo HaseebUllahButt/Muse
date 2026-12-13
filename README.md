@@ -69,18 +69,18 @@ Turn it off to let more people find and join the session.
 
 ## Save shared music
 
-Open **Library → Shared songs** to see each group's folder.
-Muse lists the host first, then the listeners in the order they joined.
-Tap **Rename** inside the folder to give it a name on your phone.
-The same people use the same folder even if they change names or switch hosts.
+Muse creates one folder in **Library → Shared songs** when you save the first song.
+The folder lists the host first, then listeners in join order. Tap **Rename** inside the folder
+to change its name on this phone. The same group keeps its folder after a name or host change.
 A new installation has a new ID.
 
-The folder lists songs in play order and links to songs you already have.
-Turn on **Save received songs** to keep new audio files in **Music/Huddles**.
-Before the next Huddle, choose **Separate session playlists** in Huddle settings.
-Turn it on to add a dated playlist inside the group folder for each session.
-Turn it off to add songs only to the group's main list.
-Previous playlists and older sender folders stay available.
+Each Huddle starts with **All songs**. The folder keeps songs in first-play order without duplicates.
+Turn on **Save received songs** to keep new audio in **Music/Huddles**.
+To save a collection, tap the folder icon next to Huddle settings when people are together.
+Choose **New playlist** or select an existing playlist from this group.
+Muse adds earlier songs from this Huddle and songs you play next.
+Choose **All songs** to stop adding songs to the playlist.
+Playlists use the original files. Your previous playlists and sender folders stay available.
 
 **Recently added** still shows your newest songs first.
 

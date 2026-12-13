@@ -29,6 +29,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import dev.player.library.Folder;
+import dev.player.playlists.HuddleHistory;
 import dev.player.playlists.PlaylistStore;
 import dev.player.playlists.Playlist;
 import dev.player.library.Library;
@@ -57,6 +58,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout body, footer;
+    private ImageButton destination;
     private TextView banner, timing, failedSong;
     private LinearLayout transferError;
     private String shownSig = "";
@@ -116,6 +118,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         head.addView(mark, new LinearLayout.LayoutParams(px(32), px(32)));
         TextView title = text(" " + Huddle.NAME, 26, WHITE, true);
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        destination = new ImageButton(this);
+        destination.setImageResource(R.drawable.muse_folder);
+        destination.setBackground(round(background, 24));
+        tap(destination, this::choosePlaylist);
+        head.addView(destination, new LinearLayout.LayoutParams(px(48), px(48)));
         ImageButton settings = new ImageButton(this);
         settings.setContentDescription("Huddle settings");
         settings.setImageResource(R.drawable.muse_settings);
@@ -225,6 +232,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     /** Rebuilds the main part only when something the user sees changed. */
     private void render(boolean force) {
+        HuddleHistory history = huddle.history();
+        destination.setVisibility(history == null ? View.GONE : View.VISIBLE);
+        if (history != null) {
+            String selected = history.selection();
+            String label = "Save Huddle to " + (selected == null ? "All songs" : selected);
+            if (!label.equals(destination.getContentDescription())) {
+                destination.setContentDescription(label);
+                destination.setImageResource(selected == null ? R.drawable.muse_folder : R.drawable.muse_playlist);
+            }
+        }
         String failure = huddle.failedTitle();
         transferError.setVisibility(failure == null ? View.GONE : View.VISIBLE);
         if (failure != null && !failure.contentEquals(failedSong.getText())) failedSong.setText(failure);
@@ -884,6 +901,77 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         body.addView(r, matchWrap(0, 0, 0, 8));
     }
 
+    private void choosePlaylist() {
+        HuddleHistory history = huddle.history();
+        if (history == null) return;
+        String key = history.key();
+        List<Playlist> lists = history.playlists();
+        String current = history.selection();
+        List<String> rows = new ArrayList<>();
+        rows.add("All songs");
+        rows.add("New playlist…");
+        for (Playlist list : lists) rows.add(list.name());
+        int checked = 0;
+        if (current != null) {
+            checked = -1;
+            for (int i = 0; i < lists.size(); i++) if (current.equals(lists.get(i).name())) checked = i + 2;
+        }
+        if (checked < 0) { checked = rows.size(); rows.add(current); }
+
+        LinearLayout heading = card(CARD);
+        heading.addView(text(history.name(), 20, WHITE, true));
+        String hint = "A playlist includes earlier songs and new songs from this Huddle.";
+        if (!huddle.autoSave()) hint += " Choosing one also saves received music on this phone.";
+        heading.addView(text(hint, 14, GREY, false), matchWrap(0, 6, 0, 0));
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setCustomTitle(heading)
+                .setSingleChoiceItems(rows.toArray(new String[0]), checked, (dialog, index) -> {
+                    dialog.dismiss();
+                    if (!sameGroup(history, key)) return;
+                    if (index == 1) { namePlaylist(history, key); return; }
+                    if (index >= lists.size() + 2) return;
+                    history.choose(index == 0 ? null : lists.get(index - 2));
+                    huddle.savePlaylist();
+                    render(false);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private boolean sameGroup(HuddleHistory history, String key) {
+        if (history == huddle.history() && key.equals(history.key())) return true;
+        android.widget.Toast.makeText(this, "This Huddle changed. Choose the folder again.",
+                android.widget.Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
+    private void namePlaylist(HuddleHistory history, String key) {
+        EditText name = new EditText(this);
+        name.setHint("Playlist name");
+        name.setSingleLine();
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
+        LinearLayout pane = card(CARD);
+        pane.addView(name);
+        AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("New playlist").setView(pane)
+                .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String title = name.getText().toString().trim();
+                if (title.isEmpty()) { name.setError("Enter a name"); return; }
+                dialog.dismiss();
+                if (!sameGroup(history, key)) return;
+                history.create(title);
+                huddle.savePlaylist();
+                render(false);
+                android.widget.Toast.makeText(this, "Saving to " + history.selection(),
+                        android.widget.Toast.LENGTH_SHORT).show();
+            });
+            name.requestFocus();
+        });
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
+    }
+
     private Switch settingSwitch() {
         Switch view = new Switch(this);
         view.setThumbTintList(ColorStateList.valueOf(WHITE));
@@ -925,14 +1013,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         keep.setChecked(huddle.autoSave());
         keep.setOnCheckedChangeListener((v, on) -> huddle.setAutoSave(on));
         pane.addView(keep, matchWrap(0, 8, 0, 0, px(44)));
-        Switch separate = settingSwitch();
-        separate.setText("Separate session playlists");
-        separate.setTextColor(WHITE);
-        separate.setTextSize(16);
-        separate.setChecked(huddle.separateSessions());
-        separate.setOnCheckedChangeListener((v, on) -> huddle.setSeparateSessions(on));
-        pane.addView(separate, matchWrap(0, 6, 0, 0, px(44)));
-        pane.addView(text("Each group has one folder in Shared songs. Add a dated playlist for each new session.", 14, GREY, false));
         pane.addView(text("Automatic sync", 16, WHITE, true), matchWrap(0, 16, 0, 4));
         timing = text("", 14, GREY, false);
         updateTiming();
