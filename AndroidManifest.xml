@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.player"
-    android:versionCode="1001011" android:versionName="1.1.11">
+    android:versionCode="1001012" android:versionName="1.1.12">
     <!-- Reading music: old permission up to Android 12L, new one from Android 13. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>

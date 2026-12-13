@@ -16,6 +16,7 @@ public final class GuestCore implements Conn.Handler {
         default void onDirect(String ssid, String pass, int frequency) {}
         default void onHotspot(GuestCore source, Msg offer) {}
         default void onFallback(GuestCore source) {}
+        default void onResync() {}
         default void onOfferFailed(String key) {}
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
@@ -103,6 +104,7 @@ public final class GuestCore implements Conn.Handler {
                 conn = fresh;
                 local = path;
                 fresh.setIdleLimit(8000);
+                resync();
                 fresh.start(this);
                 link = null;
                 return true;
@@ -230,13 +232,31 @@ public final class GuestCore implements Conn.Handler {
 
     private void send(Msg m) { if (conn != null) conn.send(m); }
 
+    private final Object probes = new Object();
+    private int burst = 24;
+    private volatile boolean stopped;
+
+    /** Start measuring the new path now, even if the control socket survived. */
+    public void resync() {
+        synchronized (probes) {
+            clock.reset(System.nanoTime());
+            burst = 24;
+            probes.notifyAll();
+        }
+    }
+
     private void pingLoop() {
-        int n = 0;
-        while (conn != null && !conn.isClosed()) {
-            conn.send(new Msg("ping").put("t0", System.nanoTime()));
-            Conn backup = standby;
-            if (backup != null) backup.send(new Msg("ping").put("t0", System.nanoTime()));
-            try { Thread.sleep(n++ < 20 ? 150 : 1000); } catch (InterruptedException e) { return; }
+        while (!leaving && !stopped) {
+            synchronized (probes) {
+                Conn active = conn, backup = standby;
+                active.send(new Msg("ping").put("t0", System.nanoTime()));
+                if (backup != null) backup.send(new Msg("ping").put("t0", System.nanoTime()));
+                // Avoid locking every probe to the same Bluetooth radio interval.
+                int wait = burst > 0 ? 85 : 950;
+                if (burst > 0) burst--;
+                try { probes.wait(wait + java.util.concurrent.ThreadLocalRandom.current().nextInt(48)); }
+                catch (InterruptedException e) { return; }
+            }
         }
     }
 
@@ -248,6 +268,7 @@ public final class GuestCore implements Conn.Handler {
             case "hotspot": events.onHotspot(this, m); break;
             case "sendFile": sendFile(m); break;
             case "offerFailed": events.onOfferFailed(m.str("key")); break;
+            case "resync": if (c == conn) events.onResync(); break;
             case "pong":
                 if (c == conn) clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;
@@ -291,10 +312,12 @@ public final class GuestCore implements Conn.Handler {
             conn = standby;
             standby = null;
             local = null;
+            resync();
             events.onFallback(this);
             return;
         }
         if (standby != null) standby.close();
+        stopped = true;
         events.onLeft(leaving ? "left" : why);
     }
 }

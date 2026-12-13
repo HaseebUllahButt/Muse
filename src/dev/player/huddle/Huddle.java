@@ -95,6 +95,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private boolean stPlay;
     private long stPos, stAt;
     private boolean haveState;
+    private long lastStateNs;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> ready = new java.util.concurrent.ConcurrentHashMap<>();      // key -> playable song here
     private final HashSet<String> loading = new HashSet<>();
     private volatile SongIndex libraryByKey;
@@ -246,8 +247,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (failedTitle != null && !ready.containsKey(want.key)) return "Transfer stopped";
         if (progress == 0 && !ready.containsKey(want.key)) return "Preparing Opus…";
         if (progress >= 0 && !ready.containsKey(want.key)) return "Getting the song… " + progress + "%";
+        if (!haveState || (stPlay && guest != null && !guest.clock.ready())) return "Checking timing…";
         if (guestWarming != 0 || (stPlay && guest != null && guest.toLocal(stAt) > System.nanoTime())) return "Starting together…";
         if (!stPlay) return "Paused";
+        if (guest != null && guest.clock.uncertaintyNs() > 15_000_000L) return "Checking timing…";
         if (inSync) return "In sync";
         return "Catching up…";
     }
@@ -259,7 +262,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public String clockText() {
         if (guest == null) return "";
         ClockSync c = guest.clock;
-        return c.samples() == 0 ? "" : "±" + Math.max(1, c.bestRttNs() / 2_000_000) + " ms";
+        return c.samples() == 0 ? "" : "±" + Math.max(1, (c.uncertaintyNs() + 999_999) / 1_000_000) + " ms";
     }
 
     public String outputName() { return latency.outputName(); }
@@ -528,6 +531,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     void networkChanged() {
         if (role == HOSTING) {
             discovery.advertiseWifi();
+            host.resync();
+            sendHostState();
             Udp u = hostUdp;
             if (u != null) work.execute(() -> {
                 List<String> addresses = withPublic(u, localCands(u.port()));
@@ -536,7 +541,22 @@ public final class Huddle implements Player.Listener, Player.Remote {
         } else if (recovery != null) {
             discovery.scanWifi();
             recovery.wake();
+        } else if (role == JOINED) {
+            refreshTiming();
         }
+    }
+
+    /** Keep playing during a route change. Correct against a fresh clock and host position. */
+    private void refreshTiming() {
+        if (role != JOINED || guest == null) return;
+        guest.resync();
+        inSync = haveState = false;
+        errN = errMs = 0;
+        lastStateNs = lastStatus = 0;
+        if (speed != 1f) { player.syncSpeed(1f); speed = 1f; }
+        sendStatus("catch");
+        Log.i(TAG, "refresh timing on " + connectionName());
+        fire();
     }
 
     private void finishRecovery() {
@@ -1208,6 +1228,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (source != guest || role != JOINED) return;
         requestingHotspot = false;
         if (!connected) hotspot.close();
+        if (connected) refreshTiming();
         Log.i(TAG, connected ? "local hotspot connected" : "keeping original link");
         lastMessage = connected ? "" : "Hotspot unavailable. Using " + connectionName() + ".";
         ensure(want, true);
@@ -1254,6 +1275,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 room = r;
                 player.setRemote(Huddle.this);
                 player.setExact(true);
+                if (restored) refreshTiming();
                 main.post(guestTick);
                 if (!restored) HuddleService.start(app);
                 if (joinedRoom == null) loadIndex();
@@ -1285,9 +1307,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
             });
         }
 
+        @Override public void onResync() { post(Huddle.this::refreshTiming); }
+
         @Override public void onFallback(GuestCore source) {
             post(() -> {
                 if (guest != source) return;
+                refreshTiming();
                 finishHotspot(source, false);
             });
         }
@@ -1365,7 +1390,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onPrime(String key, int position, long request) {
             post(() -> {
-                if (role != JOINED || want == null || !want.key.equals(key)
+                if (role != JOINED || !guest.clock.ready() || want == null || !want.key.equals(key)
                         || player.getCurrent() == null || ready.get(key) != player.getCurrent() || request == 0) return;
                 if (player.syncStartAt(position, Long.MAX_VALUE)) {
                     guestWarming = request;
@@ -1379,17 +1404,19 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onState(String key, boolean playing, long posUs, long hostNs) {
             post(() -> {
-                boolean changed = !key.equals(stKey) || playing != stPlay;
+                boolean changed = !haveState || !key.equals(stKey) || playing != stPlay;
+                lastStateNs = System.nanoTime();
                 stKey = key; stPlay = playing; stPos = posUs; stAt = hostNs; haveState = true;
                 if (guestWarming != 0) {
                     guestWarming = 0;
                     long when = guest == null ? 0 : guest.toLocal(hostNs) - latency.extraMs() * 1_000_000L;
-                    if (playing && player.startPrepared(when)) {
+                    if (playing && guest.clock.ready() && player.startPrepared(when)) {
                         scheduledAt = hostNs;
                         settleUntil = when + 500_000_000L;
                         errN = 0;
                         return;
                     }
+                    player.syncPlay(false);
                     changed = true;
                 }
                 if (changed || (playing && guest != null && guest.toLocal(hostNs) > System.nanoTime() + 100_000_000L
@@ -1477,6 +1504,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final Runnable guestTick = new Runnable() {
         @Override public void run() {
             if (role != JOINED) return;
+            if (haveState && System.nanoTime() - lastStateNs > 3_500_000_000L && guestWarming == 0) refreshTiming();
             follow();
             main.postDelayed(this, inSync ? 250 : TICK_MS);    // check less often once in time: saves battery
         }
@@ -1525,13 +1553,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (player.getCurrent() != s) return;
             inSync = false;
         }
-        if (!stKey.equals(readySent) && guest.clock.samples() >= 3) {
+        if (!stKey.equals(readySent) && guest.clock.ready()) {
             remember(stKey, s);
             readySent = stKey;
             guest.ready(stKey);
         }
         if (!stPlay) scheduledAt = 0;
-        if (stPlay && guest.clock.samples() < 3) return;
+        if (stPlay && !guest.clock.ready()) return;
         if (stPlay && (changed || !player.isPlaying() || (stAt > hostNow + 100_000_000L && scheduledAt != stAt))) {
             boolean planned = stAt > hostNow + 300_000_000L;
             long when = planned ? guest.toLocal(stAt) - extra * 1_000_000L : now + LEAD_NS;
@@ -1578,7 +1606,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             float step = a <= 1 ? 0f : Math.min(0.02f, a * 0.0009f);
             float sp = err > 0 ? 1f - step : 1f + step;
             if (Math.abs(sp - speed) > 0.0001f) { player.syncSpeed(sp); speed = sp; }
-            if (a <= 8) inSync = true; else if (a > 20) inSync = false;
+            if (a > 20 || guest.clock.uncertaintyNs() > 15_000_000L) inSync = false;
+            else if (a <= 8) inSync = true;
         }
         report(inSync ? "sync" : "catch");
     }

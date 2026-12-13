@@ -877,22 +877,12 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         artist.setTextColor(palette == Palette.CLASSIC ? 0xDAFFFFFF : palette.secondary);
         play.setColorFilter(palette.background);
         play.setBackground(palette.control(true));
-        backdrop.setEnabled(palette == Palette.CLASSIC);
-        backdrop.setVisibility(backdrop.isEnabled() && scene < 1f ? VISIBLE : INVISIBLE);
-        statusScrim.setVisibility(palette == Palette.CLASSIC ? VISIBLE : GONE);
+        backdrop.setVisibility(scene < 1f ? VISIBLE : INVISIBLE);
     }
 
     private void onPrefChanged(SharedPreferences p, String key) {
         if (Prefs.ONYX.equals(key)) {
-            backdrop.clearPeek();
-            backdrop.setArt(null, null, false);
             applyPalette();
-            Song song = player.getCurrent();
-            if (palette == Palette.CLASSIC && song != null) {
-                art.load(song, MINI_ART_PX, b -> {
-                    if (song == player.getCurrent()) backdrop.setArt(song.id, b, false);
-                });
-            }
         } else if (Prefs.MUSIC_FOLDERS.equals(key)) {
             updateEmptyState();
         } else if (Prefs.KEEP_SCREEN_ON.equals(key)) {
@@ -914,7 +904,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         library.setAlpha(Ease.clamp(t * 1.4f - 0.2f, 0, 1));
         library.setTranslationY(Ui.dp(60) * inv);
         libraryShade.setAlpha(t);
-        backdrop.setVisibility(backdrop.isEnabled() && t < 1f ? VISIBLE : INVISIBLE);
+        backdrop.setVisibility(t < 1f ? VISIBLE : INVISIBLE);
         statusScrim.setAlpha(library.getAlpha());
         nav.setAlpha(t);
         nav.setMiniVisible(player.getCurrent() == null ? 0f : t); // no song = no mini player

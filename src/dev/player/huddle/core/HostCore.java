@@ -126,6 +126,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         broadcast(new Msg("prime").put("key", key).put("pos", position).put("id", request));
     }
 
+    public void resync() { broadcast(new Msg("resync")); }
+
     /** Song key is heard at position posUs when the host clock (System.nanoTime) reads atNs. */
     public void sendState(String key, boolean playing, long posUs, long atNs) {
         state = new Msg("state").put("key", key).put("play", playing).put("pos", posUs).put("at", atNs);
@@ -290,11 +292,24 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         events.onMembersChanged();
     }
 
+    private static final java.util.concurrent.ScheduledExecutorService replies =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "huddle-clock");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     @Override public void onMsg(Conn c, Msg m) {
         long got = System.nanoTime();
         Member who = (Member) c.tag;
         if ("ping".equals(m.type)) {
-            c.send(new Msg("pong").put("t0", m.str("t0")).put("t1", got).put("t2", System.nanoTime()));
+            Msg reply = new Msg("pong").put("t0", m.str("t0")).put("t1", got);
+            if (c.link.slow() && c == who.conn && members.contains(who)) {
+                // An immediate Bluetooth reply often waits a whole radio interval.
+                // Vary its phase. The guest subtracts our measured processing time.
+                replies.schedule(() -> c.send(reply.put("t2", System.nanoTime())),
+                        java.util.concurrent.ThreadLocalRandom.current().nextInt(90), TimeUnit.MILLISECONDS);
+            } else c.send(reply.put("t2", System.nanoTime()));
             return;
         }
         if ("bye".equals(m.type)) { tickets.remove(who.id, who.token); c.close(); return; }

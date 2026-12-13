@@ -1,6 +1,7 @@
 package dev.player.huddle;
 
 import dev.player.huddle.core.GuestCore;
+import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.huddle.core.RoomGroup;
@@ -31,6 +32,30 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     private final LinkedBlockingQueue<Integer> positions = new LinkedBlockingQueue<>();
     public void onGroup(RoomGroup group) { received = group; }
     public void onMembers(List<String> names, int self) { positions.add(self); }
+
+    private static void checkTiming() {
+        ClockSync clock = new ClockSync();
+        long ms = 1_000_000L, offset = 12345 * ms;
+        // The radio sometimes delays only the reply, sometimes only the request.
+        // The fastest full round trips all have the same misleading bias.
+        for (int i = 0; i < 12; i++) {
+            long sent = i * 100 * ms;
+            long arrive = sent + offset + (i == 7 ? 94 : 2) * ms;
+            long reply = arrive + 55 * ms;
+            clock.add(sent, arrive, reply, reply - offset + (i == 7 ? 2 : 90) * ms);
+        }
+        if (!clock.ready() || Math.abs(clock.offsetNs() - offset) > ms || clock.uncertaintyNs() > 3 * ms)
+            throw new AssertionError("Asymmetric radio delay");
+        clock.reset(2000 * ms);
+        clock.add(1999 * ms, 2000 * ms, 2001 * ms, 2002 * ms);
+        if (clock.samples() != 0 || clock.ready()) throw new AssertionError("Old reply after network switch");
+        for (int i = 0; i < 3; i++) {
+            long sent = (2100 + i * 100) * ms;
+            clock.add(sent, sent - 199 * ms, sent - 198 * ms, sent + 3 * ms);
+        }
+        if (!clock.ready() || clock.offsetNs() != -200 * ms) throw new AssertionError("New clock");
+        System.out.println("Radio delay, network changes and late replies passed");
+    }
 
     private void checkGroups() throws Exception {
         HostCore first = new HostCore("Host", "one", (k, w) -> null, this, "host-id");
@@ -157,6 +182,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     }
 
     public static void main(String[] args) throws Exception {
+        checkTiming();
         new ReconnectTest().checkGroups();
         new ReconnectTest().run();
     }

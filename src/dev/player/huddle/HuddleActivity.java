@@ -1041,6 +1041,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         String label = huddle.outputName();
         if (huddle.role() == Huddle.JOINED && huddle.syncText().equals("In sync"))
             label += "  ·  Estimated gap " + Math.abs(huddle.syncErrorMs()) + " ms";
+        else if (huddle.role() == Huddle.JOINED && huddle.syncText().equals("Checking timing…"))
+            label += "  ·  Clock " + huddle.clockText();
         String link = huddle.connectionName();
         if (!link.isEmpty()) label += "\n" + link;
         if (!label.contentEquals(timing.getText())) timing.setText(label);

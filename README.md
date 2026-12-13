@@ -15,8 +15,8 @@ Anyone in the group can choose the next song.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
 
-Change your name in **Settings → Profile**. For a plain dark background, choose **Settings → Color → Onyx**.
-Choose **Classic** to spread the cover colors across Now Playing. Muse shows the full cover in its original shape.
+Change your name in **Settings → Profile**. Choose **Classic** or **Onyx** in **Settings → Color**.
+Both colors spread the album art across Now Playing. Muse shows the full cover in its original shape.
 Open **Library → Queue** to see the upcoming songs.
 
 After you copy songs into a selected folder, tap the circular arrow beside **Settings**

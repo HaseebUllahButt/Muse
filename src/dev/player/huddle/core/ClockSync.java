@@ -1,42 +1,59 @@
 package dev.player.huddle.core;
 
-/**
- * Finds the difference between this phone's clock and the host's clock.
- * Keeps recent round trips and trusts the fastest ones (Wi-Fi delay is uneven).
- */
+/** Estimates host time from two-way probes without assuming equal delays in both directions. */
 public final class ClockSync {
-    private static final int KEEP = 24;
-    private final long[] offset = new long[KEEP], rtt = new long[KEEP];
+    private static final int KEEP = 32;
+    private final long[] lower = new long[KEEP], upper = new long[KEEP], received = new long[KEEP];
     private int count, next;
+    private long cutoff = Long.MIN_VALUE;
+    private long offset, uncertainty, best;
 
-    /** t0 = sent (local), t1 = host received, t2 = host sent, t3 = got reply (local). All ns. */
+    /** Replies sent before the network change must not seed the new clock. */
+    public synchronized void reset(long now) {
+        cutoff = now;
+        count = next = 0;
+        offset = uncertainty = best = 0;
+    }
+
+    /** t0 = local send, t1 = host receive, t2 = host send, t3 = local receive. All ns. */
     public synchronized void add(long t0, long t1, long t2, long t3) {
-        long r = (t3 - t0) - (t2 - t1);
-        if (r < 0) return;
-        offset[next] = ((t1 - t0) + (t2 - t3)) / 2;
-        rtt[next] = r;
+        if (t0 < cutoff || t3 < t0 || t2 < t1 || t3 - t0 < t2 - t1) return;
+        // The offset cannot exceed t1-t0 or be less than t2-t3. The fastest
+        // outbound and inbound packets need not be part of the same exchange.
+        long lo = t2 - t3, hi = t1 - t0;
+        if (lo > hi) return;
+        lower[next] = lo;
+        upper[next] = hi;
+        received[next] = t3;
         next = (next + 1) % KEEP;
         if (count < KEEP) count++;
+
+        best = hi - lo;
+        for (int i = 0; i < count; i++) {
+            // Allow the clocks to drift apart by 100 microseconds per second.
+            long drift = Math.max(0, t3 - received[i]) / 10000;
+            lo = Math.max(lo, lower[i] - drift);
+            hi = Math.min(hi, upper[i] + drift);
+            best = Math.min(best, upper[i] - lower[i]);
+        }
+        if (lo > hi) {
+            // One phone's monotonic clock can stop during sleep.
+            reset(t0);
+            lower[0] = lo = t2 - t3;
+            upper[0] = hi = t1 - t0;
+            received[0] = t3;
+            best = hi - lo;
+            count = next = 1;
+        }
+        uncertainty = (hi - lo) / 2;
+        offset = lo + uncertainty;
     }
 
     public synchronized int samples() { return count; }
-
-    /** Host clock minus local clock in ns: average of the 3 fastest round trips. */
-    public synchronized long offsetNs() {
-        if (count == 0) return 0;
-        Integer[] idx = new Integer[count];
-        for (int i = 0; i < count; i++) idx[i] = i;
-        java.util.Arrays.sort(idx, (a, b) -> Long.compare(rtt[a], rtt[b]));
-        int use = Math.min(3, count);
-        long sum = 0;
-        for (int i = 0; i < use; i++) sum += offset[idx[i]];
-        return sum / use;
-    }
-
-    /** Fastest round trip seen, in ns. Half of it is the worst clock error. */
-    public synchronized long bestRttNs() {
-        long best = Long.MAX_VALUE;
-        for (int i = 0; i < count; i++) best = Math.min(best, rtt[i]);
-        return count == 0 ? 0 : best;
+    public synchronized long offsetNs() { return offset; }
+    public synchronized long bestRttNs() { return best; }
+    public synchronized long uncertaintyNs() { return uncertainty; }
+    public synchronized boolean ready() {
+        return count >= 3 && (uncertainty <= 12_000_000L || count >= 12);
     }
 }
