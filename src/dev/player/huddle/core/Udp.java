@@ -46,6 +46,10 @@ public final class Udp {
     private final DatagramSocket sock;
     private final SecureRandom rnd = new SecureRandom();
     private final ConcurrentHashMap<Long, Stream> streams = new ConcurrentHashMap<>();
+    // Skipping a song cancels its stream on the Android UI thread. Only the
+    // transport thread may send the reset, even after the stream is removed.
+    private final java.util.concurrent.ConcurrentLinkedQueue<Runnable> resets =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
     /** Addresses that proved they know the session secret: only they may open streams. */
     private final CopyOnWriteArraySet<InetSocketAddress> allowed = new CopyOnWriteArraySet<>();
     private final ConcurrentHashMap<InetSocketAddress, Long> lastHeard = new ConcurrentHashMap<>();
@@ -55,8 +59,10 @@ public final class Udp {
     private final ConcurrentHashMap<String, InetSocketAddress> stunReplies = new ConcurrentHashMap<>();
     private volatile InetSocketAddress punched;
 
-    public Udp() throws SocketException {
-        sock = new DatagramSocket(null);
+    public Udp() throws SocketException { this(new DatagramSocket(null)); }
+
+    Udp(DatagramSocket socket) throws SocketException {
+        sock = socket;
         sock.setReuseAddress(true);
         sock.bind(new InetSocketAddress(0));
         sock.setReceiveBufferSize(2 * 1024 * 1024);
@@ -195,9 +201,9 @@ public final class Udp {
         long end = System.currentTimeMillis() + timeoutMs;
         byte[] p = packet(SYN, id, 0, secret, 0, secret.length);
         try {
-            while (!s.open && System.currentTimeMillis() < end && !closed) {
+            while (!s.open && !s.dead && System.currentTimeMillis() < end && !closed) {
                 send(p, p.length, to);
-                synchronized (s) { s.wait(150); }
+                synchronized (s) { if (!s.open && !s.dead) s.wait(150); }
             }
         } catch (InterruptedException e) { throw new InterruptedIOException(); }
         if (!s.open) { streams.remove(id); throw new IOException("no answer from " + to); }
@@ -294,6 +300,8 @@ public final class Udp {
         long lastKeep = 0;
         while (!closed) {
             try { Thread.sleep(10); } catch (InterruptedException e) { return; }
+            Runnable reset;
+            while ((reset = resets.poll()) != null) reset.run();
             long now = System.nanoTime();
             for (Stream s : streams.values()) s.tick(now);
             if (now - lastKeep > KEEP_NS) {             // routers forget quiet paths after 30 s or so
@@ -327,6 +335,7 @@ public final class Udp {
         private long srtt = 100_000_000L, rttvar = 50_000_000L; // ns
         private int finSeq = -1;
         private boolean finAcked;
+        private long closeBy;
         private long lastIn = System.nanoTime(), lastLossAt, lastPulse = lastIn;
 
         // receiving
@@ -346,11 +355,11 @@ public final class Udp {
 
         synchronized void write(byte[] b, int off, int len) throws IOException {
             while (len > 0) {
-                if (dead) throw new IOException("link closed");
-                while (flight.size() >= (int) cwnd && !dead) {
+                if (dead || closeBy != 0) throw new IOException("link closed");
+                while (flight.size() >= (int) cwnd && !dead && closeBy == 0) {
                     try { wait(50); } catch (InterruptedException e) { throw new InterruptedIOException(); }
                 }
-                if (dead) throw new IOException("link closed");
+                if (dead || closeBy != 0) throw new IOException("link closed");
                 int n = Math.min(PAYLOAD, len);
                 Seg s = new Seg(packet(DATA, id, nextSeq, b, off, n));
                 flight.put(nextSeq++, s);
@@ -424,6 +433,10 @@ public final class Udp {
 
         synchronized void tick(long now) {
             if (dead) return;
+            if (closeBy != 0) {
+                if (now >= closeBy || (finAcked && flight.isEmpty())) { shut(true); return; }
+                sendFin();
+            }
             if (now - lastIn > IDLE_NS && open) { shut(true); return; }
             long rto = Math.max(150_000_000L, Math.min(2_000_000_000L, srtt + 4 * rttvar));
             boolean timedOut = false;
@@ -502,9 +515,13 @@ public final class Udp {
                 dead = true;
                 notifyAll();
             }
-            if (tell) { byte[] p = packet(RST, id, 0, null, 0, 0); send(p, p.length, peer); }
             ready.add(new byte[0]);
-            streams.remove(id);
+            streams.remove(id, this);
+            if (tell && !closed) {
+                byte[] p = packet(RST, id, 0, null, 0, 0);
+                InetSocketAddress target = peer;
+                resets.add(() -> send(p, p.length, target));
+            }
         }
 
         // -- Link --
@@ -548,16 +565,12 @@ public final class Udp {
         @Override public void endOutput() { sendFin(); }
         @Override public String peer() { return peer.getAddress().getHostAddress(); }
 
-        @Override public void close() {
-            // Let queued data and the end mark go out first, for a short while.
-            long end = System.nanoTime() + 2_000_000_000L;
-            synchronized (this) {
-                sendFin();
-                while (!finAcked && !dead && System.nanoTime() < end) {
-                    try { wait(50); } catch (InterruptedException e) { break; }
-                }
-            }
-            shut(true);
+        @Override public synchronized void close() {
+            // Let the transport thread drain queued data without blocking the caller.
+            if (dead || closeBy != 0) return;
+            closeBy = System.nanoTime() + 2_000_000_000L;
+            ready.add(new byte[0]);
+            notifyAll();
         }
     }
 }

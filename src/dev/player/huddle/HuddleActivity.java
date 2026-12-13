@@ -1143,7 +1143,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private void listeners() {
         LinearLayout line = row();
         line.addView(text("Listening together", 17, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
-        int n = huddle.people().size();
+        int n = huddle.connectedCount();
         line.addView(text(n + (n == 1 ? " phone" : " phones"), 13, GREY, false));
         body.addView(line, matchWrap(0, 0, 0, 8));
     }

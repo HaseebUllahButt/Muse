@@ -250,6 +250,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return new ArrayList<>(recent.values());
     }
 
+    int connectedCount() {
+        return role == HOSTING ? host.connectedCount(System.nanoTime()) : people().size();
+    }
+
     /** The people in the session. */
     public List<Person> people() {
         ArrayList<Person> out = new ArrayList<>();
@@ -301,6 +305,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private static String memberStatus(HostCore.Member m) {
         switch (m.displayStatus(System.nanoTime())) {
+            case "silent": return "No response";
             case "checking": return "Checking timing";
             case "failed": return "Transfer stopped";
             case "loading": return m.progress == 0 ? "Preparing Opus…" : m.progress > 0 ? "Getting song " + m.progress + "%" : "Getting song";
@@ -1194,8 +1199,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
     };
 
     private final Runnable hostTick = new Runnable() {
+        private int lastCount;
         @Override public void run() {
             if (role != HOSTING) return;
+            int count = connectedCount();
+            if (count != lastCount) { lastCount = count; fire(); }
             checkStart();
             sendHostState();
             main.postDelayed(this, HOST_STATE_MS);

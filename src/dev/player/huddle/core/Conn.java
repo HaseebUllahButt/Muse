@@ -78,6 +78,8 @@ public final class Conn {
     }
 
     private volatile long lastIn = System.nanoTime(), idleNs;
+    // Even a paused guest sends a ping about once per second.
+    boolean responding(long now) { return !closed && now - lastIn < 4_000_000_000L; }
     private static final java.util.Set<Conn> watched = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static Thread watchdog;
 

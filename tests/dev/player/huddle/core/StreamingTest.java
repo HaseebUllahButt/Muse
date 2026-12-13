@@ -3,6 +3,7 @@ package dev.player.huddle.core;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.net.Socket;
+import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -77,6 +78,66 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
         }
     }
 
+    /** The Android caller runs the skip on the screen thread with network checks enabled. */
+    public static void skipDuringDownload(File dir, java.util.function.Consumer<Runnable> onUi) throws Exception {
+        StreamingTest test = new StreamingTest(dir);
+        ThreadLocal<Boolean> skipping = new ThreadLocal<>();
+        Udp sender = new Udp(), receiver = new Udp(new java.net.DatagramSocket((java.net.SocketAddress) null) {
+            @Override public void send(java.net.DatagramPacket packet) throws java.io.IOException {
+                if (Boolean.TRUE.equals(skipping.get()))
+                    throw new AssertionError("Network on the screen thread");
+                super.send(packet);
+            }
+        });
+        byte[] secret = new byte[16];
+        new java.security.SecureRandom().nextBytes(secret);
+        sender.setSecret(secret);
+        receiver.setSecret(secret);
+        CountDownLatch serving = new CountDownLatch(1), release = new CountDownLatch(1);
+        File dest = new File(dir, "skip.opus");
+        File replacement = new File(dir, "next.opus");
+        java.nio.file.Files.write(replacement.toPath(), test.data);
+        test.host = new HostCore("Host", "skip", (key, what) -> {
+            if ("old".equals(key)) {
+                serving.countDown();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return replacement;
+        }, test);
+        try {
+            sender.setAccept(test.host::acceptLink);
+            InetSocketAddress target = receiver.punch(List.of(new InetSocketAddress("127.0.0.1", sender.port())), 2000);
+            if (target == null) throw new AssertionError("Missing UDP path");
+            GuestCore guest = new GuestCore("127.0.0.1", 0, receiver.dialer(target), test);
+            guest.connect("Guest", "guest", 0);
+            if (!test.joined.await(3, TimeUnit.SECONDS)) throw new AssertionError("Join");
+            var pending = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> guest.fetch("old", OpusFile.NORMAL, dest, null));
+            if (!serving.await(3, TimeUnit.SECONDS)) throw new AssertionError("No download");
+            onUi.accept(() -> {
+                skipping.set(true);
+                try { guest.prioritize("new"); }
+                finally { skipping.remove(); }
+            });
+            if (pending.get(2, TimeUnit.SECONDS) || dest.exists()) throw new AssertionError("Skip failed");
+            release.countDown();
+            if (!guest.fetch("new", OpusFile.NORMAL, dest, null)
+                    || !Arrays.equals(test.data, java.nio.file.Files.readAllBytes(dest.toPath()))
+                    || test.host.connectedCount(System.nanoTime()) != 2)
+                throw new AssertionError("Lost session or replacement song");
+            onUi.accept(guest::leave);
+            System.out.println("UDP skip and replacement song passed on one connection");
+        } finally {
+            release.countDown();
+            test.host.close();
+            receiver.close();
+            sender.close();
+            dest.delete();
+            replacement.delete();
+        }
+    }
+
     private void run() throws Exception {
         Encoder download = new Encoder(false);
         host = new HostCore("Host", "id", download, this);
@@ -119,7 +180,10 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
 
     public static void main(String[] args) throws Exception {
         File dir = java.nio.file.Files.createTempDirectory("muse-stream").toFile();
-        try { new StreamingTest(dir).run(); }
+        try {
+            new StreamingTest(dir).run();
+            skipDuringDownload(dir, Runnable::run);
+        }
         finally {
             for (File f : dir.listFiles()) f.delete();
             dir.delete();

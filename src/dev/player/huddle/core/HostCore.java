@@ -72,6 +72,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public volatile int progress = -1, errMs;
         private volatile long statusAt;
         public String displayStatus(long now) {
+            if (!conn.responding(now)) return "silent";
             String current = status;
             if (("sync".equals(current) || "catch".equals(current)) && now - statusAt >= 3_000_000_000L)
                 return "checking";
@@ -106,6 +107,11 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public final List<Member> waiting = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, Member> missing = new ConcurrentHashMap<>();
     public boolean hasListeners() { return !members.isEmpty() || !missing.isEmpty(); }
+    public int connectedCount(long now) {
+        int count = 1; // host
+        for (Member m : members) if (m.conn.responding(now)) count++;
+        return count;
+    }
     public List<Member> reconnecting() { return new java.util.ArrayList<>(missing.values()); }
 
     private final String hostToken = randomToken();

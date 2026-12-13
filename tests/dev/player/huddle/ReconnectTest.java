@@ -135,6 +135,13 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             first.resync();
             if (!"checking".equals(listener.displayStatus(now)))
                 throw new AssertionError("Lost the clock but kept the sync label");
+            long silent = now + 5_000_000_000L;
+            for (String status : List.of("loading", "paused", "sync", "wait")) {
+                listener.status = status;
+                if (!"silent".equals(listener.displayStatus(silent)) || first.connectedCount(silent) != 1
+                        || first.connectedCount(now) != 2 || !first.hasListeners())
+                    throw new AssertionError("Counted an unresponsive guest or lost its place");
+            }
             TrackInfo song = new TrackInfo("new", "Next", "Artist", "", "opus", 120000, 12000, false);
             first.setNext(song);
             if (first.canChain()) throw new AssertionError("Started an unbuffered next song");

@@ -95,7 +95,7 @@ public class HuddleService extends Service implements Huddle.Listener {
     }
 
     private String text() {
-        int n = huddle.people().size();
+        int n = huddle.connectedCount();
         if (huddle.role() == Huddle.HOSTING) return n <= 1 ? "Waiting for others to join" : n + " phones listening";
         String s = huddle.syncText();
         return s.isEmpty() ? "Listening with " + huddle.roomName() : s;
