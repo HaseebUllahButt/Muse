@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.net.Uri;
+import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.util.Log;
 
@@ -123,6 +124,23 @@ public final class MusicFolders {
         Library.get().reload(c, null);
     }
 
+    private static String primary;
+
+    /** Phone storage for this user: /storage/emulated/0, or another number in a work profile or private space. */
+    public static String primaryRoot() {
+        String p = primary;
+        if (p != null) return p;
+        try {
+            java.io.File f = Environment.getExternalStorageDirectory();
+            p = f == null ? null : f.getAbsolutePath();
+        } catch (RuntimeException e) {
+            p = null; // laptop tests run without Android
+        }
+        if (p == null || p.isEmpty()) p = "/storage/emulated/0";
+        primary = p;
+        return p;
+    }
+
     /**
      * "primary:Music/x" -> /storage/emulated/0/Music/x, "1234-ABCD:dir" -> /storage/1234-ABCD/dir, "primary:" -> the
      * storage root. Null for ids that are not a volume path.
@@ -134,8 +152,8 @@ public final class MusicFolders {
         String vol = docId.substring(0, colon), rel = docId.substring(colon + 1);
         if (rel.contains("..") || rel.startsWith("/")) return null;
         String base;
-        if ("primary".equalsIgnoreCase(vol)) base = "/storage/emulated/0";
-        else if ("home".equalsIgnoreCase(vol)) base = "/storage/emulated/0/Documents";
+        if ("primary".equalsIgnoreCase(vol)) base = primaryRoot();
+        else if ("home".equalsIgnoreCase(vol)) base = primaryRoot() + "/Documents";
         else if (vol.matches("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8,16}")) base = "/storage/" + vol;
         else return null;
         while (rel.startsWith("/")) rel = rel.substring(1);
@@ -187,8 +205,9 @@ public final class MusicFolders {
 
     /** Short label for a folder path: "Music", "Music/Urdu", "SD card/Songs". */
     public static String label(String path) {
-        if (path.equals("/storage/emulated/0")) return "Phone storage";
-        if (path.startsWith("/storage/emulated/0/")) return path.substring("/storage/emulated/0/".length());
+        String root = primaryRoot();
+        if (path.equals(root)) return "Phone storage";
+        if (path.startsWith(root + "/")) return path.substring(root.length() + 1);
         if (path.startsWith("/storage/")) {
             String rest = path.substring("/storage/".length());
             int s = rest.indexOf('/');

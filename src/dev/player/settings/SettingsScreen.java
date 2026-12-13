@@ -399,7 +399,8 @@ public class SettingsScreen extends PanelFrame {
             il.rightMargin = Ui.dpi(14);
             r.addView(iv, il);
             TextView t = new TextView(getContext());
-            t.setText(path.replaceFirst("^/storage/emulated/0", "Phone"));
+            String root = dev.player.library.MusicFolders.primaryRoot();
+            t.setText(dev.player.library.MusicFolders.inside(path, root) ? "Phone" + path.substring(root.length()) : path);
             t.setTextColor(Ui.TEXT_PRIMARY);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             t.setSingleLine(true);
