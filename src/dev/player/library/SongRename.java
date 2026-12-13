@@ -11,6 +11,8 @@ import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Runs on the library worker for new music inside the selected folders. */
 final class SongRename {
@@ -23,6 +25,23 @@ final class SongRename {
         } catch (PackageManager.NameNotFoundException e) {
             return Long.MAX_VALUE;
         }
+    }
+
+    /** Songs in the saved play queue (the one playing is always in it). Player keeps it in "player" / "original". */
+    static Set<Long> queued(Context c) {
+        HashSet<Long> ids = new HashSet<>();
+        String list = c.getSharedPreferences("player", Context.MODE_PRIVATE).getString("original", "");
+        for (String id : list.split(",")) {
+            try { if (!id.isEmpty()) ids.add(Long.parseLong(id)); } catch (NumberFormatException ignored) { }
+        }
+        return ids;
+    }
+
+    /** Only rename songs with real tags that are not queued or playing. */
+    static boolean allowed(Song song, String tagTitle, String tagArtist, Set<Long> queued) {
+        String file = song.fileName();
+        int dot = file.lastIndexOf('.');
+        return !queued.contains(song.id) && SongName.fromTags(dot > 0 ? file.substring(0, dot) : file, tagTitle, tagArtist);
     }
 
     /** Keep Android's media ID so playlists and the playback queue still point to the same song. */

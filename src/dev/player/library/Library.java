@@ -311,6 +311,7 @@ public final class Library {
         int hidden = 0;
         if (hasPermission(c)) {
             long renameSince = SongRename.since(c);
+            Set<Long> queued = renameSince == Long.MAX_VALUE ? Collections.emptySet() : SongRename.queued(c);
             String[] cols = {
                 MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
                 MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.GENRE,
@@ -331,7 +332,8 @@ public final class Library {
                         Song s = readSong(q, path);
                         if (pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }
-                        if (s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))) {
+                        if (s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))
+                                && SongRename.allowed(s, q.getString(1), q.getString(2), queued)) {
                             String renamed = SongRename.apply(c, s, q.getString(19));
                             if (!path.equals(renamed)) s = readSong(q, renamed);
                         }

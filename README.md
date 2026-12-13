@@ -24,8 +24,9 @@ in **Library**. Muse checks each selected folder and its subfolders. You can als
 use **Settings → Library → Rescan music folders**.
 
 With **All files access**, Muse renames new music files in the selected folders
-to `Title ｜ Artist` and keeps the original extension. It skips name conflicts and
-songs with an unknown artist. This does not change the audio.
+to `Title ｜ Artist` and keeps the original extension. It skips name conflicts,
+songs without title and artist tags, and songs in the play queue. This does not
+change the audio.
 
 ## Adjust the sound
 

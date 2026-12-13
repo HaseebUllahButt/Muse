@@ -79,6 +79,16 @@ public final class SongName {
         return new String[]{t.isEmpty() ? "Untitled" : t, a.isEmpty() ? "Unknown artist" : a};
     }
 
+    /**
+     * True when the title and artist come from real tags. Android copies the file name into the title when a
+     * file has no tags; renaming from a guess like that could turn a good name into a wrong one.
+     */
+    static boolean fromTags(String base, String title, String artist) {
+        String t = title == null ? "" : title.trim(), a = artist == null ? "" : artist.trim();
+        return !t.isEmpty() && !t.equals(base) && !a.isEmpty()
+                && !a.equalsIgnoreCase("<unknown>") && !a.equalsIgnoreCase("Unknown artist");
+    }
+
     /** Null when there is no safe change. Preserve extensions, existing names and ambiguous titles. */
     static String newFileName(String file, String title, String artist) {
         int dot = file.lastIndexOf('.');

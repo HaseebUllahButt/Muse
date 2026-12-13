@@ -28,6 +28,11 @@ public final class SongNameTest {
         check(Arrays.equals(SongName.fields("download", "Artist - Song (Live) [Official Video]", "Artist"),
                 new String[]{"Song (Live)", "Artist"}));
         check(Arrays.equals(SongName.fields("Title ｜ Artist", "Uploader | Video", "Title"), new String[]{"Title", "Artist"}));
+        check(!SongName.fromTags("Artist - Song", "Artist - Song", "<unknown>"));
+        check(!SongName.fromTags("Artist - Song", "Artist - Song", "Artist"));
+        check(!SongName.fromTags("Artist - Song", null, "Artist"));
+        check(!SongName.fromTags("track01", "Song", "<unknown>"));
+        check(SongName.fromTags("track01", "Song", "Artist"));
         String special = SongName.fileName("One: Two?", "A/B");
         check(!special.contains("/") && !special.contains(":") && !special.contains("?"));
         check(Arrays.equals(SongName.parse(special), new String[]{"One: Two?", "A/B"}));
