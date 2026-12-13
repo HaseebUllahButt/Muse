@@ -878,7 +878,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         work.execute(() -> active.allow(m));
     }
 
-    public void deny(HostCore.Member m) { if (role == HOSTING) work.execute(() -> host.deny(m)); }
+    public void deny(HostCore.Member m) {
+        HostCore active = host;
+        if (active != null) work.execute(() -> active.deny(m));
+    }
 
     public boolean hidden() { return host != null && host.hidden(); }
 
@@ -938,7 +941,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Removes a guest (host only). */
     public void remove(Person p) {
-        if (role == HOSTING && p.member != null) { HostCore.Member m = p.member; work.execute(() -> host.kick(m)); }
+        HostCore active = host;
+        if (active != null && p.member != null) work.execute(() -> active.kick(p.member));
     }
 
     /** True if the current song came from another phone and is not saved here yet. */
@@ -1147,6 +1151,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             HostCore session = host;
             if (session == null) return;
             int selection = offers.incrementAndGet();
+            java.util.function.BooleanSupplier skipped = () -> offers.get() != selection || host != session;
+            session.cancelSuperseded();
             main.post(() -> {
                 if (host == session && offers.get() == selection) {
                     clearFailure();
@@ -1156,17 +1162,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     }
                 }
             });
-            work.execute(() -> {
+            transfers.execute(() -> {
+                if (skipped.getAsBoolean()) return;
                 SongIndex index = libraryByKey;
                 Song local = index == null ? null : index.find(t);
                 Song known = local != null ? local : served.get(t.key);
                 if (known != null) Log.i(TAG, "host reused song without transfer");
                 File f = cacheFile(t, "opus");
                 boolean cached = known != null || OpusFile.hasHeader(f);
-                boolean ok = cached || session.fetchFrom(m, t.key, m.slow ? OpusFile.COMPACT : OpusFile.NORMAL, f, null);
+                boolean ok = cached || session.fetchFrom(m, t.key, m.slow ? OpusFile.COMPACT : OpusFile.NORMAL, f, null, skipped);
                 if (!cached && ok) {
                     Log.i(TAG, "guest upload received as Opus, " + f.length() + " bytes");
-                    if (t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null);
+                    if (t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null, skipped);
                 }
                 main.post(() -> {
                     if (role != HOSTING || session != host || selection != offers.get()) return;
@@ -1203,6 +1210,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         private int lastCount;
         @Override public void run() {
             if (role != HOSTING) return;
+            host.expireMissing(System.nanoTime());
             int count = connectedCount();
             if (count != lastCount) { lastCount = count; fire(); }
             checkStart();
@@ -2043,6 +2051,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     @Override public boolean onCommand(String cmd, int arg) {
         if (role == HOSTING && ("next".equals(cmd) || "prev".equals(cmd))) {
             offers.incrementAndGet();
+            host.cancelSuperseded();
             lastMessage = "";
         }
         if (role == HOSTING && "seek".equals(cmd) && waitingSong != null) { player.syncSeek(arg); return true; }
@@ -2058,6 +2067,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     @Override public boolean onPlay(Song s) {
         if (role == HOSTING) {
             offers.incrementAndGet();
+            host.cancelSuperseded();
             if (!s.isExternal()) sharers.remove(s);
             lastMessage = "";
             return false;

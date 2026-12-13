@@ -182,6 +182,13 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             if (!first.allReady(song.key)) throw new AssertionError("Both listeners are ready");
             first.setTrack(song);
             if (first.allReady(song.key)) throw new AssertionError("Replay used old acknowledgements");
+            listener.readyKey = song.key;
+            late.conn.close();
+            first.expireMissing(System.nanoTime() + 5_000_000_000L);
+            if (first.allReady(song.key)) throw new AssertionError("No time to reconnect");
+            first.expireMissing(System.nanoTime() + 16_000_000_000L);
+            if (!first.allReady(song.key) || !first.reconnecting().isEmpty())
+                throw new AssertionError("A disappeared listener blocked the next song");
             System.out.println("Group identity, host changes and duplicate names passed");
         } finally {
             first.close();

@@ -221,8 +221,11 @@ final class BleLink {
             main.post(() -> {
                 if (!watch) return;
                 main.removeCallbacks(hang);
-                if (!fine) failed(what + " failed", false);
-                else if (!hung[0] && onOk != null) onOk.run();
+                if (hung[0]) return;
+                if (!fine) {
+                    if (onHang != null) onHang.run();
+                    failed(what + " failed", false);
+                } else if (onOk != null) onOk.run();
             });
         });
     }

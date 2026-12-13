@@ -173,6 +173,25 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
             if (!joined.await(3, TimeUnit.SECONDS)) throw new AssertionError("Join");
             download.check(guest.fetch("song", OpusFile.NORMAL, download.dest, download));
             TrackInfo song = new TrackInfo("guest-song", "Song", "Artist", "", "opus", 10000, data.length, false);
+            CountDownLatch sending = new CountDownLatch(1), resume = new CountDownLatch(1);
+            guest.offer(song, (key, what) -> {
+                sending.countDown();
+                try { resume.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return null;
+            });
+            HostCore.Member old = offers.poll(3, TimeUnit.SECONDS);
+            if (old == null) throw new AssertionError("Missing offer");
+            var skipped = new java.util.concurrent.atomic.AtomicBoolean();
+            var pending = java.util.concurrent.CompletableFuture.supplyAsync(() ->
+                    host.fetchFrom(old, song.key, OpusFile.NORMAL, download.dest, null, skipped::get));
+            try {
+                if (!sending.await(3, TimeUnit.SECONDS)) throw new AssertionError("Upload not started");
+                skipped.set(true);
+                host.cancelSuperseded();
+                if (pending.get(2, TimeUnit.SECONDS) || download.dest.exists())
+                    throw new AssertionError("Skipped upload finished");
+            } finally { resume.countDown(); }
             for (boolean cancel : new boolean[]{true, false}) {
                 Encoder upload = new Encoder(cancel);
                 guest.offer(song, upload);

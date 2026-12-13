@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -70,7 +71,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public volatile long primed;
         public volatile int leadMs;
         public volatile int progress = -1, errMs;
-        private volatile long statusAt;
+        private volatile long statusAt, disconnectedAt;
         public String displayStatus(long now) {
             if (!conn.responding(now)) return "silent";
             String current = status;
@@ -113,6 +114,15 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         return count;
     }
     public List<Member> reconnecting() { return new java.util.ArrayList<>(missing.values()); }
+
+    /** A lost guest can rejoin. Do not keep playback waiting for a crashed phone forever. */
+    public void expireMissing(long now) {
+        boolean changed = false;
+        for (Member m : missing.values()) {
+            if (now - m.disconnectedAt >= 15_000_000_000L && missing.remove(m.id, m)) changed = true;
+        }
+        if (changed) sendMembers();
+    }
 
     private final String hostToken = randomToken();
     private final java.util.LinkedHashMap<String, String> participants = new java.util.LinkedHashMap<>();
@@ -308,7 +318,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if (latest != null) link.send(latest);
     }
 
-    private record Request(Member member, CompletableFuture<Conn> link) {}
+    private record Request(Member member, CompletableFuture<Conn> link, BooleanSupplier cancelled) {
+        void cancel() {
+            link.thenAcceptAsync(Conn::close);
+            link.cancel(false);
+        }
+    }
     private final ConcurrentHashMap<String, Request> requests = new ConcurrentHashMap<>();
 
     @Override public void onUpload(Conn c, Msg upload) {
@@ -318,39 +333,44 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     private void cancelTransfers(Member m) {
-        for (Request r : requests.values()) if (r.member == m) {
-            r.link.thenAccept(Conn::close);
-            r.link.cancel(false);
-        }
+        for (Request r : requests.values()) if (r.member == m) r.cancel();
+    }
+
+    public void cancelSuperseded() {
+        for (Request r : requests.values()) if (r.cancelled.getAsBoolean()) r.cancel();
     }
 
     public boolean fetchFrom(Member m, String key, String what, File dest, Files.Progress p) {
-        Conn before = m.conn;
-        if (fetchOnce(m, key, what, dest, p)) return true;
-        return before != m.conn && fetchOnce(m, key, what, dest, p);
+        return fetchFrom(m, key, what, dest, p, () -> false);
     }
 
-    private boolean fetchOnce(Member m, String key, String what, File dest, Files.Progress p) {
-        if (!members.contains(m)) return false;
+    public boolean fetchFrom(Member m, String key, String what, File dest, Files.Progress p, BooleanSupplier cancelled) {
+        Conn before = m.conn;
+        if (fetchOnce(m, key, what, dest, p, cancelled)) return true;
+        return before != m.conn && fetchOnce(m, key, what, dest, p, cancelled);
+    }
+
+    private boolean fetchOnce(Member m, String key, String what, File dest, Files.Progress p, BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean() || !members.contains(m)) return false;
         if (m.filePort > 0 && !m.slow && !m.conn.link.invited()) // older phones listen on a separate Wi-Fi port
             return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
         String id = randomToken();
-        Request r = new Request(m, new CompletableFuture<>());
+        Request r = new Request(m, new CompletableFuture<>(), cancelled);
         requests.put(id, r);
         try {
+            if (cancelled.getAsBoolean()) return false;
             m.conn.send(new Msg("sendFile").put("chunks", OpusFile.audio(what)).put("id", id).put("key", key).put("what", what));
             Conn c = r.link.get(15, TimeUnit.SECONDS);
             Conn owner = m.conn;
             return Files.receive(c, null, null, key, what, dest, (done, total) -> {
                 owner.fileProgress();
                 if (p != null) p.on(done, total);
-            });
+            }, cancelled);
         } catch (Exception e) {
             return false;
         } finally {
             requests.remove(id);
-            r.link.thenAccept(Conn::close);
-            r.link.cancel(false);
+            r.cancel();
         }
     }
 
@@ -542,7 +562,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             }
         }
         if (waiting.remove(m)) events.onMembersChanged();
-        if (members.contains(m) && !m.left) missing.put(m.id, m);
+        if (members.contains(m) && !m.left) {
+            m.disconnectedAt = System.nanoTime();
+            missing.put(m.id, m);
+        }
         if (members.remove(m)) {
             cancelTransfers(m);
             sendMembers();
