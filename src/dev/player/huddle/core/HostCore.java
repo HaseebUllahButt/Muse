@@ -35,6 +35,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         void onOffer(Member m, TrackInfo t);
     }
 
+    private static boolean playbackReport(String status) {
+        return "sync".equals(status) || "together".equals(status) || "catch".equals(status);
+    }
+
     public static final class Member {
         public final String id, name;
         private final Voice.Limit voiceLimit = new Voice.Limit();
@@ -75,7 +79,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public String displayStatus(long now) {
             if (!conn.responding(now)) return "silent";
             String current = status;
-            if (("sync".equals(current) || "catch".equals(current)) && now - statusAt >= 3_000_000_000L)
+            if (playbackReport(current) && now - statusAt >= 3_000_000_000L)
                 return "checking";
             return current;
         }
@@ -212,7 +216,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public void resync() {
         for (Member m : members) {
-            if ("sync".equals(m.status) || "catch".equals(m.status)) m.status = "checking";
+            if (playbackReport(m.status)) m.status = "checking";
             m.conn.send(new Msg("resync"));
         }
     }

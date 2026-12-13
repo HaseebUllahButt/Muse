@@ -51,6 +51,14 @@ public final class ClockSync {
 
     public synchronized int samples() { return count; }
     public synchronized long offsetNs() { return offset; }
+    /** Long internet round trips can leave a wide clock bound even when playback tracks the host. */
+    public synchronized String playbackStatus(boolean internet, int readings, boolean aligned) {
+        if (!ready()) return "checking";
+        if (uncertainty <= 15_000_000L) return aligned ? "sync" : "catch";
+        if (!internet || readings < 3) return "checking";
+        return aligned ? "together" : "catch";
+    }
+
     public synchronized long bestRttNs() { return best; }
     public synchronized long uncertaintyNs() { return uncertainty; }
     public synchronized boolean ready() {

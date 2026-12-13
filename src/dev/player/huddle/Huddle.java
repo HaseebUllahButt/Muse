@@ -287,9 +287,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 || (stPlay && guest != null && !guest.clock.ready())) return "Checking timing…";
         if (guestWarming != 0 || (stPlay && guest != null && guest.toLocal(stAt) > System.nanoTime())) return "Starting together…";
         if (!stPlay) return "Paused";
-        if (verifyPosition || guest != null && guest.clock.uncertaintyNs() > 15_000_000L) return "Checking timing…";
-        if (inSync) return "In sync";
-        return "Catching up…";
+        return switch (playbackStatus()) {
+            case "sync" -> "In sync";
+            case "together" -> "Playing together";
+            case "catch" -> "Catching up…";
+            default -> "Checking timing…";
+        };
+    }
+
+    private String playbackStatus() {
+        if (verifyPosition || guest == null || System.nanoTime() - lastStateNs >= 3_000_000_000L)
+            return "checking";
+        return guest.clock.playbackStatus(guest.internet(), errN, inSync);
     }
 
     /** Sync error in ms (guests), for the small detail text. */
@@ -311,6 +320,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             case "failed": return "Transfer stopped";
             case "loading": return m.progress == 0 ? "Preparing Opus…" : m.progress > 0 ? "Getting song " + m.progress + "%" : "Getting song";
             case "sync": return "In sync";
+            case "together": return "Playing together";
             case "catch": return "Catching up";
             case "paused": return "Ready";
             case "wait": return "Waiting";
@@ -2053,10 +2063,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
             float step = a <= 1 ? 0f : Math.min(0.02f, a * 0.0009f);
             float sp = err > 0 ? 1f - step : 1f + step;
             if (Math.abs(sp - speed) > 0.0001f) { player.syncSpeed(sp); speed = sp; }
-            if (a > 20 || guest.clock.uncertaintyNs() > 15_000_000L) inSync = false;
+            if (a > 20 || (!guest.internet() && guest.clock.uncertaintyNs() > 15_000_000L)) inSync = false;
             else if (a <= 8) inSync = true;
         }
-        report(guest.clock.uncertaintyNs() > 15_000_000L ? "checking" : inSync ? "sync" : "catch");
+        report(playbackStatus());
     }
 
     /** Puts the prefetched next song after the current one so the change is gapless. */

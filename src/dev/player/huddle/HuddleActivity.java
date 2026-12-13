@@ -368,14 +368,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 .setTitle("Invite by link").setMessage("Creating link…")
                 .setNegativeButton("Close", null).setNeutralButton("Copy link", null)
                 .setPositiveButton("Share", null).create();
-        private final int waiting = huddle.requests().size();
+        private final List<dev.player.huddle.core.HostCore.Member> waiting = huddle.requests();
         private RemoteInvite invite;
-        private boolean shared;
         private String link;
 
         void refresh() {
             if (huddle.role() != Huddle.HOSTING || huddle.hidden()
-                    || (shared && huddle.requests().size() > waiting)) {
+                    || (link != null && !waiting.containsAll(huddle.requests()))) {
                 dialog.dismiss(); // Show the approval code and Allow button.
             } else if (link != null && invite.expired()) {
                 link = null;
@@ -387,7 +386,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         void show() {
             dialog.setOnDismissListener(d -> {
                 if (invitePrompt == this) invitePrompt = null;
-                if (!shared && invite != null) huddle.discardInvite(invite);
+                // A guest can use a displayed link even when the host never tapped Copy or Share.
+                if (link == null && invite != null) huddle.discardInvite(invite);
             });
             dialog.show();
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> copy());
@@ -398,7 +398,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             dialog.setMessage("Creating link…");
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.GONE);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setVisibility(View.GONE);
-            shared = false;
             invite = huddle.invite(url -> {
                 if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
                 if (url == null) {
@@ -432,7 +431,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             clip.getDescription().setExtras(extras);
             try {
                 getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
-                shared = true; // The recipient can use this invite after the dialog closes.
                 dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText("Copied");
             } catch (RuntimeException e) {
                 dialog.setMessage("Could not copy. Use Share instead.\n\n" + link);
@@ -443,7 +441,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link);
             try {
                 startActivity(Intent.createChooser(send, null));
-                shared = true;
             } catch (android.content.ActivityNotFoundException | SecurityException e) {
                 dialog.setMessage("Sharing is unavailable. Use Copy link instead.\n\n" + link);
             }
@@ -536,11 +533,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         footer.addView(button(restoring ? "Leave" : "Cancel", false, huddle::leave));
     }
 
+    private static boolean playingTogether(String status) {
+        return "In sync".equals(status) || "Playing together".equals(status);
+    }
+
     private void buildHosting() {
         LinearLayout c = card(CARD);
         List<Huddle.Person> members = huddle.people();
-        boolean synced = members.size() > 1 && members.stream().allMatch(p -> p.me || "In sync".equals(p.status));
-        roomPlayer(c, huddle.hidden() ? "Private Huddle" : synced ? "In sync" : "Hosting");
+        String status = "Hosting";
+        if (members.size() > 1 && members.stream().allMatch(p -> p.me || playingTogether(p.status)))
+            status = members.stream().anyMatch(p -> "Playing together".equals(p.status)) ? "Playing together" : "In sync";
+        roomPlayer(c, huddle.hidden() ? "Private Huddle" : status);
         if (!huddle.hidden() && huddle.discovery.bluetoothStuck()) {
             hint("Bluetooth is not responding on this phone. Turn Bluetooth off and on again so nearby phones can find you.",
                     "Bluetooth settings", this::openBluetoothSettings);
@@ -1051,14 +1054,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         words.addView(text(p.name + (p.me ? " (you)" : ""), 15, WHITE, true));
         if (p.status.isEmpty()) words.addView(text("Guest", 13, GREY, false));
         else {
-            int col = p.status.startsWith("In sync") ? GOOD : p.status.startsWith("Getting") || p.status.startsWith("Catching") ? WARN : GREY;
+            int col = playingTogether(p.status) ? GOOD : p.status.startsWith("Getting") || p.status.startsWith("Catching") ? WARN : GREY;
             words.addView(text(p.status, 13, col, false));
         }
         r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         android.widget.ImageView signal = new android.widget.ImageView(this);
         signal.setImageResource(R.drawable.muse_sync);
         signal.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        signal.setAlpha(p.me || "In sync".equals(p.status) || "Host".equals(p.status) ? 1f : .45f);
+        signal.setAlpha(p.me || playingTogether(p.status) || "Host".equals(p.status) ? 1f : .45f);
         r.addView(signal, new LinearLayout.LayoutParams(px(40), px(40)));
         if (huddle.role() == Huddle.HOSTING && !p.me) {
             signal.setContentDescription("Remove " + p.name);
@@ -1209,9 +1212,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void updateTiming() {
         String label = huddle.outputName();
-        if (huddle.role() == Huddle.JOINED && huddle.syncText().equals("In sync"))
+        String status = huddle.syncText();
+        if ("In sync".equals(status))
             label += "  ·  Estimated gap " + Math.abs(huddle.syncErrorMs()) + " ms";
-        else if (huddle.role() == Huddle.JOINED && huddle.syncText().equals("Checking timing…"))
+        else if ("Checking timing…".equals(status) || "Playing together".equals(status))
             label += "  ·  Clock " + huddle.clockText();
         String link = huddle.connectionName();
         if (!link.isEmpty()) label += "\n" + link;

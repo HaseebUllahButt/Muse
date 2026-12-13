@@ -114,7 +114,20 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             clock.add(sent, sent - 199 * ms, sent - 198 * ms, sent + 3 * ms);
         }
         if (!clock.ready() || clock.offsetNs() != -200 * ms) throw new AssertionError("New clock");
-        System.out.println("Radio delay, network changes and late replies passed");
+        if (!"sync".equals(clock.playbackStatus(false, 3, true))) throw new AssertionError("Local clock");
+        clock.reset(3000 * ms);
+        for (int i = 0; i < 12; i++) {
+            long sent = (3200 + i * 500) * ms;
+            clock.add(sent, sent + offset + 165 * ms, sent + offset + 166 * ms, sent + 331 * ms);
+        }
+        if (!"checking".equals(clock.playbackStatus(false, 8, true))
+                || !"checking".equals(clock.playbackStatus(true, 2, true))
+                || !"together".equals(clock.playbackStatus(true, 3, true))
+                || !"catch".equals(clock.playbackStatus(true, 8, false)))
+            throw new AssertionError("Internet playback with a wide clock bound");
+        clock.reset(10000 * ms);
+        if (!"checking".equals(clock.playbackStatus(true, 3, true))) throw new AssertionError("Clock reset");
+        System.out.println("Radio delay, internet timing, network changes and late replies passed");
     }
 
     private void checkGroups() throws Exception {
@@ -127,14 +140,17 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
                     || !"Host · Guest".equals(received.title) || !first.group().key.equals(received.key)
                     || !first.group().event.equals(received.event)) throw new AssertionError("Guest folder");
             HostCore.Member listener = first.members.get(0);
-            first.onMsg(listener.conn, new dev.player.huddle.core.Msg("status").put("s", "sync"));
+            for (String status : List.of("sync", "together", "catch")) {
+                first.onMsg(listener.conn, new dev.player.huddle.core.Msg("status").put("s", status));
+                long now = System.nanoTime();
+                if (!status.equals(listener.displayStatus(now))
+                        || !"checking".equals(listener.displayStatus(now + 3_000_000_000L)))
+                    throw new AssertionError("Stale playback report: " + status);
+                first.resync();
+                if (!"checking".equals(listener.displayStatus(now)))
+                    throw new AssertionError("Lost the clock but kept " + status);
+            }
             long now = System.nanoTime();
-            if (!"sync".equals(listener.displayStatus(now))
-                    || !"checking".equals(listener.displayStatus(now + 3_000_000_000L)))
-                throw new AssertionError("A stale report still shows in sync");
-            first.resync();
-            if (!"checking".equals(listener.displayStatus(now)))
-                throw new AssertionError("Lost the clock but kept the sync label");
             long silent = now + 5_000_000_000L;
             for (String status : List.of("loading", "paused", "sync", "wait")) {
                 listener.status = status;
