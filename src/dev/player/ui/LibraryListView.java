@@ -676,7 +676,10 @@ public class LibraryListView extends FrameLayout {
         int b = bucketOf(type);
         if (pending[b].contains(key) || missing[b].contains(key)) return;
         pending[b].add(key);
-        loader.load(key, Math.round(style.artSizeOf(type)), bmp -> deliver(b, key, bmp));
+        loader.load(key, Math.round(style.artSizeOf(type)), new ArtLoader.Droppable() {
+            @Override public void onArt(Bitmap bmp) { deliver(b, key, bmp); }
+            @Override public void dropped() { pending[b].remove(key); } // scrolled past: ask again when shown
+        });
     }
 
     private void deliver(int bucket, Object key, Bitmap bmp) {

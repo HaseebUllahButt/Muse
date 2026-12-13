@@ -33,6 +33,15 @@ public final class ArtLoader {
      */
     public interface Callback { void onArt(Bitmap art); }
 
+    /**
+     * A callback for list rows. When too many loads wait (fast scrolling), the oldest of these are dropped and
+     * get dropped() instead of art, so the row can ask again when it comes back into view.
+     */
+    public interface Droppable extends Callback { void dropped(); }
+
+    /** Loads waiting beyond this are dropped, oldest first. Only loads whose callers are all Droppable go. */
+    private static final int MAX_QUEUED = 32;
+
     private static ArtLoader instance;
 
     private final Context app;
@@ -42,7 +51,7 @@ public final class ArtLoader {
     private final LruCache<String, Boolean> noEmbedded = new LruCache<>(4096);
     /** Key -> time until which it counts as missing (Long.MAX_VALUE = until clear()). */
     private final HashMap<String, Long> missing = new HashMap<>();         // guarded by itself
-    private final HashMap<String, ArrayList<Callback>> pending = new HashMap<>(); // main thread only
+    private final HashMap<String, Load> pending = new HashMap<>(); // main thread only
     /** Callbacks that got null and wait for a download. Main thread only. */
     private final HashMap<String, ArrayList<Callback>> waitingOnline = new HashMap<>();
     private final ArtFetcher fetcher;
@@ -57,7 +66,15 @@ public final class ArtLoader {
             @Override protected int sizeOf(String k, Bitmap b) { return b.getAllocationByteCount(); }
         };
         LinkedBlockingDeque<Runnable> lifo = new LinkedBlockingDeque<Runnable>() {
-            @Override public boolean offer(Runnable r) { return offerFirst(r); }
+            @Override public boolean offer(Runnable r) {
+                offerFirst(r);
+                java.util.Iterator<Runnable> it = descendingIterator();
+                while (size() > MAX_QUEUED && it.hasNext()) {
+                    Runnable old = it.next();
+                    if (old instanceof Load && !((Load) old).keep && remove(old)) ((Load) old).drop();
+                }
+                return true;
+            }
         };
         pool = new ThreadPoolExecutor(2, 2, 20, TimeUnit.SECONDS, lifo, r -> {
             Thread t = new Thread(() -> {
@@ -106,22 +123,52 @@ public final class ArtLoader {
         if (hit != null || knownMissing(k)) { cb.onArt(hit); return; }
         ArrayList<Callback> waiting = waitingOnline.get(k);
         if (waiting != null) { waiting.add(cb); cb.onArt(null); return; }
-        ArrayList<Callback> list = pending.get(k);
-        if (list != null) { list.add(cb); return; }
-        list = new ArrayList<>();
-        list.add(cb);
-        pending.put(k, list);
-        pool.execute(() -> {
+        Load job = pending.get(k);
+        if (job != null) { job.add(cb); return; }
+        job = new Load(s, size, k);
+        job.add(cb);
+        pending.put(k, job);
+        pool.execute(job);
+    }
+
+    /** One waiting art load and everyone who asked for it. */
+    private final class Load implements Runnable {
+        final Song s;
+        final int size;
+        final String k;
+        final ArrayList<Callback> cbs = new ArrayList<>();   // main thread only
+        /** Someone other than a list row asked: never drop this one. */
+        volatile boolean keep;
+
+        Load(Song s, int size, String k) { this.s = s; this.size = size; this.k = k; }
+
+        void add(Callback cb) {
+            cbs.add(cb);
+            if (!(cb instanceof Droppable)) keep = true;
+        }
+
+        /** Taken out of the queue: tell the rows to ask again later. */
+        void drop() {
+            main.post(() -> {
+                if (pending.get(k) != this) return;
+                if (keep) { pool.execute(this); return; } // a keeper joined after the queue let it go
+                pending.remove(k);
+                for (Callback c : cbs) ((Droppable) c).dropped();
+            });
+        }
+
+        @Override public void run() {
             Bitmap b = loadLocal(s, size);
             int plan = b != null ? ArtFetcher.PLAN_NO : fetcher.plan(s);
             if (b == null && plan == ArtFetcher.PLAN_NO) markMissing(k, Long.MAX_VALUE);
             if (b == null && plan == ArtFetcher.PLAN_LATER) markMissing(k, 2 * 60_000);
             main.post(() -> {
-                ArrayList<Callback> cbs = pending.remove(k);
-                if (cbs != null) for (Callback c : cbs) c.onArt(b);
-                if (b == null && plan == ArtFetcher.PLAN_TRY && cbs != null) waitOnline(s, size, k, cbs);
+                if (pending.get(k) != this) return;
+                pending.remove(k);
+                for (Callback c : cbs) c.onArt(b);
+                if (b == null && plan == ArtFetcher.PLAN_TRY) waitOnline(s, size, k, cbs);
             });
-        });
+        }
     }
 
     /** Main thread: keeps the callbacks until the download ends, then calls them again if a cover came. */
