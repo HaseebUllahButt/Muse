@@ -21,6 +21,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public interface Events {
         void onMembersChanged();
+        default void onInternetRequest(Member member, Msg request) {}
         default void onHotspotRequest(Member member) {}
         default void onHotspotRequest(Member member, boolean direct) { onHotspotRequest(member); }
         default void onGuestHotspot(Member member, Msg offer) {}
@@ -39,6 +40,13 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         private String upgradeKey;
         public volatile boolean hotspot;
         private volatile boolean left;
+
+        public synchronized void offerInternet(String addresses, String secret, int attempt) {
+            if (!slow || hotspot) return;
+            upgradeKey = randomToken();
+            conn.send(new Msg("internet").put("addresses", addresses).put("secret", secret)
+                    .put("ticket", upgradeKey).put("attempt", attempt));
+        }
 
         public synchronized void offerHotspot(String ssid, String password, int port, boolean wpa3) {
             upgradeKey = ssid == null ? null : randomToken();
@@ -391,6 +399,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("bye".equals(m.type)) { who.left = true; tickets.remove(who.id, who.token); c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
+            case "internetRequest":
+                if (who.slow && !who.hotspot) events.onInternetRequest(who, m);
+                break;
             case "guestHotspot":
                 if (!who.hotspot && c == who.conn) events.onGuestHotspot(who, m);
                 break;

@@ -427,6 +427,13 @@ public final class Udp {
             if (now - lastIn > IDLE_NS && open) { shut(true); return; }
             long rto = Math.max(150_000_000L, Math.min(2_000_000_000L, srtt + 4 * rttvar));
             for (Seg s : flight.values()) {
+                // A short control message can be the only packet in flight.
+                // Retry once quickly instead of waiting for a bulk data timeout.
+                if (s.tries == 0 && s.p.length < PAYLOAD && flight.size() <= 3
+                        && now - s.sentAt > 65_000_000L) {
+                    resend(s, now);
+                    continue;
+                }
                 if (now - s.sentAt > rto) {
                     if (s.tries > 30) { shut(true); return; }
                     resend(s, now);
@@ -535,6 +542,8 @@ public final class Udp {
 
         @Override public InputStream input() { return in; }
         @Override public OutputStream output() { return out; }
+        @Override public boolean internet() { return true; }
+        @Override public void abort() { shut(true); }
         @Override public void endOutput() { sendFin(); }
         @Override public String peer() { return peer.getAddress().getHostAddress(); }
 

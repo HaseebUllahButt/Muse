@@ -377,6 +377,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // ---- Direct internet link ----
 
     private Udp hostUdp, guestUdp;
+    private String internetSecret;
+    private boolean checkingInternet;
     private volatile List<String> hostCands = new ArrayList<>(), guestCands = new ArrayList<>();
 
     /** Host: opens the port other phones punch through to, and learns our internet address. */
@@ -386,6 +388,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             byte[] secret = new byte[16];
             new java.security.SecureRandom().nextBytes(secret);
             u.setSecret(secret);
+            internetSecret = java.util.Base64.getEncoder().encodeToString(secret);
             u.setAccept(link -> { HostCore h = host; if (h != null) h.acceptLink(link); else link.close(); });
             hostUdp = u;
             publishAddresses(u, true);
@@ -435,7 +438,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
         for (String t : text) {
             int c = t.lastIndexOf(':');
             if (c <= 0) continue;
-            try { out.add(new InetSocketAddress(t.substring(0, c), Integer.parseInt(t.substring(c + 1)))); } catch (Exception ignored) { }
+            String ip = t.substring(0, c);
+            if (ip.length() > 45 || !(ip.contains(":") ? ip.matches("[0-9a-fA-F:.]+")
+                    : ip.matches("[0-9.]+"))) continue;
+            try {
+                InetSocketAddress address = new InetSocketAddress(ip, Integer.parseInt(t.substring(c + 1)));
+                if (address.getPort() != 0 && !address.isUnresolved() && !address.getAddress().isLoopbackAddress()
+                        && !address.getAddress().isMulticastAddress() && !address.getAddress().isAnyLocalAddress()) out.add(address);
+                if (out.size() >= 8) break;
+            } catch (Exception ignored) { }
         }
         return out;
     }
@@ -574,7 +585,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             discovery.scanWifi();
             recovery.wake();
         } else if (role == JOINED) {
-            if (guestUdp != null) publishAddresses(guestUdp, false);
+            if (guest != null && guest.slow()) recoverInternet(guest);
+            else if (guestUdp != null) publishAddresses(guestUdp, false);
             refreshTiming();
         }
     }
@@ -710,6 +722,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             player.setExact(false);
             discovery.setUdp(null, null, null);
             if (hostUdp != null) { hostUdp.close(); hostUdp = null; }
+            internetSecret = null;
             host.close();
             host = null;
             hotspot.close();
@@ -739,7 +752,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         clearFailure();
         offeredSong = null;
         hotspot.close();
-        requestingHotspot = upgrading = directUpgrade = false;
+        checkingInternet = requestingHotspot = upgrading = directUpgrade = false;
         upgradeAttempt++;
         finishRecovery();
         pendingFail = null;
@@ -985,6 +998,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 }
                 checkStart();
                 fire();
+            });
+        }
+
+        @Override public void onInternetRequest(HostCore.Member member, Msg request) {
+            main.post(() -> {
+                Udp u = hostUdp;
+                if (u == null || host == null || !host.members.contains(member) || !member.slow) return;
+                member.offerInternet(String.join(",", hostCands), internetSecret, request.integer("attempt"));
+                connections.execute(() -> {
+                    try { u.punch(addresses(Arrays.asList(request.str("addresses").split(",", 9))), 1800); }
+                    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                });
             });
         }
 
@@ -1287,9 +1312,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (role == HOSTING) {
             if (hotspot.active() || hotspot.usingGuest()) return "Local hotspot";
             if (slowLink()) return "Bluetooth";
+            if (host.members.stream().anyMatch(m -> m.conn.link.internet())) return "Internet";
             return host.members.stream().anyMatch(m -> m.hotspot) ? "Wi-Fi Direct" : "";
         }
         if (role != JOINED || guest == null) return "";
+        if (guest.internet()) return "Internet";
         if (guest.usingHotspot()) return directUpgrade ? "Wi-Fi Direct" : "Local hotspot";
         if (guest.slow()) return "Bluetooth";
         return lastDialer != null ? "Internet" : "192.168.49.1".equals(lastIp) ? "Wi-Fi Direct" : "Wi-Fi";
@@ -1300,10 +1327,37 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return role == JOINED && guest != null && guest.slow();
     }
 
-    boolean findingWifi() { return requestingHotspot || upgrading || hotspot.joining(); }
+    boolean findingWifi() { return checkingInternet || requestingHotspot || upgrading || hotspot.joining(); }
 
     private boolean needsTransfer() {
         return want != null && libraryByKey != null && !ready.containsKey(want.key);
+    }
+
+    // After a network switch the old internet address can no longer reach the host.
+    // Exchange fresh addresses on the approved fallback link, including in a hidden room.
+    private void recoverInternet(GuestCore source) {
+        if (onlyBluetooth || testNoWifi || !source.slow() || findingWifi() || joinedRoom == null) return;
+        Udp u = startGuestUdp();
+        if (u == null) return;
+        checkingInternet = true;
+        int attempt = ++upgradeAttempt;
+        main.postDelayed(() -> {
+            if (guest == source && checkingInternet && attempt == upgradeAttempt)
+                source.requestInternet(String.join(",", guestCands), attempt);
+        }, 300);
+        main.postDelayed(() -> {
+            if (guest == source && checkingInternet && attempt == upgradeAttempt) finishInternet(source, false);
+        }, 3200);
+    }
+
+    private void finishInternet(GuestCore source, boolean connected) {
+        checkingInternet = false;
+        if (connected) {
+            directUpgrade = false;
+            finishHotspot(source, true);
+        } else if (needsTransfer() || offeredSong != null || joinedRoom != null && joinedRoom.pass != null) {
+            fasterWifi();
+        } else fire();
     }
 
     void fasterWifi() { requestWifi(true); }
@@ -1379,7 +1433,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             refreshTiming();
         }
         Log.i(TAG, connected ? "connected via " + connectionName() : "keeping original link");
-        lastMessage = connected ? "" : "Hotspot unavailable. Using " + connectionName() + ".";
+        lastMessage = connected || checkingInternet ? "" : "Using " + connectionName() + ".";
         ensure(want, true);
         ensure(wantNext, false);
         fire();
@@ -1432,7 +1486,33 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 // A working internet link needs no hotspot. On Bluetooth, wait for
                 // the library check before asking Android to join a hotspot.
                 triedFastLink = false;
+                if (restored && guest.slow()) recoverInternet(guest);
                 fire();
+            });
+        }
+
+        @Override public void onInternet(Msg offer) {
+            post(() -> {
+                int attempt = offer.integer("attempt");
+                if (role != JOINED || !checkingInternet || attempt != upgradeAttempt || guestUdp == null) return;
+                Udp u = guestUdp;
+                connections.execute(() -> {
+                    boolean ok = false;
+                    try {
+                        byte[] secret = java.util.Base64.getDecoder().decode(offer.str("secret"));
+                        if (secret.length == 16 && !offer.str("ticket").isEmpty()) {
+                            u.setSecret(secret);
+                            InetSocketAddress peer = u.punch(addresses(Arrays.asList(offer.str("addresses").split(",", 9))), 1100);
+                            if (peer != null) ok = source.upgrade(u.dialer(peer), offer.str("ticket"));
+                        }
+                    } catch (IllegalArgumentException | InterruptedException ignored) { }
+                    boolean connected = ok;
+                    main.post(() -> {
+                        if (guest == source && checkingInternet && attempt == upgradeAttempt)
+                            finishInternet(source, connected);
+                        else if (connected) source.hotspotLost();
+                    });
+                });
             });
         }
 
@@ -1453,8 +1533,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> {
                 if (guest != source) return;
                 refreshTiming();
+                if (source.slow()) recoverInternet(source);
                 finishHotspot(source, false);
-                if (source.slow() && (needsTransfer() || joinedRoom != null && joinedRoom.pass != null)) fasterWifi();
             });
         }
 
@@ -1463,7 +1543,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (role != JOINED && role != JOINING) return;
                 guest = null;
                 hotspot.close();
-                requestingHotspot = upgrading = directUpgrade = false;
+                checkingInternet = requestingHotspot = upgrading = directUpgrade = false;
                 upgradeAttempt++;
                 if (role == JOINING && "lost".equals(why) && pendingFail != null) {   // not a host there: next option
                     Runnable next = pendingFail;

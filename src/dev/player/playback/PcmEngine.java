@@ -485,8 +485,10 @@ final class PcmEngine {
 
         // Start a full track so the playback clock does not stall while the
         // first decoder buffers arrive. The countdown includes these frames.
-        private int musicBuffer;
+        private int musicBuffer, warmFrames;
         private void prefill() {
+            // A cold speaker takes longer to report a reliable first timestamp.
+            warmFrames = eng.wantPlay ? rate / 16 : rate / 4;
             // The regular music queue may hold hundreds of milliseconds of
             // silence. Only shorten it during the synchronized countdown.
             musicBuffer = at.getBufferSizeInFrames();
@@ -512,7 +514,7 @@ final class PcmEngine {
                     long heard = heardFrame(System.nanoTime());
                     // Use the real output clock as soon as it advances. Keep
                     // the longer fallback for phones without audio timestamps.
-                    if (tsFrame >= rate / 16 || (tsFrame < 0 && heard >= rate)) {
+                    if (tsFrame >= warmFrames || (tsFrame < 0 && heard >= rate)) {
                         leadMs = (int) Math.max(0, (written - heard) * 1000L / rate);
                         warm = true;
                     }

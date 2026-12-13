@@ -93,11 +93,11 @@ public final class Conn {
             if (watchdog != null) return;
             watchdog = new Thread(() -> {
                 while (true) {
-                    try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    try { Thread.sleep(500); } catch (InterruptedException e) { return; }
                     long now = System.nanoTime();
                     for (Conn c : watched) {
                         if (c.closed) watched.remove(c);
-                        else if (now - c.lastIn > c.idleNs) { watched.remove(c); c.close(); }
+                        else if (now - c.lastIn > c.idleNs) { watched.remove(c); c.link.abort(); c.close(); }
                     }
                 }
             }, "huddle-idle");

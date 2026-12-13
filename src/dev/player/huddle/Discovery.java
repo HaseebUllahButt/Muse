@@ -89,7 +89,7 @@ public final class Discovery {
     private final Map<String, WifiListing> wifiListings = new HashMap<>();
     private final ArrayDeque<WifiListing> toResolve = new ArrayDeque<>();
     private final ExecutorService checks = Executors.newFixedThreadPool(2);
-    private boolean resolving, scanning, directJoined;
+    private boolean resolving, scanning, directJoined, scanRetried;
     private Runnable pendingSearch;
     private int directAttempt;
     private NsdManager.DiscoveryListener nsdFind;
@@ -132,6 +132,16 @@ public final class Discovery {
                     if (state != android.net.wifi.WifiManager.WIFI_STATE_DISABLED
                             && state != android.net.wifi.WifiManager.WIFI_STATE_ENABLED) return;
                     if (scanning) scanWifi();
+                    if (ownRid != null && !wifiOn()) {
+                        groupAttempt++;
+                        startingGroup = false;
+                        main.removeCallbacks(stayVisible);
+                        groupSsid = groupPass = null;
+                        groupFreq = 0;
+                        p2pService = null;
+                        directDetails.update(null, null, 0);
+                        advertiseWifi();
+                    }
                     main.postDelayed(() -> {
                         if (ownRid != null) advertiseWifi();
                         if (ownRid != null && wifiOn()) {
@@ -212,6 +222,7 @@ public final class Discovery {
             ble.stopScan();
         }
         scanning = true;
+        scanRetried = false;
         recovering = recovery;
         // A new visit must not reuse a previous room's addresses or Bluetooth device.
         if (!recovering) rooms.clear();
@@ -257,6 +268,7 @@ public final class Discovery {
             if (!scanning || rid.equals(ownRid)) return;
             Room r = room(rid);
             if (dev.equals(r.dev)) return; // room() already refreshed its last sighting
+            if (!recovering) rooms.values().removeIf(old -> old != r && dev.equals(old.dev) && old.host == null);
             if (r.dev == null) {
                 Log.i(TAG, "found " + name + " over Bluetooth");
                 if (!recovering && r.host == null) ble.prepare(dev);
@@ -288,7 +300,8 @@ public final class Discovery {
             startBleScan(); // retry a failed scan after Bluetooth comes back or Android lifts a scan limit
             // Android's peer search shares the radio with Bluetooth and can delay
             // opening the private channel. Bluetooth already carries Direct details.
-            if (!recovering && !bluetoothOn()) discoverDirect();
+            if (!recovering && (!bluetoothOn() || rooms.isEmpty() && scanRetried)) discoverDirect();
+            scanRetried = true;
             for (WifiListing listing : wifiListings.values()) verify(listing);
             changed.run();
             main.postDelayed(this, 8000);

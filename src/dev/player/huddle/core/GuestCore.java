@@ -14,6 +14,7 @@ public final class GuestCore implements Conn.Handler {
         /** why: "ended", "removed", "denied", "version", "lost" or "left". */
         void onLeft(String why);
         default void onDirect(String ssid, String pass, int frequency) {}
+        default void onInternet(Msg offer) {}
         default void onHotspot(GuestCore source, Msg offer) {}
         default void onFallback(GuestCore source) {}
         default void onResync() {}
@@ -85,6 +86,12 @@ public final class GuestCore implements Conn.Handler {
         send(new Msg("guestHotspot").put("ssid", ssid).put("password", password).put("wpa3", wpa3));
     }
 
+    public void requestInternet(String addresses, int attempt) {
+        send(new Msg("internetRequest").put("addresses", addresses).put("attempt", attempt));
+    }
+
+    public boolean internet() { Conn c = conn; return c != null && c.link.internet(); }
+
     public void requestHotspot() { requestHotspot(false); }
     public void requestHotspot(boolean direct) {
         send(new Msg("hotspotRequest").put("direct", direct));
@@ -113,7 +120,7 @@ public final class GuestCore implements Conn.Handler {
                 local = path;
                 route++;
                 downloads.keySet().forEach(Link::close);
-                fresh.setIdleLimit(8000);
+                fresh.setIdleLimit(fresh.link.internet() ? 3200 : 4500);
                 resync();
                 fresh.start(this);
                 link = null;
@@ -269,7 +276,7 @@ public final class GuestCore implements Conn.Handler {
                 active.send(new Msg("ping").put("t0", System.nanoTime()));
                 if (backup != null) backup.send(new Msg("ping").put("t0", System.nanoTime()));
                 // Avoid locking every probe to the same Bluetooth radio interval.
-                int wait = burst > 0 ? 85 : 950;
+                int wait = burst > 0 ? (active.link.slow() ? 85 : 40) : active.link.internet() ? 500 : 950;
                 if (burst > 0) burst--;
                 try { probes.wait(wait + java.util.concurrent.ThreadLocalRandom.current().nextInt(48)); }
                 catch (InterruptedException e) { return; }
@@ -282,6 +289,7 @@ public final class GuestCore implements Conn.Handler {
         if (token.isEmpty() && !"wait".equals(m.type) && !"welcome".equals(m.type)
                 && !"bye".equals(m.type) && !"pong".equals(m.type)) return;
         switch (m.type) {
+            case "internet": events.onInternet(m); break;
             case "hotspot": events.onHotspot(this, m); break;
             case "sendFile":
                 if (slow() && OpusFile.audio(m.str("what")) && offered.containsKey(m.str("key")))
@@ -302,7 +310,8 @@ public final class GuestCore implements Conn.Handler {
                 if (session != null && !session.matches(m)) { c.close(); return; }
                 session = new Session(m);
                 // Wi-Fi peers answer every second. Detect a silent route loss before playback drifts.
-                if (dialer == null) c.setIdleLimit(4500);
+                if (c.link.internet()) c.setIdleLimit(3200);
+                else if (dialer == null) c.setIdleLimit(4500);
                 guestAp = m.bool("guestAp");
                 token = m.str("tok");
                 events.onJoined(m.str("room"));

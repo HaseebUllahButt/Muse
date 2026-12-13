@@ -11,6 +11,8 @@ public interface Link {
     InputStream input() throws IOException;
     OutputStream output() throws IOException;
     void close();
+    default void abort() { close(); }
+    default boolean internet() { return false; }
     /** Address text of the other side (an IP for Wi-Fi). */
     String peer();
     /** Tells the other side we sent everything (where the link supports it). */
