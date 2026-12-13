@@ -402,8 +402,18 @@ final class PcmEngine {
 
         void quit() {
             quit = true;
+            // Never started (a stale load): its thread will not free the decoder and speaker, so do it here.
+            if (getState() == State.NEW) { free(); return; }
             synchronized (this) { notifyAll(); }
             interrupt();
+        }
+
+        private void free() {
+            try { dec.stop(); } catch (Exception ignored) { }
+            try { dec.release(); } catch (Exception ignored) { }
+            try { ex.release(); } catch (Exception ignored) { }
+            try { at.pause(); at.flush(); at.release(); } catch (Exception ignored) { }
+            at = null;
         }
 
         int durOf(Song s) { Integer d = durs.get(s); return d == null ? 0 : d; }
@@ -604,11 +614,7 @@ final class PcmEngine {
             } catch (Exception e) {
                 if (!quit) { Log.w(TAG, "feeder", e); failed = true; }
             } finally {
-                try { dec.stop(); } catch (Exception ignored) { }
-                try { dec.release(); } catch (Exception ignored) { }
-                try { ex.release(); } catch (Exception ignored) { }
-                try { at.pause(); at.flush(); at.release(); } catch (Exception ignored) { }
-                at = null;
+                free();
             }
         }
 
