@@ -9,14 +9,33 @@ import android.media.AudioManager;
 final class Latency {
     private final AudioManager audio;
     private final SharedPreferences prefs;
+    /** Asking Android for outputs is slow and follow() needs this many times a second. Keep the last answer. */
+    private volatile String cached;
+    private volatile long cachedAt;
+    private volatile int changes;
 
     Latency(Context c) {
         audio = c.getSystemService(AudioManager.class);
         prefs = c.getSharedPreferences("huddle_latency", Context.MODE_PRIVATE);
+        audio.registerAudioDeviceCallback(new android.media.AudioDeviceCallback() {
+            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { changes++; cached = null; }
+            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { changes++; cached = null; }
+        }, new android.os.Handler(android.os.Looper.getMainLooper()));
     }
 
     /** Stable id of the current output, for example "bt:Buds Pro". */
     String outputId() {
+        // Recheck now and then too: the song can move to a new output a moment after it is plugged in.
+        String id = cached;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (id != null && now - cachedAt < 5000) return id;
+        int seen = changes;
+        id = findOutput();
+        if (seen == changes) { cachedAt = now; cached = id; }
+        return id;
+    }
+
+    private String findOutput() {
         AudioDeviceInfo routed = dev.player.playback.Player.get().speakerOutput();
         AudioDeviceInfo[] outs = routed == null ? audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 : new AudioDeviceInfo[] { routed };

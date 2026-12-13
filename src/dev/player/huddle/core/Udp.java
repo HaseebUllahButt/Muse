@@ -58,6 +58,7 @@ public final class Udp {
     private volatile boolean closed;
     private final ConcurrentHashMap<String, InetSocketAddress> stunReplies = new ConcurrentHashMap<>();
     private volatile InetSocketAddress punched;
+    private volatile Thread ticker;
 
     public Udp() throws SocketException { this(new DatagramSocket(null)); }
 
@@ -72,6 +73,7 @@ public final class Udp {
         r.start();
         Thread t = new Thread(this::tickLoop, "huddle-udp-tick");
         t.setDaemon(true);
+        ticker = t;
         t.start();
     }
 
@@ -87,6 +89,7 @@ public final class Udp {
         closed = true;
         for (Stream s : streams.values()) s.shut(false);
         sock.close();
+        wakeTick();
     }
 
     // ---- Public address (STUN, RFC 5389 binding request) ----
@@ -197,6 +200,7 @@ public final class Udp {
         long id = rnd.nextLong();
         Stream s = new Stream(id, to);
         streams.put(id, s);
+        wakeTick();
         allowed.add(to);
         long end = System.currentTimeMillis() + timeoutMs;
         byte[] p = packet(SYN, id, 0, secret, 0, secret.length);
@@ -274,6 +278,7 @@ public final class Udp {
                         s = new Stream(id, from);
                         s.open = true;
                         streams.put(id, s);
+                        wakeTick();
                         Accept a = accept;
                         if (a != null) { Stream fs = s; new Thread(() -> a.on(fs), "huddle-udp-accept").start(); }
                         else { streams.remove(id); break; }
@@ -296,10 +301,22 @@ public final class Udp {
         }
     }
 
+    /** A new stream or reset needs the timer now, not after its idle nap. */
+    private void wakeTick() {
+        Thread t = ticker;
+        if (t != null) java.util.concurrent.locks.LockSupport.unpark(t);
+    }
+
     private void tickLoop() {
         long lastKeep = 0;
         while (!closed) {
-            try { Thread.sleep(10); } catch (InterruptedException e) { return; }
+            // Nothing open: nap about 1 s instead of waking 100 times a second. Keep-alives still go every 4 s.
+            if (streams.isEmpty() && resets.isEmpty()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000_000L);
+                if (Thread.interrupted()) return;
+            } else {
+                try { Thread.sleep(10); } catch (InterruptedException e) { return; }
+            }
             Runnable reset;
             while ((reset = resets.poll()) != null) reset.run();
             long now = System.nanoTime();
@@ -521,6 +538,7 @@ public final class Udp {
                 byte[] p = packet(RST, id, 0, null, 0, 0);
                 InetSocketAddress target = peer;
                 resets.add(() -> send(p, p.length, target));
+                wakeTick();
             }
         }
 

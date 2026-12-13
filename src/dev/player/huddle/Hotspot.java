@@ -34,6 +34,12 @@ import java.util.function.Consumer;
 final class Hotspot {
     private static final String TAG = "HuddleSpot";
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** A hung Wi-Fi service can block these calls for many seconds. Keep them off the main thread, in order. */
+    private static final java.util.concurrent.ExecutorService WIFI = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "huddle-spot");
+        t.setDaemon(true);
+        return t;
+    });
     private final WifiManager wifi;
     private final ConnectivityManager cm;
     private final ArrayList<Consumer<SoftApConfiguration>> pending = new ArrayList<>();
@@ -93,7 +99,7 @@ final class Hotspot {
         int id = ++generation;
         starting = new WifiManager.LocalOnlyHotspotCallback() {
             @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
-                if (generation != id || starting != this) { r.close(); return; }
+                if (generation != id || starting != this) { WIFI.execute(r::close); return; }
                 reservation = r;
                 starting = null;
                 Log.i(TAG, "local hotspot ready");
@@ -111,8 +117,10 @@ final class Hotspot {
         };
         WifiManager.LocalOnlyHotspotCallback callback = starting;
         main.postDelayed(() -> callback.onFailed(-1), 10000);
-        try { wifi.startLocalOnlyHotspot(callback, main); }
-        catch (RuntimeException e) { callback.onFailed(-2); }
+        WIFI.execute(() -> {
+            try { wifi.startLocalOnlyHotspot(callback, main); }
+            catch (RuntimeException e) { main.post(() -> callback.onFailed(-2)); }
+        });
     }
 
     // Only the Wi-Fi roles change. The room owner still serves the song and clock.
@@ -236,6 +244,7 @@ final class Hotspot {
 
     @SuppressLint("MissingPermission")
     private void requestNetwork(Msg offer) {
+        ConnectivityManager.NetworkCallback callback = joining;
         try {
             WifiNetworkSpecifier.Builder spec = new WifiNetworkSpecifier.Builder().setSsid(offer.str("ssid"));
             if (offer.bool("wpa3")) spec.setWpa3Passphrase(offer.str("password"));
@@ -244,14 +253,16 @@ final class Hotspot {
                     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .setNetworkSpecifier(spec.build()).build();
-            ConnectivityManager.NetworkCallback callback = joining;
-            cm.requestNetwork(req, callback, main, 55000);
+            WIFI.execute(() -> {
+                try { cm.requestNetwork(req, callback, main, 55000); }
+                catch (RuntimeException e) { main.post(callback::onUnavailable); }
+            });
             // An available network without a usable gateway never triggers the
             // system timeout. Do not leave the song waiting in that case.
             main.postDelayed(() -> {
                 if (joining == callback && !connected) callback.onUnavailable();
             }, 60000);
-        } catch (RuntimeException e) { joining.onUnavailable(); }
+        } catch (RuntimeException e) { callback.onUnavailable(); }
     }
 
     private void releaseNetwork() {
@@ -260,14 +271,20 @@ final class Hotspot {
         upgraded = false;
         joining = null;
         connected = false;
-        if (cb != null) try { cm.unregisterNetworkCallback(cb); } catch (RuntimeException ignored) {}
+        if (cb != null) WIFI.execute(() -> {
+            try { cm.unregisterNetworkCallback(cb); } catch (RuntimeException ignored) {}
+        });
     }
 
     void close() {
         generation++;
         pending.clear();
         starting = null;
-        if (reservation != null) { reservation.close(); reservation = null; }
+        if (reservation != null) {
+            WifiManager.LocalOnlyHotspotReservation r = reservation;
+            reservation = null;
+            WIFI.execute(r::close);
+        }
         releaseNetwork();
     }
 }
