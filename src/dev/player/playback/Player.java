@@ -52,14 +52,15 @@ public final class Player implements Engine.Callback {
     }
 
     private static final String TAG = "Player";
-    private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 5000, SEEK_TICK_MS = 200, PROGRESS_MS = 1000;
+    private static final int RESTART_MS = 3000, SAVE_EVERY_MS = 30000, SEEK_TICK_MS = 200, PROGRESS_MS = 1000;
     /** A song counts as played after half its length or this long, whichever comes first. */
     private static final int PLAYED_MS = 30000, TRANSITION_KEEP_MS = 10000;
     private static Player instance;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final SharedPreferences prefs, settings;
+    /** prefs holds the queue; place holds only the index and position, saved often (a small file to rewrite). */
+    private final SharedPreferences prefs, place, settings;
     private final AudioManager audio;
     private final Engine engine;
     private final int sessionId;
@@ -99,6 +100,7 @@ public final class Player implements Engine.Callback {
     private Player(Context c) {
         app = c.getApplicationContext();
         prefs = app.getSharedPreferences("player", Context.MODE_PRIVATE);
+        place = app.getSharedPreferences("player_place", Context.MODE_PRIVATE);
         audio = app.getSystemService(AudioManager.class);
         int sid = audio.generateAudioSessionId();
         sessionId = sid > 0 ? sid : 0;
@@ -854,20 +856,21 @@ public final class Player implements Engine.Callback {
         final ArrayList<Song> order = q.shuffle ? new ArrayList<>(q.order) : null;
         final int index = q.index, pos = getPosition(), repeat = q.repeat, cat = category;
         final boolean shuffle = q.shuffle;
-        SAVE.execute(() -> prefs.edit()
-                .putString("original", ids(original))
-                .putString("order", order != null ? ids(order) : "")
-                .putInt("index", index)
-                .putInt("pos", pos)
-                .putBoolean("shuffle", shuffle)
-                .putInt("repeat", repeat)
-                .putInt("category", cat)
-                .apply());
+        SAVE.execute(() -> {
+            place.edit().putInt("index", index).putInt("pos", pos).apply();
+            prefs.edit()
+                    .putString("original", ids(original))
+                    .putString("order", order != null ? ids(order) : "")
+                    .putBoolean("shuffle", shuffle)
+                    .putInt("repeat", repeat)
+                    .putInt("category", cat)
+                    .apply();
+        });
     }
 
     private void savePosition() {
         final int index = q.index, pos = getPosition();
-        SAVE.execute(() -> prefs.edit().putInt("index", index).putInt("pos", pos).apply());
+        SAVE.execute(() -> place.edit().putInt("index", index).putInt("pos", pos).apply());
     }
 
     /** Called after each library load; restores the last session once, paused. */
@@ -890,10 +893,12 @@ public final class Player implements Engine.Callback {
         }
         q.repeat = prefs.getInt("repeat", REPEAT_OFF);
         category = prefs.getInt("category", CATEGORY_ALBUM);
-        q.index = Math.max(0, Math.min(prefs.getInt("index", 0), q.order.size() - 1));
+        // Older versions saved the place with the queue: read it from there once.
+        SharedPreferences at = place.contains("index") ? place : prefs;
+        q.index = Math.max(0, Math.min(at.getInt("index", 0), q.order.size() - 1));
         fireQueue();
         fireModes();
-        open(false, prefs.getInt("pos", 0), 0);
+        open(false, at.getInt("pos", 0), 0);
         Log.i(TAG, "restored " + q.order.size() + " songs at " + q.index);
     }
 
