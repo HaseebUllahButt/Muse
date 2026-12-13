@@ -45,6 +45,9 @@ public final class Library {
     /** Songs being deleted (Undo still possible): left out of every scan. */
     private static final Set<Long> pendingDelete = java.util.Collections.synchronizedSet(new HashSet<>());
     private boolean scannedWithPermission;
+    /** Callbacks of the scan now running, and whether it could read music. Main thread only. */
+    private ArrayList<Runnable> running;
+    private boolean runningPermitted;
     private Context app;
     private ContentObserver observer;
     private final Runnable rescan = () -> { if (loaded && app != null && hasPermission(app)) start(app, null); };
@@ -81,7 +84,10 @@ public final class Library {
 
     /** Loads once; runs done (may be null) on the main thread when ready. */
     public void load(Context c, Runnable done) {
-        if (loaded && !loading && (scannedWithPermission || !hasPermission(c))) { if (done != null) main.post(done); return; }
+        boolean permitted = hasPermission(c);
+        // A scan already running gives the same result, so wait for it instead of starting a second one.
+        if (loading && (runningPermitted || !permitted)) { if (done != null) running.add(done); return; }
+        if (loaded && !loading && (scannedWithPermission || !permitted)) { if (done != null) main.post(done); return; }
         start(c, done);
     }
 
@@ -137,7 +143,7 @@ public final class Library {
     /** Goes up by one after every finished scan, so views can tell if their data is stale. */
     public int version() { return version; }
 
-    /** Songs left out by the short-song and excluded-folder settings in the last scan. */
+    /** Songs left out in the last scan: short songs, excluded folders, voice notes and call recordings. */
     public int hiddenCount() { return hidden; }
 
     /** Adds a callback run on the main thread after every (re)load. */
@@ -227,6 +233,8 @@ public final class Library {
         // A reload requested during this query needs the results of the next query.
         ArrayList<Runnable> callbacks = new ArrayList<>(waiting);
         waiting.clear();
+        running = callbacks;
+        runningPermitted = hasPermission(appCtx);
         Thread t = new Thread(() -> {
             Scan scan = scan(appCtx);
             main.post(() -> publish(scan, callbacks));
@@ -311,6 +319,7 @@ public final class Library {
         int hidden = 0;
         if (hasPermission(c)) {
             long renameSince = SongRename.since(c);
+            Set<Long> queued = renameSince == Long.MAX_VALUE ? Collections.emptySet() : SongRename.queued(c);
             String[] cols = {
                 MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
                 MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.GENRE,
@@ -327,11 +336,13 @@ public final class Library {
                     all.ensureCapacity(q.getCount());
                     while (q.moveToNext()) {
                         String path = q.getString(10);
-                        if (!MusicFolders.insideAny(path, chosen) || MusicFolders.isJunk(path)) continue;
+                        if (!MusicFolders.insideAny(path, chosen)) continue;
+                        if (MusicFolders.isJunk(path)) { hidden++; continue; }
                         Song s = readSong(q, path);
                         if (pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }
-                        if (s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))) {
+                        if (s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))
+                                && SongRename.allowed(s, q.getString(1), q.getString(2), queued)) {
                             String renamed = SongRename.apply(c, s, q.getString(19));
                             if (!path.equals(renamed)) s = readSong(q, renamed);
                         }

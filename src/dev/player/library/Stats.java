@@ -19,6 +19,10 @@ public final class Stats {
 
     /** Most pairs kept; the weakest are dropped beyond this. */
     private static final int MAX_PAIRS = 4000;
+    /** Liked ids, newest first, kept until a like changes; the home page reads it on every refresh. */
+    private List<Long> liked;
+    /** Number of pairs, counted once and then kept up to date, so a song change does not copy them all. */
+    private int pairCount = -1;
 
     private Stats(Context c) {
         p = c.getApplicationContext().getSharedPreferences("stats", Context.MODE_PRIVATE);
@@ -58,11 +62,15 @@ public final class Stats {
         if (liked == isLiked(songId)) return;
         if (liked) p.edit().putLong("k" + songId, System.currentTimeMillis()).apply();
         else p.edit().remove("k" + songId).apply();
+        synchronized (this) { this.liked = null; }
         changed();
     }
 
     /** Liked song ids, newest like first. */
-    public List<Long> liked() { return top('k', Integer.MAX_VALUE); }
+    public synchronized List<Long> liked() {
+        if (liked == null) liked = Collections.unmodifiableList(top('k', Integer.MAX_VALUE));
+        return liked;
+    }
 
     // ---- song to song transitions (for suggested mixes) ----
 
@@ -70,15 +78,18 @@ public final class Stats {
      * Records that toId played right after fromId. listened = the first song played past half (or 30 s) and the
      * second was not skipped within 10 s; a skip weakens the pair instead. Songs outside the library are ignored.
      */
-    public void onTransition(long fromId, long toId, boolean listened) {
+    public synchronized void onTransition(long fromId, long toId, boolean listened) {
         if (fromId < 0 || toId < 0 || fromId == toId) return;
         long now = System.currentTimeMillis();
         String k = fromId + ">" + toId;
         double w = decayed(pairs.getString(k, null), now) + (listened ? 1.0 : -0.5);
+        if (pairCount < 0) pairCount = pairs.getAll().size();
+        boolean had = pairs.contains(k);
         SharedPreferences.Editor e = pairs.edit();
-        if (w <= 0.05) e.remove(k); else e.putString(k, w + "@" + now);
+        if (w <= 0.05) { e.remove(k); if (had) pairCount--; }
+        else { e.putString(k, w + "@" + now); if (!had) pairCount++; }
         e.apply();
-        if (listened && pairs.getAll().size() > MAX_PAIRS) prune(now);
+        if (listened && pairCount > MAX_PAIRS) prune(now);
     }
 
     /** Current weights: from -> (to -> decayed weight). */
@@ -134,6 +145,7 @@ public final class Stats {
         SharedPreferences.Editor ed = pairs.edit();
         for (int i = 0; i < all.size() - MAX_PAIRS * 3 / 4; i++) ed.remove(all.get(i).getKey());
         ed.apply();
+        pairCount = Math.min(all.size(), MAX_PAIRS * 3 / 4);
     }
 
     /** Song ids, highest play count first. */

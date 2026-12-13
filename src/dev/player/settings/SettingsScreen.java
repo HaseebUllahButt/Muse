@@ -105,7 +105,7 @@ public class SettingsScreen extends PanelFrame {
         sep(card);
         switchRow(card, "Lyrics from the internet", "Find timed lyrics online", Prefs.LYRICS_ONLINE, true);
         sep(card);
-        switchRow(card, "Covers from the internet", "Find missing covers online", Prefs.ART_ONLINE, true);
+        switchRow(card, "Covers from the internet", "Find missing covers online over Wi-Fi", Prefs.ART_ONLINE, true);
         sep(card);
         switchRow(card, "Keep screen on", "While the player is open", Prefs.KEEP_SCREEN_ON, false);
 
@@ -399,7 +399,8 @@ public class SettingsScreen extends PanelFrame {
             il.rightMargin = Ui.dpi(14);
             r.addView(iv, il);
             TextView t = new TextView(getContext());
-            t.setText(path.replaceFirst("^/storage/emulated/0", "Phone"));
+            String root = dev.player.library.MusicFolders.primaryRoot();
+            t.setText(dev.player.library.MusicFolders.inside(path, root) ? "Phone" + path.substring(root.length()) : path);
             t.setTextColor(Ui.TEXT_PRIMARY);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             t.setSingleLine(true);

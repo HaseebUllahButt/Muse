@@ -55,6 +55,8 @@ final class LibraryActions {
     private static final long UNDO_MS = 4000;
 
     private static WeakReference<LibraryPages> owner = new WeakReference<>(null);
+    /** Leftovers are from a run that ended early. A screen rebuild in this run must not cut a live Undo short. */
+    private static boolean leftoversChecked;
 
     private final Context c;
     private final LibraryPages pages;
@@ -274,6 +276,8 @@ final class LibraryActions {
     }
 
     private void commitLeftovers() {
+        if (leftoversChecked) return;
+        leftoversChecked = true;
         Set<String> set = prefs().getStringSet("trash", null);
         if (set == null || set.isEmpty() || !Environment.isExternalStorageManager()) return;
         ArrayList<String[]> moved = new ArrayList<>();

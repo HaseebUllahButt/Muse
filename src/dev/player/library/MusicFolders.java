@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.net.Uri;
+import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.util.Log;
 
@@ -123,6 +124,23 @@ public final class MusicFolders {
         Library.get().reload(c, null);
     }
 
+    private static String primary;
+
+    /** Phone storage for this user: /storage/emulated/0, or another number in a work profile or private space. */
+    public static String primaryRoot() {
+        String p = primary;
+        if (p != null) return p;
+        try {
+            java.io.File f = Environment.getExternalStorageDirectory();
+            p = f == null ? null : f.getAbsolutePath();
+        } catch (RuntimeException e) {
+            p = null; // laptop tests run without Android
+        }
+        if (p == null || p.isEmpty()) p = "/storage/emulated/0";
+        primary = p;
+        return p;
+    }
+
     /**
      * "primary:Music/x" -> /storage/emulated/0/Music/x, "1234-ABCD:dir" -> /storage/1234-ABCD/dir, "primary:" -> the
      * storage root. Null for ids that are not a volume path.
@@ -134,8 +152,8 @@ public final class MusicFolders {
         String vol = docId.substring(0, colon), rel = docId.substring(colon + 1);
         if (rel.contains("..") || rel.startsWith("/")) return null;
         String base;
-        if ("primary".equalsIgnoreCase(vol)) base = "/storage/emulated/0";
-        else if ("home".equalsIgnoreCase(vol)) base = "/storage/emulated/0/Documents";
+        if ("primary".equalsIgnoreCase(vol)) base = primaryRoot();
+        else if ("home".equalsIgnoreCase(vol)) base = primaryRoot() + "/Documents";
         else if (vol.matches("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8,16}")) base = "/storage/" + vol;
         else return null;
         while (rel.startsWith("/")) rel = rel.substring(1);
@@ -156,39 +174,39 @@ public final class MusicFolders {
         return false;
     }
 
+    // Recorder and chat app name formats only: a number follows the word, so "Call Me Maybe" or "Recording Angel" stay.
     private static final Pattern RECORDING = Pattern.compile(
-            "(rec|call|voice)([ _-]?[0-9]|[_-]).*|"
-            + "(recording|call recording|call with|call from|voice note|voice message|voice recording).*");
-    private static final String[] JUNK_FOLDERS = {"whatsapp", "voice notes", "voicenotes", "voice_notes", "recordings",
-            "call", "calls", "telegram audio"};
+            "(aud|ptt|vid)-[0-9]{4}.*|"
+            + "(rec|call|voice|recording)[ _-]?[0-9].*|"
+            + "voice[ _-]?(note|message|recording)s?[ _-]?[0-9].*|"
+            + "call recording.*|(call with|call from) .*[0-9]{4}.*");
+    // Folders that recorder and chat apps make for voice notes and calls. Other folder names never hide songs.
+    private static final String[] JUNK_FOLDERS = {"voice notes", "voicenotes", "voice_notes", "whatsapp voice notes",
+            "voice recordings", "sound_recorder", "call_rec"};
 
     /**
-     * True for files that are never music: voice notes, call and screen recordings, chat audio. Checks the file
-     * name start (AUD-, PTT-, REC, Call, Voice, VID-) and every folder name on the path.
+     * True for files that are never music: voice notes, call recordings and chat audio, judged by recorder name
+     * formats (AUD-2024..., PTT-2024..., REC_2024..., Call_0300...) and recorder folders.
      */
     public static boolean isJunk(String path) {
         if (path == null) return true;
         String lower = path.toLowerCase(java.util.Locale.ROOT);
         int slash = lower.lastIndexOf('/');
-        String name = lower.substring(slash + 1);
-        if (name.startsWith("aud-") || name.startsWith("ptt-") || name.startsWith("vid-")) return true;
-        // recorder-style names only, so songs like "Reckless" or "Call Me Maybe" stay
-        if (RECORDING.matcher(name).matches()) return true;
+        if (RECORDING.matcher(lower.substring(slash + 1)).matches()) return true;
         String[] parts = lower.substring(0, Math.max(0, slash)).split("/");
         for (String part : parts) {
             if (part.isEmpty()) continue;
-            if (part.contains("whatsapp") || part.contains("telegram audio")) return true;
             for (String j : JUNK_FOLDERS) if (part.equals(j)) return true;
-            if (part.startsWith("call recording") || part.startsWith("voice recorder") || part.equals("voice recordings"))
-                return true;
+            if (part.startsWith("call recording") || part.startsWith("voice recorder")) return true;
         }
         return false;
     }
 
     /** Short label for a folder path: "Music", "Music/Urdu", "SD card/Songs". */
     public static String label(String path) {
-        if (path.equals("/storage/emulated/0")) return "Phone storage";
-        if (path.startsWith("/storage/emulated/0/")) return path.substring("/storage/emulated/0/".length());
+        String root = primaryRoot();
+        if (path.equals(root)) return "Phone storage";
+        if (path.startsWith(root + "/")) return path.substring(root.length() + 1);
         if (path.startsWith("/storage/")) {
             String rest = path.substring("/storage/".length());
             int s = rest.indexOf('/');

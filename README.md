@@ -24,8 +24,9 @@ in **Library**. Muse checks each selected folder and its subfolders. You can als
 use **Settings → Library → Rescan music folders**.
 
 With **All files access**, Muse renames new music files in the selected folders
-to `Title ｜ Artist` and keeps the original extension. It skips name conflicts and
-songs with an unknown artist. This does not change the audio.
+to `Title ｜ Artist` and keeps the original extension. It skips name conflicts,
+songs without title and artist tags, and songs in the play queue. This does not
+change the audio.
 
 ## Adjust the sound
 
@@ -46,7 +47,8 @@ When only line times are available, Muse estimates the word times within each li
 Songs without timing do not show lyrics.
 
 Local playback works offline. Online features such as cover art and lyrics
-can send song and artist names to external services.
+can send song and artist names to external services. Missing covers download
+only on Wi-Fi, never on mobile data.
 
 ## Listen together with Huddle
 

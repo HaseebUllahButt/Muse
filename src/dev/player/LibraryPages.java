@@ -864,7 +864,7 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
         }
         if (lib.songs().isEmpty()) {
             String msg = lib.hiddenCount() > 0
-                    ? lib.hiddenCount() + " songs are hidden by Library settings."
+                    ? lib.hiddenCount() + " songs are hidden: too short, in a left-out folder, or voice and call recordings."
                     : "Your music folders have no songs yet. Add another folder, or copy songs into them.";
             h.setMessage(Icons.SONG, "No music found", msg, "Music folders", () -> push(newPage(SETTINGS, null)));
             return;
@@ -1470,9 +1470,8 @@ public class LibraryPages extends FrameLayout implements Player.Listener {
     private static String count(int n) { return n + (n == 1 ? " song" : " songs"); }
 
     private static String shortPath(String path) {
-        String p = path;
-        if (p.startsWith("/storage/emulated/0")) p = "Phone" + p.substring("/storage/emulated/0".length());
-        return p;
+        String root = MusicFolders.primaryRoot();
+        return MusicFolders.inside(path, root) ? "Phone" + path.substring(root.length()) : path;
     }
 
     /** "1h 20m" or "45 min" for a list of songs. */
