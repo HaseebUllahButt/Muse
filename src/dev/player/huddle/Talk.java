@@ -13,6 +13,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.widget.Toast;
 
+import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.Voice;
 import dev.player.huddle.core.VoiceMix;
 import dev.player.playback.Player;
@@ -115,9 +117,11 @@ final class Talk {
     synchronized void receive(Object source, int id, String name, short[] pcm) {
         if (source != room || name.isEmpty()) return;
         if (mix == null) {
-            VoiceMix session = new VoiceMix();
+            boolean internet = source instanceof GuestCore guest ? guest.internet()
+                    : ((HostCore) source).members.stream().anyMatch(m -> m.conn.link.internet());
+            VoiceMix session = new VoiceMix(internet);
             mix = session;
-            output.execute(() -> play(session));
+            output.execute(() -> play(session, internet));
         }
         mix.offer(id, name, pcm, SystemClock.elapsedRealtime());
     }
@@ -129,7 +133,7 @@ final class Talk {
         return name;
     }
 
-    private void play(VoiceMix session) {
+    private void play(VoiceMix session, boolean internet) {
         AudioTrack track = null;
         try {
             if (mix != session) return;
@@ -150,6 +154,7 @@ final class Talk {
             // One frame of lead absorbs jitter. Do not fill a large hardware buffer
             // with silence between the first two packets while the mic starts.
             track.write(frame, 0, frame.length);
+            if (internet) SystemClock.sleep(80);
             long due = SystemClock.elapsedRealtime();
             while (mix == session) {
                 String name = next(session, frame);

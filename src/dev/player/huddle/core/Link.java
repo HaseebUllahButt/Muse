@@ -15,13 +15,18 @@ public interface Link {
     default boolean internet() { return false; }
     /** Address text of the other side (an IP for Wi-Fi). */
     String peer();
+    default byte[] inviteKey() { return null; }
+    default boolean invited() { return false; }
     /** Tells the other side we sent everything (where the link supports it). */
     default void endOutput() throws IOException { }
     /** True for slow links (Bluetooth): ask for small song copies. */
     default boolean slow() { return false; }
 
     /** Opens a new link to the same place, for file transfers. */
-    interface Dialer { Link dial() throws IOException; }
+    interface Dialer {
+        Link dial() throws IOException;
+        default Link transfer() throws IOException { return dial(); }
+    }
 
     /** A Wi-Fi (TCP) link. */
     final class Tcp implements Link {

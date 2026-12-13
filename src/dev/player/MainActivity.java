@@ -55,7 +55,10 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(Intent intent) {
-        if (intent.hasExtra("music_tab")) screen.selectTab(intent.getIntExtra("music_tab", 1));
+        if (intent.getData() != null && intent.getIntExtra("music_tab", -1) == dev.player.ui.TabBar.HUDDLE) {
+            startActivity(new Intent(this, dev.player.huddle.HuddleActivity.class).setData(intent.getData()));
+            intent.setData(null);
+        } else if (intent.hasExtra("music_tab")) screen.selectTab(intent.getIntExtra("music_tab", 1));
     }
 
     @Override protected void onDestroy() {

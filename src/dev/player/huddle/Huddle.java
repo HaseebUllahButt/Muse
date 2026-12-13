@@ -88,6 +88,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private String room = "", lastMessage = "";
     // host
     private volatile HostCore host;
+    private final List<RemoteInvite> invites = new ArrayList<>();
+    private RemoteInvite remoteInvite;
     private HuddleHistory history;
     private final java.util.concurrent.ConcurrentHashMap<String, Song> served = new java.util.concurrent.ConcurrentHashMap<>();     // key -> song we can send
     private volatile String hostKey;
@@ -317,7 +319,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (role != IDLE || myName().isEmpty()) return;
         try {
             String rid = UUID.randomUUID().toString().substring(0, 8);
-            host = new HostCore(myName(), rid, this::findFile, hostEvents, deviceId());
+            host = new HostCore(myName(), rid, (Files.StreamingSource) this::findFile, hostEvents, deviceId());
             room = myName();
             loadIndex();
             role = HOSTING;
@@ -520,6 +522,43 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }, direct ? 6200 : 1850);
     }
 
+    void invite(java.util.function.Consumer<String> ready) {
+        if (role != HOSTING || hidden()) return;
+        invites.removeIf(RemoteInvite::expired);
+        if (invites.size() >= HostCore.MAX_MEMBERS) {
+            lastMessage = "All invite slots are in use.";
+            fire();
+            return;
+        }
+        RemoteInvite invite = new RemoteInvite(app, host, null);
+        invites.add(invite);
+        invite.publish(link -> main.post(() -> {
+            if (!invites.contains(invite)) return;
+            if (link == null) {
+                invites.remove(invite);
+                lastMessage = "Could not create an invite. Check your internet connection.";
+            } else if (!hidden()) {
+                lastMessage = "";
+                ready.accept(link);
+            }
+            fire();
+        }));
+    }
+
+    void joinInvite(String key) {
+        if (role != IDLE || myName().isEmpty()) return;
+        discovery.stopScan();
+        loadIndex();
+        role = JOINING;
+        room = "remote Huddle";
+        lastMessage = "";
+        remoteInvite = new RemoteInvite(app, null, key);
+        fire();
+        connect("Internet", 0, remoteInvite, () -> failJoin(remoteInvite.expired()
+                ? "This invite expired or another phone used it."
+                : "Could not reach this Huddle. Check the internet connection on both phones."));
+    }
+
     /** Joins by address, for tests: "192.168.1.5:47820". */
     public void joinAddress(String hostPort) {
         if (role != IDLE) return;
@@ -655,6 +694,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (recovery != this || guest != null || role != JOINING) return;
             long now = android.os.SystemClock.elapsedRealtime();
             attempts++;
+            if (remoteInvite != null && remoteInvite.expired()) {
+                failJoin("The remote Huddle ended. Ask for a new invite.");
+                return;
+            }
             if (target == null || onlyBluetooth || testNoWifi) {
                 dial(originalIp, originalPort, originalDialer);
                 return;
@@ -742,6 +785,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (hostUdp != null) { hostUdp.close(); hostUdp = null; }
             internetSecret = null;
             host.close();
+            for (RemoteInvite invite : invites) invite.close();
+            invites.clear();
             host = null;
             hotspot.close();
             discovery.stopAdvertise();
@@ -767,6 +812,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void endGuest() {
+        if (remoteInvite != null) remoteInvite.close();
+        remoteInvite = null;
         verifyPosition = false;
         clearFailure();
         offeredSong = null;
@@ -818,6 +865,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public void allow(HostCore.Member m) {
         HostCore active = host;
         if (role != HOSTING || active.hidden() || !active.waiting.contains(m)) return;
+        if (m.conn.link.invited()) { work.execute(() -> active.allow(m)); return; }
         java.util.Set<String> t = new HashSet<>(trusted());
         t.add(m.id);
         prefs.edit().putStringSet("trusted", t).apply();
@@ -1070,7 +1118,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 HostCore active = host;
                 if (role != HOSTING || active.hidden() || !active.waiting.contains(m)) return;
-                if (!askFirst() || trusted().contains(m.id)) { work.execute(() -> active.allow(m)); return; }
+                if (!m.conn.link.invited() && (!askFirst() || trusted().contains(m.id))) { work.execute(() -> active.allow(m)); return; }
                 HuddleService.ask(app, m.name);
                 fire();
             });
@@ -1278,7 +1326,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     /** Called on the file link's worker, never on the playback or control thread. */
-    private File shareFile(Song s, String what, java.util.function.BooleanSupplier cancelled) {
+    private File shareFile(Song s, String what, Files.Stream stream, java.util.function.BooleanSupplier cancelled) {
         if ("lrc".equals(what)) return Lyrics.forSharing(app, s);
         if (!OpusFile.audio(what)) return null;
         File src = new File(s.path);
@@ -1291,7 +1339,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (OpusFile.hasHeader(dest)) return dest;
         var task = new java.util.concurrent.FutureTask<Boolean>(() -> {
             if (OpusFile.hasHeader(dest)) return true;
-            if (!Transcode.toOpus(src, dest, rate, cancelled) || !OpusFile.hasHeader(dest)) return false;
+            long estimate = s.duration * (long) rate / 8000;
+            if (!Transcode.toOpus(src, dest, rate, cancelled, stream == null ? null :
+                    part -> stream.start(part, estimate, cancelled)) || !OpusFile.hasHeader(dest)) return false;
             Log.i(TAG, "Opus ready: " + src.length() + " to " + dest.length() + " bytes at " + rate);
             trimCache();
             return true;
@@ -1344,9 +1394,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
     @Override public void onQueueChanged() { if (role == HOSTING) announceNext(); }
 
     /** Files other phones may ask for: the songs we announced, and their lyrics files. */
-    private File findFile(String key, String what) {
+    private File findFile(String key, String what, Files.Stream stream) {
         Song s = served.get(key);
-        return s == null ? null : shareFile(s, what,
+        return s == null ? null : shareFile(s, what, stream,
                 () -> !key.equals(hostKey) && !key.equals(hostNextKey));
     }
 
@@ -2015,7 +2065,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         offeredSong = s;
         ready.put(t.key, s);
         GuestCore g = guest;
-        g.offer(t, (key, what) -> shareFile(s, what, () -> offeredSong != s));
+        g.offer(t, (Files.StreamingSource) (key, what, stream) ->
+                shareFile(s, what, stream, () -> offeredSong != s));
         lastMessage = "Sharing " + s.title + "…";
         fire();
     }

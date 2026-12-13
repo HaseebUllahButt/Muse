@@ -36,7 +36,7 @@ final class Secure {
 
     private Secure(InputStream in, OutputStream out, int code, byte[] binding) { this.binding = binding; this.in = in; this.out = out; this.code = code; }
 
-    static Secure handshake(InputStream rawIn, OutputStream rawOut, boolean server) throws IOException {
+    static Secure handshake(InputStream rawIn, OutputStream rawOut, boolean server, byte[] inviteKey) throws IOException {
         try {
             KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
             g.initialize(256);
@@ -60,6 +60,8 @@ final class Secure {
             byte[] secret = ka.generateSecret();
             byte[] client = server ? theirs : mine, srv = server ? mine : theirs;
             byte[] base = sha(secret, client, srv, "huddle-1".getBytes());
+            // Bind a relayed connection to the secret in the invite fragment.
+            if (inviteKey != null) base = sha(base, inviteKey);
             byte[] c2s = sha(base, "c2s".getBytes()), s2c = sha(base, "s2c".getBytes());
             int code = ((base[0] & 0xff) << 16 | (base[1] & 0xff) << 8 | (base[2] & 0xff)) % 10000;
             return new Secure(new OpenIn(rawIn, server ? c2s : s2c), new SealOut(rawOut, server ? s2c : c2s), code, sha(base, "resume".getBytes()));

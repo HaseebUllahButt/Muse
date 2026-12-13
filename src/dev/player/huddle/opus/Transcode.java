@@ -46,14 +46,20 @@ public final class Transcode {
     }
 
     public static boolean toOpus(File src, File dest, int bitrate, BooleanSupplier cancelled) {
+        return toOpus(src, dest, bitrate, cancelled, null);
+    }
+
+    public static boolean toOpus(File src, File dest, int bitrate, BooleanSupplier cancelled,
+                                 java.util.function.Consumer<File> opened) {
         if (cancelled.getAsBoolean()) return false;
         File part = new File(dest.getPath() + ".part");
         long t0 = System.nanoTime();
         MediaExtractor ex = new MediaExtractor();
         MediaCodec dec = null;
         Job job;
-        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 256 * 1024);
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), opened == null ? 256 * 1024 : 32 * 1024);
              Pipeline encoder = new Pipeline(job = new Job(out, tags(src), bitrate))) {
+            if (opened != null) opened.accept(part);
             ex.setDataSource(src.getPath());
             MediaFormat inFmt = null;
             for (int i = 0; i < ex.getTrackCount(); i++) {

@@ -8,14 +8,40 @@ SDK=${ANDROID_HOME:-$HOME/Android/Sdk}; BT=$SDK/build-tools/35.0.0; JAR=$SDK/pla
 KS=$HOME/.android/debug.keystore
 rm -rf build && mkdir -p build/gen build/classes build/dex
 "$BT/aapt2" compile --dir res -o build/res.zip
+# Android WebRTC uses native libraries for ICE, DTLS and separate data channels.
+RTC=144.7559.14
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/muse
+mkdir -p "$CACHE"
+aar="$CACHE/android-$RTC.aar"
+hash=44c243bb0c6ac5b0a4425e6211f7994b0d60df3cf2f5721c20c6a88aa1a68f64
+if ! echo "$hash  $aar" | sha256sum -c --status 2>/dev/null; then
+  curl -fsSL --retry 2 "https://repo.maven.apache.org/maven2/io/github/webrtc-sdk/android/$RTC/android-$RTC.aar" -o "$aar.tmp"
+  echo "$hash  $aar.tmp" | sha256sum -c --status
+  mv "$aar.tmp" "$aar"
+fi
+unzip -q "$aar" classes.jar 'jni/*/*.so' -d build
+mv build/jni build/lib
+# WebSocket relay for networks that block peer-to-peer traffic.
+fetch_jar() {
+  local path="$1" sha="$2" jar="$CACHE/${1##*/}"
+  if ! echo "$sha  $jar" | sha256sum -c --status 2>/dev/null; then
+    curl -fsSL --retry 2 "https://repo.maven.apache.org/maven2/com/squareup/$path" -o "$jar.tmp"
+    echo "$sha  $jar.tmp" | sha256sum -c --status
+    mv "$jar.tmp" "$jar"
+  fi
+  cp "$jar" build/
+}
+fetch_jar okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar 2570fab55515cbf881d7a4ceef49fc515490bc027057e666776a2832465aeca0
+fetch_jar okio/okio/1.17.2/okio-1.17.2.jar f80ce42d2ffac47ad4c47e1d6f980d604d247ceb1a886705cf4581ab0c9fe2b8
 RENAME=(); [ -n "${APP_ID:-}" ] && RENAME=(--rename-manifest-package "$APP_ID")
 # DEBUGGABLE=1 ./build.sh -> debuggable build for method tracing (slower; do not use for timing numbers)
 [ -n "${DEBUGGABLE:-}" ] && RENAME+=(--debug-mode)
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 35 "${RENAME[@]}" \
   --java build/gen -o build/unsigned.apk build/res.zip
-javac -nowarn --release 17 -cp "$JAR" -d build/classes $(find src build/gen -name '*.java')
-"$BT/d8" --lib "$JAR" --min-api 30 --output build/dex $(find build/classes -name '*.class')
-(cd build/dex && zip -qj ../unsigned.apk classes.dex)
+javac -nowarn --release 17 -cp "$JAR:build/*" -d build/classes $(find src build/gen -name '*.java')
+"$BT/d8" --lib "$JAR" --min-api 30 --output build/dex build/*.jar $(find build/classes -name '*.class')
+(cd build/dex && zip -qj ../unsigned.apk classes*.dex)
+(cd build && zip -qr unsigned.apk lib)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
   -dname "CN=Android Debug" -keyalg RSA -validity 10000 >/dev/null 2>&1

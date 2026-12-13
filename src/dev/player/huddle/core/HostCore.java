@@ -209,7 +209,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     /** Send the temporary group details only on approved, encrypted control links. */
     public synchronized void setDirect(String ssid, String pass, int frequency) {
         direct = new Msg("direct").put("ssid", ssid).put("pass", pass).put("freq", frequency);
-        broadcast(direct);
+        for (Member m : members) if (!m.conn.link.invited()) m.conn.send(direct);
     }
 
     /** Offer an existing Direct group only to a connected listener. */
@@ -217,7 +217,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         Msg details = direct;
         if (details == null || details.str("ssid").isEmpty()) return false;
         synchronized (member) {
-            if (member.hotspot || !members.contains(member)) return false;
+            if (member.conn.link.invited() || member.hotspot || !members.contains(member)) return false;
             member.upgradeKey = randomToken();
             return member.conn.send(new Msg("hotspot").put("direct", true).put("ticket", member.upgradeKey)
                     .put("ssid", details.str("ssid")).put("password", details.str("pass"))
@@ -236,7 +236,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         m.conn.send(new Msg("welcome").put("voice", m.speaker != 0).put("guestAp", members.size() == 1).put("room", roomName)
                 .put("rid", roomId).put("bt", bluetoothPort).put("tok", m.token).put("htok", hostToken));
         broadcast(group.message());
-        if (direct != null) m.conn.send(direct);
+        if (direct != null && !m.conn.link.invited()) m.conn.send(direct);
         m.conn.send(track);
         m.conn.send(next);
         Msg s = state;
@@ -322,15 +322,19 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     private boolean fetchOnce(Member m, String key, String what, File dest, Files.Progress p) {
         if (!members.contains(m)) return false;
-        if (m.filePort > 0 && !m.slow) // older phones listen on a separate Wi-Fi port
+        if (m.filePort > 0 && !m.slow && !m.conn.link.invited()) // older phones listen on a separate Wi-Fi port
             return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
         String id = randomToken();
         Request r = new Request(m, new CompletableFuture<>());
         requests.put(id, r);
         try {
-            m.conn.send(new Msg("sendFile").put("id", id).put("key", key).put("what", what));
+            m.conn.send(new Msg("sendFile").put("chunks", OpusFile.audio(what)).put("id", id).put("key", key).put("what", what));
             Conn c = r.link.get(15, TimeUnit.SECONDS);
-            return Files.receive(c, null, null, key, what, dest, p);
+            Conn owner = m.conn;
+            return Files.receive(c, null, null, key, what, dest, (done, total) -> {
+                owner.fileProgress();
+                if (p != null) p.on(done, total);
+            });
         } catch (Exception e) {
             return false;
         } finally {
@@ -381,6 +385,14 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 return;
             }
         }
+        Member previous = missing.get(id);
+        for (Member old : members) if (old.id.equals(id)) previous = old;
+        boolean resumed = previous != null && roomId.equals(hello.str("rid"))
+                && c.resumeProof(previous.token).equals(hello.str("resume"));
+        if (previous != null && (c.link.invited() || previous.conn.link.invited()) && !resumed) {
+            c.sendAndClose(new Msg("bye").put("why","denied"));
+            return;
+        }
         boolean replacing = members.stream().anyMatch(m -> m.id.equals(hello.str("id")));
         if ((!replacing && members.size() >= MAX_MEMBERS) || waiting.size() >= MAX_WAITING) {
             c.sendAndClose(new Msg("bye").put("why", "full"));
@@ -396,13 +408,13 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         for (Member old : waiting) if (old.id.equals(hello.str("id"))) { waiting.remove(old); old.conn.close(); }
         Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
         if (hello.bool("voice")) m.speaker = ++nextSpeaker;
-        m.slow = hello.bool("slow");
+        m.slow = !c.link.invited() && hello.bool("slow");
         c.tag = m;
         c.setIdleLimit(15_000);                            // guests ping every second
         waiting.add(m);
         c.send(new Msg("wait"));
         c.start(this);
-        if (hidden) allow(m); else events.onJoinRequest(m);
+        if (hidden || resumed && c.link.invited()) allow(m); else events.onJoinRequest(m);
         events.onMembersChanged();
     }
 

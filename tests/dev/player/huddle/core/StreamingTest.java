@@ -1,0 +1,128 @@
+package dev.player.huddle.core;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.net.Socket;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/** Real encrypted links. The encoder can finish only after the receiver gets the first bytes. */
+public final class StreamingTest implements HostCore.Events, GuestCore.Events {
+    private HostCore host;
+    private final CountDownLatch joined = new CountDownLatch(1);
+    private final LinkedBlockingQueue<HostCore.Member> offers = new LinkedBlockingQueue<>();
+    public void onJoinRequest(HostCore.Member m) { host.allow(m); }
+    public void onMembersChanged() {}
+    public void onCommand(HostCore.Member m, String cmd, int arg) {}
+    public void onOffer(HostCore.Member m, TrackInfo t) { offers.add(m); }
+    public void onWaiting(int code) {}
+    public void onJoined(String room) { joined.countDown(); }
+    public void onLeft(String why) {}
+    public void onTrack(TrackInfo t) {}
+    public void onNext(TrackInfo t) {}
+    public void onState(String key, boolean play, long pos, long at) {}
+    public void onMembers(List<String> names, int self) {}
+
+    private final byte[] data = new byte[171123];
+    private final File dir;
+    private StreamingTest(File dir) {
+        this.dir = dir;
+        new Random(1).nextBytes(data);
+        System.arraycopy("OggS".getBytes(), 0, data, 0, 4);
+        data[4] = 0;
+        data[26] = 1;
+        data[27] = 19;
+        System.arraycopy("OpusHead".getBytes(), 0, data, 28, 8);
+    }
+
+    private final class Encoder implements Files.StreamingSource, Files.Progress {
+        final CountDownLatch started = new CountDownLatch(1);
+        final File dest = new File(dir, "received.opus");
+        final boolean cancel;
+        volatile boolean stopped, overlap, complete;
+        Encoder(boolean cancel) { this.cancel = cancel; }
+
+        public File find(String key, String what, Files.Stream stream) {
+            File part = new File(dir, "source.part"), file = new File(dir, "source.opus");
+            try {
+                try (FileOutputStream out = new FileOutputStream(part)) {
+                    if (stream == null) return null;
+                    stream.start(part, 50000, () -> stopped); // Actual size exceeds estimate.
+                    out.write(data, 0, 70000);
+                    overlap = started.await(3, TimeUnit.SECONDS);
+                    if (cancel) { stopped = true; return null; }
+                    out.write(data, 70000, data.length - 70000);
+                }
+                return part.renameTo(file) ? file : null;
+            } catch (Exception e) { throw new AssertionError(e); }
+            finally { part.delete(); }
+        }
+
+        public void on(long done, long total) {
+            if (done == total) complete = true;
+            else if (!dest.exists()) started.countDown();
+        }
+        void check(boolean ok) throws Exception {
+            if (!overlap || ok == cancel || complete != ok || dest.exists() != ok)
+                throw new AssertionError("Transfer state: " + overlap + "/" + ok + "/" + complete + "/" + cancel);
+            if (ok && !Arrays.equals(data, java.nio.file.Files.readAllBytes(dest.toPath())))
+                throw new AssertionError("Song changed");
+            if (dir.list((d, name) -> name.startsWith("received.") && name.endsWith(".part")).length != 0)
+                throw new AssertionError("Partial file remained");
+            dest.delete();
+        }
+    }
+
+    private void run() throws Exception {
+        Encoder download = new Encoder(false);
+        host = new HostCore("Host", "id", download, this);
+        GuestCore guest = new GuestCore("127.0.0.1", host.port(), this);
+        try {
+            guest.connect("Guest", "guest", 0);
+            if (!joined.await(3, TimeUnit.SECONDS)) throw new AssertionError("Join");
+            download.check(guest.fetch("song", OpusFile.NORMAL, download.dest, download));
+            TrackInfo song = new TrackInfo("guest-song", "Song", "Artist", "", "opus", 10000, data.length, false);
+            for (boolean cancel : new boolean[]{true, false}) {
+                Encoder upload = new Encoder(cancel);
+                guest.offer(song, upload);
+                HostCore.Member sender = offers.poll(3, TimeUnit.SECONDS);
+                if (sender == null) throw new AssertionError("Offer");
+                upload.check(host.fetchFrom(sender, song.key, OpusFile.NORMAL, upload.dest, upload));
+            }
+        } finally { guest.leave(); host.close(); }
+
+        File file = new File(dir, "source.opus");
+        // 1.1.12 clients never request chunks. Cached or older sources always send fixed sizes.
+        Server server = new Server((Files.StreamingSource) (key, what, stream) -> stream == null ? file : null,
+                "token"::equals, null);
+        try (Socket socket = new Socket("127.0.0.1", server.port())) {
+            socket.setSoTimeout(3000);
+            Conn old = new Conn(socket, false);
+            old.sendNow(new Msg("get").put("key", "song").put("what", "opus").put("tok", "token"));
+            Msg head = old.readOne();
+            if (!"file".equals(head.type) || head.lng("size") != data.length
+                    || !Arrays.equals(data, old.input().readNBytes(data.length)))
+                throw new AssertionError("Legacy receiver");
+        } finally { server.close(); }
+        server = new Server((key, what) -> file, "token"::equals, null);
+        try {
+            if (!Files.fetch("127.0.0.1", server.port(), "token", "song", "opus", download.dest, null)
+                    || !Arrays.equals(data, java.nio.file.Files.readAllBytes(download.dest.toPath())))
+                throw new AssertionError("Legacy sender");
+        } finally { server.close(); }
+        System.out.println("Encrypted streaming, cancelled upload, retry and legacy transfers passed");
+    }
+
+    public static void main(String[] args) throws Exception {
+        File dir = java.nio.file.Files.createTempDirectory("muse-stream").toFile();
+        try { new StreamingTest(dir).run(); }
+        finally {
+            for (File f : dir.listFiles()) f.delete();
+            dir.delete();
+        }
+    }
+}

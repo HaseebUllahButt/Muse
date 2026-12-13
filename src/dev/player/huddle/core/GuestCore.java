@@ -216,7 +216,7 @@ public final class GuestCore implements Conn.Handler {
         new Thread(() -> {
             Link link = null;
             try {
-                link = transfer().dial();
+                link = transfer().transfer();
                 Conn upload = new Conn(link, false);
                 upload.sendNow(new Msg("upload").put("id", request.str("id")).put("tok", token));
                 Files.serve(upload, request, source);
@@ -238,7 +238,7 @@ public final class GuestCore implements Conn.Handler {
         Link[] active = new Link[1];
         try {
             return Files.fetch(() -> {
-                Link link = transfer().dial();
+                Link link = transfer().transfer();
                 active[0] = link;
                 downloads.put(link, key);
                 if (leaving || owner != conn || owner.isClosed()) {
@@ -246,7 +246,10 @@ public final class GuestCore implements Conn.Handler {
                     throw new IOException("Connection changed");
                 }
                 return link;
-            }, token, key, what, dest, p);
+            }, token, key, what, dest, (done, total) -> {
+                owner.fileProgress();
+                if (p != null) p.on(done, total);
+            });
         } finally {
             if (active[0] != null) downloads.remove(active[0]);
         }

@@ -60,6 +60,22 @@ can send song and artist names to external services.
    group and keeps playback in sync.
 6. Tap **Leave** to disconnect. The host can tap **End Huddle** for everyone.
 
+### Invite a friend over the internet
+
+1. Start a Huddle and tap **Invite by link**. Share the link privately.
+2. Open the link on the other phone and tap **Join**. You can also paste the link under **Huddle → Join with link**.
+3. Compare the four digits on both phones. Tap **Allow** on the host phone if they match.
+
+Each link admits one phone. Unused links expire after 15 minutes. Create a new link for each friend.
+Hide the Huddle to block new joins. End it to close its links.
+
+Both phones need internet access for remote invites. Bluetooth and shared Wi-Fi are optional.
+Cloudflare coordinates the connection. Muse encrypts the connection details before sending them.
+The phones use WebRTC to exchange music, controls and voice. The invitation service stores no songs.
+A direct connection can reveal your network address to the other person.
+If direct traffic fails, Muse can use a TURN relay or separate encrypted Cloudflare WebSocket connections for music and controls.
+Song transfers and voice use mobile data when you connect through a mobile network.
+
 ### Talk while you listen
 
 Press and hold the microphone in Huddle or on the player. If Android asks for microphone
@@ -107,9 +123,11 @@ Playlists use the original files. Your previous playlists and sender folders sta
 
 ## Build and install
 
-Use Bash with JDK 17, `zip`, and the Android SDK. Install Android SDK Platform 35
+Use Bash with JDK 17, `curl`, `sha256sum`, `zip`, `unzip`, and the Android SDK. Install Android SDK Platform 35
 and Build Tools 35.0.0. Set `ANDROID_HOME` if your SDK is outside
 `$HOME/Android/Sdk`. The build script runs the Android tools directly.
+The first build downloads pinned versions of Android WebRTC, OkHttp and Okio from Maven Central.
+The script checks each SHA-256 hash before use. See [the invite service](cloudflare/README.md) for deployment steps.
 
 From the project folder, run the following command to create a debug-signed
 Android package at `build/player.apk`.

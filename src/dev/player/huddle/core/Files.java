@@ -1,24 +1,104 @@
 package dev.player.huddle.core;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /** Sends and fetches song files over a separate link, so big files never delay control messages. */
 public final class Files {
     public interface Source { File find(String key, String what); }
+    /** A cache miss can send the new encoding while it is being written. */
+    public interface StreamingSource extends Source {
+        File find(String key, String what, Stream stream);
+        @Override default File find(String key, String what) { return find(key, what, null); }
+    }
     public interface Progress { void on(long done, long total); }
 
     private Files() { }
 
+    private static final int BLOCK = 32768;
+
+    /** Read from the encoder's open file, not a second copy in memory.
+     * The descriptor survives the final rename. Never commit a cancelled encoding. */
+    public static final class Stream {
+        private final Conn conn;
+        private final CountDownLatch finished = new CountDownLatch(1);
+        private FutureTask<Void> sender;
+        private long size = -1;
+
+        private Stream(Conn conn) { this.conn = conn; }
+
+        /** Called after truncation, before the first encoder write. */
+        public void start(File part, long estimate, BooleanSupplier cancelled) {
+            FileInputStream in;
+            try { in = new FileInputStream(part); }
+            catch (IOException unavailable) { return; } // fall back to the finished file
+            sender = new FutureTask<>(() -> {
+                try (in) {
+                    if (!conn.sendNow(new Msg("chunks").put("estimate", estimate))) throw new IOException("Link closed");
+                    DataOutputStream out = new DataOutputStream(conn.output());
+                    byte[] buf = new byte[conn.link.slow() ? 8192 : BLOCK];
+                    long sent = 0;
+                    while (!cancelled.getAsBoolean()) {
+                        boolean done = finished.getCount() == 0;
+                        int n = in.read(buf);
+                        if (n > 0) {
+                            out.writeInt(n);
+                            out.write(buf, 0, n);
+                            out.flush();
+                            sent += n;
+                        } else if (done) {
+                            if (sent != size || sent == 0) throw new IOException("Incomplete encoding");
+                            out.writeInt(0);
+                            out.writeLong(sent);
+                            out.flush();
+                            return null;
+                        } else finished.await(20, TimeUnit.MILLISECONDS);
+                    }
+                    throw new IOException("Song cancelled");
+                } catch (Exception e) {
+                    conn.close();
+                    throw e;
+                }
+            });
+            Thread worker = new Thread(sender, "huddle-send-opus");
+            worker.setDaemon(true);
+            worker.start();
+        }
+
+        private void finish(File file) throws IOException {
+            if (OpusFile.hasHeader(file)) size = file.length();
+            finished.countDown();
+            try { sender.get(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException(e); }
+            catch (ExecutionException e) { throw new IOException(e.getCause()); }
+        }
+    }
+
     /** Answers one "get" request. Only songs in the session are ever sent. */
     static void serve(Conn c, Msg get, Source src) {
+        Stream stream = get.bool("chunks") && OpusFile.audio(get.str("what")) && src instanceof StreamingSource
+                ? new Stream(c) : null;
         try {
-            File f = src == null ? null : src.find(get.str("key"), get.str("what"));
+            File f = stream != null ? ((StreamingSource) src).find(get.str("key"), get.str("what"), stream)
+                    : src == null ? null : src.find(get.str("key"), get.str("what"));
+            if (stream != null && stream.sender != null) {
+                stream.finish(f);
+                c.link.endOutput();
+                c.input().read();
+                return;
+            }
             if (f == null || !f.isFile() || (OpusFile.audio(get.str("what")) && !OpusFile.hasHeader(f))) { c.sendNow(new Msg("nofile")); return; }
             long size = f.length();
             c.sendNow(new Msg("file").put("size", size));
@@ -41,6 +121,7 @@ public final class Files {
         } catch (IOException e) {
             System.err.println("huddle serve: " + e);
         } finally {
+            if (stream != null) stream.finished.countDown();
             c.close();
         }
     }
@@ -77,22 +158,37 @@ public final class Files {
             watch.start();
             if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? OpusFile.PREPARE_MS : 15000);
             Conn c = upload == null ? new Conn(l, false) : upload;
-            if (upload == null) c.sendNow(new Msg("get").put("key", key).put("what", what).put("tok", token));
+            if (upload == null) c.sendNow(new Msg("get").put("chunks", audio).put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             if (l.slow()) System.err.println("huddle fetch: head " + head);
-            if (!"file".equals(head.type)) return false;
-            lastByte.set(System.nanoTime());
-            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
-            long size = head.lng("size"), done = 0, lastTell = 0;
-            InputStream in = c.input();
+            boolean chunks = audio && "chunks".equals(head.type);
+            if (!chunks && !"file".equals(head.type)) return false;
+            if (!chunks) {
+                lastByte.set(System.nanoTime());
+                if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
+            }
+            long size = head.lng(chunks ? "estimate" : "size"), done = 0, lastTell = 0;
+            DataInputStream in = new DataInputStream(c.input());
             byte[] buf = new byte[64 * 1024];
             try (OutputStream out = new FileOutputStream(part)) {
-                int n;
-                while (done < size && (n = in.read(buf, 0, (int) Math.min(buf.length, size - done))) > 0) {
+                while (chunks || done < size) {
+                    int n;
+                    if (chunks) {
+                        n = in.readInt();
+                        if (n == 0) { size = in.readLong(); break; }
+                        if (n < 0 || n > BLOCK) return false;
+                        in.readFully(buf, 0, n);
+                    } else {
+                        n = in.read(buf, 0, (int) Math.min(buf.length, size - done));
+                        if (n < 0) return false;
+                    }
                     out.write(buf, 0, n);
                     done += n;
                     lastByte.set(System.nanoTime());
-                    if (p != null && done - lastTell >= (l.slow() ? 8192 : Math.max(65536, size / 100))) { p.on(done, size); lastTell = done; }
+                    if (p != null && done - lastTell >= (l.slow() ? 8192 : Math.max(65536, size / 100))) {
+                        p.on(done, chunks ? Math.max(done + 1, size) : size);
+                        lastTell = done;
+                    }
                 }
             }
             if (done != size || (audio && !OpusFile.hasHeader(part))) return false;

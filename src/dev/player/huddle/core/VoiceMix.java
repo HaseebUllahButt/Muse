@@ -4,8 +4,16 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 
-/** Keep at most 80 ms of speech per person. Expire lost speakers even without a release message. */
+/** Keep a bounded speech queue per person. Expire lost speakers even without a release message. */
 public final class VoiceMix {
+    private final int capacity, timeout;
+    public VoiceMix() { this(false); }
+    public VoiceMix(boolean remote) {
+        // Long-distance paths deliver frames in bursts. Do not ramp up the song between bursts.
+        capacity = remote ? 16 : 4;
+        timeout = remote ? 560 : 160;
+    }
+
     private static final class Talker {
         final ArrayDeque<short[]> frames = new ArrayDeque<>();
         String name;
@@ -20,8 +28,8 @@ public final class VoiceMix {
             if (active.size() >= HostCore.MAX_MEMBERS) return;
             active.put(id, t = new Talker());
         }
-        if (nowMs - t.last > 160) t.frames.clear();
-        if (t.frames.size() == 4) t.frames.removeFirst();
+        if (nowMs - t.last > timeout) t.frames.clear();
+        if (t.frames.size() == capacity) t.frames.removeFirst();
         t.frames.addLast(pcm);
         t.name = name;
         t.last = nowMs;
@@ -29,7 +37,7 @@ public final class VoiceMix {
 
     /** Null ends playback. Short gaps produce silence without switching the music volume. */
     public synchronized String read(short[] out, long nowMs) {
-        active.values().removeIf(t -> nowMs - t.last > 160);
+        active.values().removeIf(t -> nowMs - t.last > timeout);
         if (active.isEmpty()) return null;
         Arrays.fill(sum, 0);
         int count = 0;

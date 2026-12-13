@@ -50,7 +50,20 @@
             android:foregroundServiceType="mediaPlayback"/>
         <receiver android:name=".playback.PlaybackService$CloseReceiver" android:exported="false"/>
         <activity android:name=".huddle.HuddleActivity" android:exported="true" android:launchMode="singleTask"
-            android:label="Huddle"/>
+            android:label="Huddle">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="muse-huddle.haseebullahbutt-muse.workers.dev" android:path="/join"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="musehuddle" android:host="join"/>
+            </intent-filter>
+        </activity>
         <service android:name=".huddle.HuddleService" android:exported="false"
             android:foregroundServiceType="connectedDevice"/>
     </application>

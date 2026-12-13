@@ -42,7 +42,7 @@ public final class Conn {
     public Conn(Link l, boolean server) throws IOException {
         link = l;
         Secure sec = Secure.handshake(new BufferedInputStream(l.input(), 128 * 1024),
-                new BufferedOutputStream(l.output(), 128 * 1024), server);
+                new BufferedOutputStream(l.output(), 128 * 1024), server, l.inviteKey());
         code = sec.code;
         binding = sec.binding;
         in = new DataInputStream(sec.in);
@@ -105,6 +105,9 @@ public final class Conn {
             watchdog.start();
         }
     }
+
+    // The encrypted file channel and control channel share the same WebRTC connection.
+    void fileProgress() { if (link.invited()) lastIn = System.nanoTime(); }
 
     private final java.util.concurrent.LinkedBlockingQueue<Msg> queue = new java.util.concurrent.LinkedBlockingQueue<>();
     private static final Msg STOP = new Msg(""), CLOSE = new Msg("");

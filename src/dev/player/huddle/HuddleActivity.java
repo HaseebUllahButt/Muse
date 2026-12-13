@@ -71,7 +71,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (!dev.player.PlayerProfile.configured(this)) {
-            startActivity(new Intent(this, dev.player.MainActivity.class).putExtra("music_tab", TabBar.HUDDLE));
+            startActivity(new Intent(this, dev.player.MainActivity.class).setData(getIntent().getData()).putExtra("music_tab", TabBar.HUDDLE));
             finish();
             return;
         }
@@ -172,7 +172,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
 
         if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(getIntent());
-        Huddle.setUp(this, REQ);
+        if (getIntent().getData() != null) openInvite(getIntent());
+        else Huddle.setUp(this, REQ);
     }
 
     @Override public void onBackPressed() { backToPlayer(); }
@@ -194,6 +195,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        if (i.getData() != null) openInvite(i);
         if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(i);
     }
 
@@ -310,21 +312,66 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         return b.toString();
     }
 
+    private void openInvite(Intent i) {
+        String link = i.getDataString();
+        i.setData(null);
+        if (huddle.role() != Huddle.IDLE) {
+            android.widget.Toast.makeText(this, "Leave your current Huddle first.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        joinDialog(link);
+    }
+
+    private void joinDialog(String link) {
+        EditText field = new EditText(this);
+        field.setSingleLine();
+        field.setHint("Paste a Muse invite");
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Join a remote Huddle?").setPositiveButton("Join", null).setNegativeButton("Cancel", null);
+        if (link == null) {
+            LinearLayout box = card(CARD);
+            box.addView(field);
+            dialog.setView(box);
+        } else dialog.setMessage("The host will see your name. Songs and voice can use mobile data.");
+        AlertDialog prompt = dialog.create();
+        prompt.setOnShowListener(d -> prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String key = RemoteInvite.parse(link == null ? field.getText().toString().trim() : link);
+            if (key == null) {
+                if (link == null) field.setError("Paste the complete invite link.");
+                else {
+                    prompt.dismiss();
+                    android.widget.Toast.makeText(this, "Invalid invite link.", android.widget.Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+            prompt.dismiss();
+            huddle.joinInvite(key);
+        }));
+        prompt.show();
+    }
+
+    private void shareInvite() {
+        huddle.invite(url -> {
+            if (isFinishing() || isDestroyed()) return;
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url);
+            startActivity(Intent.createChooser(send, "Invite one person · 15 minutes"));
+        });
+    }
+
     private void buildIdle() {
         TextView welcome = text("Listen together", 24, WHITE, true);
         welcome.setGravity(Gravity.CENTER);
         welcome.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.muse_nearby, 0, 0);
         welcome.setCompoundDrawablePadding(px(16));
         body.addView(welcome, matchWrap(0, 48, 0, 8));
-        TextView intro = text("Start a Huddle or join a nearby phone.", 15, GREY, false);
+        TextView intro = text("Start a Huddle or join a friend.", 15, GREY, false);
         intro.setGravity(Gravity.CENTER);
         body.addView(intro, matchWrap(0, 0, 0, 36));
         TextView start = primary("Start a Huddle", R.drawable.muse_add);
-        tap(start, () -> {
-            huddle.host();
-            if (huddle.discovery.bluetoothOff()) askBluetooth();    // phones off this Wi-Fi find the host over Bluetooth
-        });
-        body.addView(start, matchWrap(0, 0, 0, 26, px(52)));
+        tap(start, huddle::host);
+        body.addView(start, matchWrap(0, 0, 0, 8, px(52)));
+        body.addView(button("Join with link", false, () -> joinDialog(null)), matchWrap(0, 0, 0, 22));
 
         LinearLayout head = row();
         View dot = new View(this);
@@ -404,6 +451,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
         }
 
+        if (!huddle.hidden())
+            body.addView(button("Invite by link", false, this::shareInvite), matchWrap(0, 0, 0, 12));
         for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) {
             LinearLayout r = card(WHITE);
             r.addView(text(m.name + " wants to join", 17, 0xFF000000, true));
