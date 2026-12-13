@@ -712,6 +712,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void run() {
             if (recovery != this || guest != null || role != JOINING) return;
             long now = android.os.SystemClock.elapsedRealtime();
+            // Stop searching after about 4 minutes. Endless scans and Bluetooth calls drain the battery.
+            if (now - started > 240000) {
+                failJoin("Lost " + room + ". Ask them to start the " + NAME + " again.");
+                return;
+            }
             attempts++;
             if (remoteInvite != null && remoteInvite.expired()) {
                 failJoin("The remote Huddle ended. Ask for a new invite.");
