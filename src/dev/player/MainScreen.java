@@ -32,6 +32,8 @@ import java.util.Locale;
 import java.util.function.Consumer;
 
 import dev.player.audio.WaveformExtractor;
+import dev.player.huddle.Huddle;
+import dev.player.huddle.core.TrackInfo;
 import dev.player.library.Album;
 import dev.player.library.ArtLoader;
 import dev.player.library.Folder;
@@ -52,13 +54,15 @@ import dev.player.ui.Ui;
 import dev.player.ui.WaveBlockView;
 
 /** Player, library and full-screen panels. Scene 0 is Playing, scene 1 is Library. */
-public class MainScreen extends FrameLayout implements Player.Listener {
+public class MainScreen extends FrameLayout implements Player.Listener, Huddle.Listener {
     private static final int MINI_ART_PX = 144;
     private static final long NEIGHBOUR_DELAY_MS = 700, NEXT_WAVE_DELAY_MS = 4000;
     private static final long SCENE_IN_MS = 500, SCENE_OUT_MS = 250, PANEL_IN_MS = 350, PANEL_OUT_MS = 200;
     private static final String[] REPEAT_HINTS = {"Repeat off", "Repeat all", "Repeat one"};
 
     private final Player player = Player.get();
+    private final Huddle huddle;
+    private TrackInfo pendingTrack;
     private final ArtLoader art;
     private final WaveformExtractor waves;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -106,6 +110,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public MainScreen(Context c) {
         super(c);
         Ui.init(c);
+        huddle = Huddle.get(c);
         art = ArtLoader.get(c);
         waves = new WaveformExtractor(c);
         prefs = Prefs.get(c);
@@ -274,6 +279,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         });
 
         player.addListener(this);
+        huddle.addListener(this);
         Library.get().addListener(this::onLibraryLoaded);
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
         dev.player.fx.SleepTimer.get(c).addListener(sleepListener);
@@ -289,6 +295,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     public void release() {
         handler.removeCallbacksAndMessages(null);
         player.removeListener(this);
+        huddle.removeListener(this);
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
         dev.player.fx.SleepTimer.get(getContext()).removeListener(sleepListener);
         player.stopSeek();
@@ -304,7 +311,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private VelocityTracker gVt;
 
     private boolean playerGesturesOn() {
-        return scene < 0.01f && panels.isEmpty() && permissionView == null && player.getCurrent() != null
+        return pendingTrack == null && scene < 0.01f && panels.isEmpty() && permissionView == null && player.getCurrent() != null
                 && (menu == null || !menu.isShowing());
     }
 
@@ -907,7 +914,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         backdrop.setVisibility(t < 1f ? VISIBLE : INVISIBLE);
         statusScrim.setAlpha(library.getAlpha());
         nav.setAlpha(t);
-        nav.setMiniVisible(player.getCurrent() == null ? 0f : t); // no song = no mini player
+        nav.setMiniVisible(player.getCurrent() == null && pendingTrack == null ? 0f : t);
         empty.setAlpha(Ease.clamp(1 - t * 2.2f, 0, 1));
         empty.setVisibility(empty.active && t < 1f ? VISIBLE : GONE);
         placeCover(t);
@@ -916,6 +923,11 @@ public class MainScreen extends FrameLayout implements Player.Listener {
 
     /** Moves and scales the cover from its square towards the mini-player art (shared element). */
     private void placeCover(float t) {
+        if (pendingTrack != null) {
+            cover.setVisibility(INVISIBLE);
+            nav.setMiniArtAlpha(1);
+            return;
+        }
         if (player.getCurrent() == null || nav.getWidth() == 0) {
             cover.setTranslationX(0);
             cover.setTranslationY(0);
@@ -1011,7 +1023,40 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // Player events
     // =====================================================================================
 
+    @Override public void onHuddleChanged() {
+        TrackInfo requested = huddle.pendingTrack();
+        if (requested != pendingTrack) onTrackChanged(player.getCurrent(), 0);
+        else if (requested != null) empty.title.setText(huddle.syncText());
+    }
+
     @Override public void onTrackChanged(Song song, int direction) {
+        boolean wasPending = pendingTrack != null;
+        pendingTrack = huddle.pendingTrack();
+        if (pendingTrack != null) {
+            // The guest's decoder still owns the previous track until the transfer completes.
+            pendingSwipe = -1;
+            swipeChange = fileMissing = false;
+            title.setText(pendingTrack.title);
+            artist.setText(pendingTrack.artist);
+            backdrop.clearPeek();
+            backdrop.setArt(null, null, false);
+            nav.setTrack(pendingTrack.title, pendingTrack.artist, null);
+            nav.setMiniVisible(scene);
+            nav.setProgress(0);
+            wave.setWave(null);
+            wave.setPosition(0, pendingTrack.durationMs);
+            viz.setVisibility(INVISIBLE);
+            placeCover(scene);
+            library.setNowPlaying(null);
+            updateLike(null);
+            updateEmptyState();
+            return;
+        }
+        if (wasPending) {
+            viz.setVisibility(VISIBLE);
+            placeCover(scene);
+            direction = 0;
+        }
         if (!swipeChange) pendingSwipe = -1; // a change from elsewhere wins over a swipe still settling
         nav.setMiniVisible(song == null ? 0f : scene);
         title.setText(song == null ? "" : song.title);
@@ -1043,14 +1088,14 @@ public class MainScreen extends FrameLayout implements Player.Listener {
         // Use the mini player's existing bitmap. The main cover stays at full resolution.
         if (mini != null) backdrop.setArt(song.id, mini, false);
         else art.load(song, MINI_ART_PX, b -> {
-            if (song != player.getCurrent()) return;
+            if (pendingTrack != null || song != player.getCurrent()) return;
             nav.setTrack(song.title, song.artist, b);
             if (pendingSwipe < 0) backdrop.setArt(song.id, b, true);
         });
 
         wave.setWave(null);
         if (!fileMissing) waves.request(song.uri(), 100, (src, h) -> {
-            if (song == player.getCurrent()) wave.setWave(h);
+            if (pendingTrack == null && song == player.getCurrent()) wave.setWave(h);
         });
         wave.setPosition(player.getPosition(), player.getDuration());
         handler.removeCallbacks(preloadNeighbours);
@@ -1106,9 +1151,10 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             tabs.select(scene < .5f ? TabBar.PLAYING : library.searching() ? TabBar.SEARCH : TabBar.LIBRARY);
-            nav.setProgress(player.getPosition() / (float) Math.max(1, player.getDuration()));
-            if (player.getCurrent() != null)
-                wave.setPosition(player.getPosition(), player.getDuration());
+            if (pendingTrack == null) {
+                nav.setProgress(player.getPosition() / (float) Math.max(1, player.getDuration()));
+                if (player.getCurrent() != null) wave.setPosition(player.getPosition(), player.getDuration());
+            }
             updateSleepChip();
             handler.postDelayed(this, player.isPlaying() ? 200 : 600);
         }
@@ -1152,7 +1198,8 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     private void updateEmptyState() {
         boolean none = player.getCurrent() == null;
         Library lib = Library.get();
-        if (!none) empty.hide();
+        if (pendingTrack != null) empty.show(Icons.PEOPLE, huddle.syncText(), null, null, null, null, null);
+        else if (!none) empty.hide();
         else if (!Library.hasPermission(getContext())) empty.show(Icons.SONG, "Music access needed", "Allow access to see your songs.", null, null, null, null);
         else if (prefs.getStringSet(Prefs.MUSIC_FOLDERS, java.util.Collections.emptySet()).isEmpty())
             empty.show(Icons.FOLDER, "No music folder yet", null, "Choose music folder", this::pickMusicFolder, null, null);
@@ -1334,6 +1381,7 @@ public class MainScreen extends FrameLayout implements Player.Listener {
     // =====================================================================================
 
     private void showTrackMenu(boolean fromLongPress) {
+        if (pendingTrack != null) return;
         Song s = player.getCurrent();
         if (s == null) return;
         Rect a = new Rect();

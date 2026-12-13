@@ -34,7 +34,7 @@ public final class GuestCore implements Conn.Handler {
     private volatile Conn conn, standby;
     private volatile Link.Dialer local;
     private volatile boolean leaving;
-    private final java.util.Set<Link> downloads = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ConcurrentHashMap<Link, String> downloads = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String why = "lost";
     private volatile String token = "";
 
@@ -83,7 +83,13 @@ public final class GuestCore implements Conn.Handler {
         send(new Msg("guestHotspot").put("ssid", ssid).put("password", password).put("wpa3", wpa3));
     }
 
-    public void requestHotspot() { send(new Msg("hotspotRequest")); }
+    public void requestHotspot() { requestHotspot(false); }
+    public void requestHotspot(boolean direct) {
+        send(new Msg("hotspotRequest").put("direct", direct));
+    }
+
+    private volatile int route;
+    public int route() { return route; }
 
     private Link.Dialer transfer() {
         Link.Dialer active = local;
@@ -103,6 +109,8 @@ public final class GuestCore implements Conn.Handler {
                 standby = conn;
                 conn = fresh;
                 local = path;
+                route++;
+                downloads.keySet().forEach(Link::close);
                 fresh.setIdleLimit(8000);
                 resync();
                 fresh.start(this);
@@ -201,6 +209,11 @@ public final class GuestCore implements Conn.Handler {
         }, "huddle-share").start();
     }
 
+    /** A skip should not leave the new selection waiting behind a large transfer. */
+    public void prioritize(String key) {
+        downloads.forEach((link, song) -> { if (!key.equals(song)) link.close(); });
+    }
+
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
         // A dead transfer must not keep the song marked as loading on the replacement link.
         Conn owner = conn;
@@ -210,7 +223,7 @@ public final class GuestCore implements Conn.Handler {
             return Files.fetch(() -> {
                 Link link = transfer().dial();
                 active[0] = link;
-                downloads.add(link);
+                downloads.put(link, key);
                 if (leaving || owner != conn || owner.isClosed()) {
                     link.close();
                     throw new IOException("Connection changed");
@@ -225,7 +238,7 @@ public final class GuestCore implements Conn.Handler {
     public synchronized void leave() {
         leaving = true;
         why = "left";
-        downloads.forEach(Link::close);
+        downloads.keySet().forEach(Link::close);
         if (standby != null) standby.close();
         if (conn != null) conn.sendAndClose(new Msg("bye"));
     }
@@ -261,7 +274,7 @@ public final class GuestCore implements Conn.Handler {
     }
 
     @Override public void onMsg(Conn c, Msg m) {
-        if (leaving || (c != conn && c != standby)) return;
+        if (leaving || c != conn) return;
         if (token.isEmpty() && !"wait".equals(m.type) && !"welcome".equals(m.type)
                 && !"bye".equals(m.type) && !"pong".equals(m.type)) return;
         switch (m.type) {
@@ -307,7 +320,8 @@ public final class GuestCore implements Conn.Handler {
 
     @Override public synchronized void onClosed(Conn c) {
         if (c != conn) { if (c == standby) standby = null; return; }
-        downloads.forEach(Link::close);
+        route++;
+        downloads.keySet().forEach(Link::close);
         if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {
             conn = standby;
             standby = null;

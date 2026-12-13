@@ -74,7 +74,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
     final Latency latency;
     final Discovery discovery;
     private final Hotspot hotspot;
-    private boolean testNoWifi, requestingHotspot;
+    private boolean testNoWifi, requestingHotspot, directUpgrade, upgrading;
+    private int upgradeAttempt;
+    private long waitForWifiUntil;
+    private final ExecutorService transfers = Executors.newFixedThreadPool(2);
     private final ExecutorService connections = Executors.newFixedThreadPool(2);
     private final ArrayList<Listener> listeners = new ArrayList<>();
     private final ExecutorService work = Executors.newFixedThreadPool(2);
@@ -203,6 +206,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     public boolean canControl() { return role == HOSTING || role == JOINED; }
 
+    public TrackInfo pendingTrack() {
+        if (role != JOINED || want == null) return null;
+        Song target = ready.get(want.key);
+        return target == null || target != player.getCurrent() ? want : null;
+    }
+
     public Song sessionSong() {
         if (role == HOSTING) return player.getCurrent();
         return role == JOINED && want != null ? ready.get(want.key) : null;
@@ -247,6 +256,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (failedTitle != null && !ready.containsKey(want.key)) return "Transfer stopped";
         if (progress == 0 && !ready.containsKey(want.key)) return "Preparing Opus…";
         if (progress >= 0 && !ready.containsKey(want.key)) return "Getting the song… " + progress + "%";
+        if (!ready.containsKey(want.key)) return findingWifi() ? "Connecting to Wi-Fi…" : "Preparing song…";
         if (!haveState || (stPlay && guest != null && !guest.clock.ready())) return "Checking timing…";
         if (guestWarming != 0 || (stPlay && guest != null && guest.toLocal(stAt) > System.nanoTime())) return "Starting together…";
         if (!stPlay) return "Paused";
@@ -438,7 +448,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (!onlyDirect && r.host != null && !ips.contains(r.host)) ips.add(r.host);
         ips.removeAll(BleLink.localAddresses());
         ips.remove("192.168.49.1"); // group owner, reachable only after joining Direct
-        boolean direct = r.pass != null && discovery.directAllowed();
+        boolean direct = r.pass != null && discovery.directAllowed() && discovery.wifiOn();
         int[] pending = {ips.size() + (direct ? 1 : 0)};
         if (pending[0] == 0) { fallback.run(); return; }
         Discovery.Joined result = (ip, ok) -> {
@@ -706,7 +716,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         clearFailure();
         offeredSong = null;
         hotspot.close();
-        requestingHotspot = false;
+        requestingHotspot = upgrading = directUpgrade = false;
+        upgradeAttempt++;
         finishRecovery();
         pendingFail = null;
         session = null;
@@ -946,10 +957,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             });
         }
 
-        @Override public void onHotspotRequest(HostCore.Member m) {
+        @Override public void onHotspotRequest(HostCore.Member m, boolean preferDirect) {
             main.post(() -> {
                 if (host == null || !host.members.contains(m)) return;
                 HostCore session = host;
+                if (preferDirect && discovery.wifiOn() && session.offerDirect(m)) return;
                 Runnable offer = () -> {
                     if (host == session) hotspot.offer(session, m);
                 };
@@ -1217,19 +1229,99 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     public String connectionName() {
-        if (role == HOSTING) return hotspot.active() || hotspot.usingGuest() ? "Local hotspot" : "";
+        if (role == HOSTING) {
+            if (hotspot.active() || hotspot.usingGuest()) return "Local hotspot";
+            if (slowLink()) return "Bluetooth";
+            return host.members.stream().anyMatch(m -> m.hotspot) ? "Wi-Fi Direct" : "";
+        }
         if (role != JOINED || guest == null) return "";
-        if (guest.usingHotspot()) return "Local hotspot";
+        if (guest.usingHotspot()) return directUpgrade ? "Wi-Fi Direct" : "Local hotspot";
         if (guest.slow()) return "Bluetooth";
         return lastDialer != null ? "Internet" : "192.168.49.1".equals(lastIp) ? "Wi-Fi Direct" : "Wi-Fi";
     }
 
+    boolean slowLink() {
+        if (role == HOSTING) return host.members.stream().anyMatch(m -> m.slow);
+        return role == JOINED && guest != null && guest.slow();
+    }
+
+    boolean findingWifi() { return requestingHotspot || upgrading || hotspot.joining(); }
+
+    void fasterWifi() { requestWifi(true); }
+
+    private void requestWifi(boolean preferDirect) {
+        if (role != JOINED || guest == null || onlyBluetooth || testNoWifi || guest.usingHotspot()
+                || findingWifi() || joinedRoom == null || !discovery.wifiOn()) return;
+        GuestCore source = guest;
+        int attempt = ++upgradeAttempt;
+        requestingHotspot = true;
+        waitForWifiUntil = android.os.SystemClock.elapsedRealtime() + 4000;
+        main.postDelayed(() -> {
+            if (source == guest && attempt == upgradeAttempt && findingWifi()) ensure(want, true);
+        }, 4100);
+        lastMessage = "Looking for faster Wi-Fi…";
+        boolean reverse = !preferDirect && source.slow() && source.canOfferHotspot()
+                && "vivo".equalsIgnoreCase(Build.MANUFACTURER);
+        if (reverse) hotspot.offerAsGuest(source);
+        else source.requestHotspot(preferDirect && discovery.directAllowed());
+        main.postDelayed(() -> {
+            if (attempt == upgradeAttempt && requestingHotspot && guest == source) finishHotspot(source, false);
+        }, reverse ? 75000 : 13000);
+        fire();
+    }
+
+    private void upgradeDirect(GuestCore source, Msg offer) {
+        String ssid = offer.str("ssid"), pass = offer.str("password");
+        int port = offer.integer("port");
+        if (joinedRoom == null || !ssid.matches("DIRECT-hd-[a-z0-9]{4}") || !pass.matches("[a-z0-9]{12}")
+                || port < 1 || port > 65535 || offer.str("ticket").isEmpty()) {
+            finishHotspot(source, false);
+            return;
+        }
+        joinedRoom.ssid = ssid;
+        joinedRoom.pass = pass;
+        joinedRoom.freq = offer.integer("freq");
+        upgrading = true;
+        lastMessage = "Connecting to Wi-Fi Direct…";
+        int attempt = upgradeAttempt;
+        Runnable fallback = () -> {
+            if (attempt != upgradeAttempt || guest != source || !upgrading) return;
+            upgrading = false;
+            discovery.disconnectDirect();
+            requestWifi(false);
+        };
+        main.postDelayed(fallback, 14500);
+        discovery.connectDirect(joinedRoom, (ip, ok) -> {
+            if (attempt != upgradeAttempt || guest != source || !upgrading) return;
+            if (!ok) { fallback.run(); return; }
+            connections.execute(() -> {
+                boolean success = source.upgrade(Link.Tcp.to(ip, port, 2500), offer.str("ticket"));
+                main.post(() -> {
+                    if (attempt != upgradeAttempt || guest != source || !upgrading) {
+                        if (success) source.hotspotLost();
+                        return;
+                    }
+                    if (!success) { fallback.run(); return; }
+                    directUpgrade = true;
+                    finishHotspot(source, true);
+                });
+            });
+        });
+        fire();
+    }
+
     private void finishHotspot(GuestCore source, boolean connected) {
         if (source != guest || role != JOINED) return;
-        requestingHotspot = false;
-        if (!connected) hotspot.close();
-        if (connected) refreshTiming();
-        Log.i(TAG, connected ? "local hotspot connected" : "keeping original link");
+        requestingHotspot = upgrading = false;
+        if (!connected) {
+            directUpgrade = false;
+            hotspot.close();
+        }
+        if (connected) {
+            if (want != null && !ready.containsKey(want.key)) clearFailure();
+            refreshTiming();
+        }
+        Log.i(TAG, connected ? "connected via " + connectionName() : "keeping original link");
         lastMessage = connected ? "" : "Hotspot unavailable. Using " + connectionName() + ".";
         ensure(want, true);
         ensure(wantNext, false);
@@ -1253,6 +1345,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 joinedRoom.ssid = ssid;
                 joinedRoom.pass = pass;
                 joinedRoom.freq = freq;
+                if (guest.slow() && !findingWifi()) fasterWifi();
             });
         }
 
@@ -1279,20 +1372,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 main.post(guestTick);
                 if (!restored) HuddleService.start(app);
                 if (joinedRoom == null) loadIndex();
-                // The backup must play immediately, without waiting for a hotspot approval dialog.
-                if (!restored && !onlyBluetooth && joinedRoom != null && lastDialer != null) {
-                    GuestCore source = guest;
-                    requestingHotspot = true;
-                    lastMessage = "Setting up a local hotspot…";
-                    // Vivo can miss a new hotspot in its system Wi-Fi picker.
-                    boolean reverse = source.slow() && source.canOfferHotspot()
-                            && "vivo".equalsIgnoreCase(Build.MANUFACTURER);
-                    if (reverse) hotspot.offerAsGuest(source);
-                    else source.requestHotspot();
-                    main.postDelayed(() -> {
-                        if (requestingHotspot && guest == source) finishHotspot(source, false);
-                    }, reverse ? 75000 : 13000);
-                }
+                // A restored Bluetooth control link also needs a fast path for the music.
+                if (lastDialer != null && (!restored || guest.slow())) requestWifi(restored);
                 fire();
             });
         }
@@ -1301,6 +1382,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> {
                 if (role != JOINED || guest != source || !requestingHotspot) return;
                 requestingHotspot = false;
+                if (offer.bool("direct")) { upgradeDirect(source, offer); return; }
                 lastMessage = hotspot.active() ? "Connecting…" : "Join the local hotspot when Android asks.";
                 fire();
                 hotspot.join(source, offer, work, ok -> finishHotspot(source, ok));
@@ -1314,6 +1396,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (guest != source) return;
                 refreshTiming();
                 finishHotspot(source, false);
+                if (source.slow()) fasterWifi();
             });
         }
 
@@ -1322,7 +1405,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (role != JOINED && role != JOINING) return;
                 guest = null;
                 hotspot.close();
-                requestingHotspot = false;
+                requestingHotspot = upgrading = directUpgrade = false;
+                upgradeAttempt++;
                 if (role == JOINING && "lost".equals(why) && pendingFail != null) {   // not a host there: next option
                     Runnable next = pendingFail;
                     pendingFail = null;
@@ -1377,6 +1461,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 clearFailure();
                 offeredSong = null;
                 want = t;
+                laterNext = null;
+                if (t != null && !ready.containsKey(t.key)) guest.prioritize(t.key);
                 progress = -1;
                 readySent = null;
                 ensure(t, true);
@@ -1445,17 +1531,19 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (g == null) return;
         File f = cacheFile(t, "opus");
         if (OpusFile.hasHeader(f)) { markReady(t, external(t, f)); return; }
-        if (requestingHotspot || hotspot.joining() || (current && retryTransfer != null)) return;
+        if (findingWifi() && (!current || android.os.SystemClock.elapsedRealtime() < waitForWifiUntil)) return;
+        if (current && retryTransfer != null) return;
         boolean small = g.slow() || g.clock.bestRttNs() > 80_000_000L;
         if (!current && !loading.isEmpty()) { laterNext = t; return; }   // Give the current song all available bandwidth.
         loading.add(t.key);
         if (current) { progress = 0; sendStatus("loading"); }
         long t0 = System.currentTimeMillis();
-        work.execute(() -> {
+        int route = g.route();
+        transfers.execute(() -> {
             boolean ok = g.fetch(t.key, small ? OpusFile.COMPACT : OpusFile.NORMAL, f, (done, total) -> {
                 int p = (int) (done * 100 / Math.max(1, total));
                 main.post(() -> {
-                    if (guest == g && want != null && want.key.equals(t.key) && progress != p) {
+                    if (guest == g && route == g.route() && want != null && want.key.equals(t.key) && progress != p) {
                         progress = p;
                         sendStatus("loading");
                         fire();
@@ -1469,8 +1557,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 loading.remove(t.key);
                 TrackInfo n = laterNext;
-                if (n != null && loading.isEmpty()) { laterNext = null; main.post(() -> ensure(n, false)); }
-                if (g != guest) {
+                if (n != null && loading.isEmpty()) {
+                    laterNext = null;
+                    main.post(() -> { if (n == wantNext) ensure(n, false); });
+                }
+                if (g != guest || (!got && route != g.route())) {
                     if (want != null && want.key.equals(t.key)) ensure(want, true);
                     else if (wantNext != null && wantNext.key.equals(t.key)) ensure(wantNext, false);
                     return;

@@ -22,6 +22,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public interface Events {
         void onMembersChanged();
         default void onHotspotRequest(Member member) {}
+        default void onHotspotRequest(Member member, boolean direct) { onHotspotRequest(member); }
         default void onGuestHotspot(Member member, Msg offer) {}
         /** A phone asks to join. Call allow() or deny(). */
         void onJoinRequest(Member m);
@@ -143,6 +144,19 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         broadcast(direct);
     }
 
+    /** Offer an existing Direct group only to a connected listener. */
+    public boolean offerDirect(Member member) {
+        Msg details = direct;
+        if (details == null || details.str("ssid").isEmpty()) return false;
+        synchronized (member) {
+            if (member.hotspot || !members.contains(member)) return false;
+            member.upgradeKey = randomToken();
+            return member.conn.send(new Msg("hotspot").put("direct", true).put("ticket", member.upgradeKey)
+                    .put("ssid", details.str("ssid")).put("password", details.str("pass"))
+                    .put("freq", details.integer("freq")).put("port", port()));
+        }
+    }
+
     /** Lets a waiting phone in. */
     public synchronized void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
@@ -192,11 +206,19 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 m.slow = false;
                 c.setIdleLimit(10000);
                 c.start(this);
+                refreshPlayer(c);
                 events.onMembersChanged();
                 return;
             }
         }
         c.close();
+    }
+
+    private void refreshPlayer(Conn link) {
+        link.send(track);
+        link.send(next);
+        Msg latest = state;
+        if (latest != null) link.send(latest);
     }
 
     private record Request(Member member, CompletableFuture<Conn> link) {}
@@ -319,7 +341,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 if (!who.hotspot && c == who.conn) events.onGuestHotspot(who, m);
                 break;
             case "hotspotRequest":
-                if (!who.hotspot && c == who.conn) events.onHotspotRequest(who);
+                if (!who.hotspot && c == who.conn) events.onHotspotRequest(who, m.bool("direct"));
                 break;
             case "primed":
                 int lead = m.integer("lead");
@@ -355,6 +377,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 m.standby = null;
                 m.slow = m.conn.link.slow();
                 m.hotspot = false;
+                refreshPlayer(m.conn);
                 events.onMembersChanged();
                 return;
             }

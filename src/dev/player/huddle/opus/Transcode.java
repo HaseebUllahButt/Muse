@@ -57,6 +57,7 @@ public final class Transcode {
             Job job = new Job(out, tags(src), bitrate);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inEos = false;
+            short[] pcm = new short[0];
             int rate = inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE), chIn = inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
             while (true) {
                 boolean fed = false;
@@ -81,10 +82,11 @@ public final class Transcode {
                     ShortBuffer sb = dec.getOutputBuffer(o).order(ByteOrder.nativeOrder()).asShortBuffer();
                     sb.position(info.offset / 2);
                     sb.limit((info.offset + info.size) / 2);
-                    short[] pcm = new short[sb.remaining()];
-                    sb.get(pcm);
+                    int samples = sb.remaining();
+                    if (pcm.length < samples) pcm = new short[samples];
+                    sb.get(pcm, 0, samples);
                     dec.releaseOutputBuffer(o, false);
-                    job.feed(pcm, chIn);
+                    job.feed(pcm, samples, chIn);
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
                 }
             }
@@ -141,9 +143,9 @@ public final class Transcode {
             return enc;
         }
 
-        void feed(short[] pcm, int chIn) throws Exception {
+        void feed(short[] pcm, int samples, int chIn) throws Exception {
             short[] s = pcm;
-            int frames = pcm.length / chIn;
+            int frames = samples / chIn;
             if (chIn > 2) {                         // fold surround sound into stereo
                 s = new short[frames * 2];
                 for (int i = 0; i < frames; i++) {
@@ -153,34 +155,50 @@ public final class Transcode {
                     s[i * 2 + 1] = (short) Math.max(-32768, Math.min(32767, r / (chIn / 2)));
                 }
             }
-            long t = System.nanoTime();
-            float[] f = rs.passthrough() ? toFloat(s) : rs.process(s, frames);
-            rsNs += System.nanoTime() - t;
-            push(f);
+            if (rs.passthrough()) {
+                // The decoder already produced the exact 48 kHz PCM the encoder needs.
+                reserve(frames * ch);
+                System.arraycopy(s, 0, pending, pendingLen, frames * ch);
+                pendingLen += frames * ch;
+                framesOut += frames;
+            } else {
+                long t = System.nanoTime();
+                float[] f = rs.process(s, frames);
+                rsNs += System.nanoTime() - t;
+                push(f);
+            }
+            // Batch small decoder outputs. writeInput still respects the codec's actual buffer size.
+            if (pendingLen >= OUT_RATE * ch / 10) {
+                long t = System.nanoTime();
+                writeInput(false);
+                drain(false);
+                encNs += System.nanoTime() - t;
+            }
         }
 
         void end() throws Exception {
             if (!rs.passthrough()) push(rs.finish());
+            writeInput(false); // Flush the final short batch before the empty end marker.
             writeInput(true);
             drain(true);
             writer().finish(writer().preSkip() + framesOut);
         }
 
-        private void push(float[] f) throws Exception {
-            if (pendingLen + f.length > pending.length) {
-                short[] n = new short[Math.max(pending.length * 2, pendingLen + f.length)];
+        private void reserve(int samples) {
+            if (pendingLen + samples > pending.length) {
+                short[] n = new short[Math.max(pending.length * 2, pendingLen + samples)];
                 System.arraycopy(pending, 0, n, 0, pendingLen);
                 pending = n;
             }
+        }
+
+        private void push(float[] f) {
+            reserve(f.length);
             for (float v : f) {
                 float x = v * 32767f;
                 pending[pendingLen++] = (short) Math.max(-32768, Math.min(32767, Math.round(x)));
             }
             framesOut += f.length / ch;
-            long t = System.nanoTime();
-            writeInput(false);
-            drain(false);
-            encNs += System.nanoTime() - t;
         }
 
         /** Moves waiting samples into the encoder; on end, also sends the end flag. */
@@ -230,12 +248,6 @@ public final class Transcode {
         private OggOpusWriter writer() throws Exception {
             if (writer == null) writer = new OggOpusWriter(out, head, comments);
             return writer;
-        }
-
-        private static float[] toFloat(short[] s) {
-            float[] f = new float[s.length];
-            for (int i = 0; i < s.length; i++) f[i] = s[i] / 32768f;
-            return f;
         }
 
         /** The encoder's setup data holds a real OpusHead (with its true start delay). */

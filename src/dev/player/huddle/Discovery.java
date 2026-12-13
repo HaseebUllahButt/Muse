@@ -100,8 +100,19 @@ public final class Discovery {
         ble = new BleLink(app);
         // Bluetooth turned on or off while the screen is open: start or stop the Bluetooth part at once.
         android.content.IntentFilter f = new android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
+        f.addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
         android.content.BroadcastReceiver r = new android.content.BroadcastReceiver() {
             @Override public void onReceive(Context x, android.content.Intent i) {
+                if (android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION.equals(i.getAction())) {
+                    main.postDelayed(() -> {
+                        if (ownRid != null && wifiOn()) {
+                            if (groupPass == null) startDirectGroup(ownRid);
+                            else refreshDirect();
+                        }
+                        changed.run();
+                    }, 900);
+                    return;
+                }
                 int st = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1);
                 if (st == android.bluetooth.BluetoothAdapter.STATE_ON) main.postDelayed(Discovery.this::bluetoothCameOn, 500);
                 if (st == android.bluetooth.BluetoothAdapter.STATE_ON || st == android.bluetooth.BluetoothAdapter.STATE_OFF) changed.run();
@@ -132,6 +143,11 @@ public final class Discovery {
         String perm = Build.VERSION.SDK_INT >= 33 ? "android.permission.NEARBY_WIFI_DEVICES"
                 : Manifest.permission.ACCESS_FINE_LOCATION;
         return app.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    boolean wifiOn() {
+        android.net.wifi.WifiManager wifi = app.getSystemService(android.net.wifi.WifiManager.class);
+        return wifi != null && wifi.isWifiEnabled();
     }
 
     /** The permission needed for Wi-Fi Direct. */
@@ -360,7 +376,7 @@ public final class Discovery {
     }
 
     void refreshDirect() {
-        if (groupPass == null || ownRid == null) return;
+        if (groupPass == null || ownRid == null || !wifiOn()) return;
         BleLink.Info info = new BleLink.Info();
         info.ssid = groupSsid;
         info.pass = groupPass;
@@ -425,7 +441,7 @@ public final class Discovery {
     }
 
     private void startDirectGroup(String rid) {
-        if (channel() == null || !directAllowed()) return;
+        if (!wifiOn() || channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
         int wifiFreq = 0;

@@ -294,6 +294,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
             b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn());
+            b.append(huddle.slowLink()).append(huddle.findingWifi());
+            if (huddle.slowLink()) b.append(huddle.discovery.wifiOn());
+            if (huddle.pendingTrack() != null) b.append(huddle.pendingTrack().key);
             Song s = huddle.sessionSong();
             b.append(s == null ? "" : s.path).append(Player.get().isPlaying());
         }
@@ -440,6 +443,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         if (s != null) {
             nowPlaying(c, s);
             body.addView(c, matchWrap(0, 0, 0, 20));
+        }
+        else if (huddle.pendingTrack() != null) {
+            var incoming = huddle.pendingTrack();
+            c.addView(text(incoming.title, 18, WHITE, true));
+            c.addView(text(incoming.artist, 14, GREY, false), matchWrap(0, 4, 0, 0));
+            body.addView(c, matchWrap(0, 0, 0, 14));
+        }
+        if (huddle.slowLink() && !huddle.findingWifi()) {
+            if (!huddle.discovery.wifiOn()) {
+                hint("Bluetooth is slow. Turn on Wi-Fi for faster song transfers.", "Wi-Fi settings",
+                        () -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)));
+            } else if (huddle.role() == Huddle.JOINED) {
+                hint("Songs are using Bluetooth. Try Wi-Fi Direct or a local hotspot.", "Use faster Wi-Fi", huddle::fasterWifi);
+            }
         }
         TextView pick = primary("Choose a song", R.drawable.muse_music);
         tap(pick, this::pickSong);

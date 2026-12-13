@@ -63,6 +63,11 @@ can send song and artist names to external services.
 If a phone does not appear, keep Huddle open on both phones. Turn on Bluetooth
 and allow nearby device access. Some Android versions also ask for location access.
 
+Leave Wi-Fi on for fast local transfers, even when you use mobile data.
+If Muse reconnects over Bluetooth, it tries to move songs to local Wi-Fi.
+Tap **Use faster Wi-Fi** to try again. Accept the local hotspot if Android asks.
+Muse checks playback timing again when the connection changes.
+
 In **Huddle settings**, use **Ask before people join** to review new listeners.
 Once everyone has joined, turn on **Hide this Huddle**. Current listeners stay connected.
 Turn it off to let more people find and join the session.
