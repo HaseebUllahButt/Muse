@@ -45,6 +45,9 @@ public final class Library {
     /** Songs being deleted (Undo still possible): left out of every scan. */
     private static final Set<Long> pendingDelete = java.util.Collections.synchronizedSet(new HashSet<>());
     private boolean scannedWithPermission;
+    /** Callbacks of the scan now running, and whether it could read music. Main thread only. */
+    private ArrayList<Runnable> running;
+    private boolean runningPermitted;
     private Context app;
     private ContentObserver observer;
     private final Runnable rescan = () -> { if (loaded && app != null && hasPermission(app)) start(app, null); };
@@ -81,7 +84,10 @@ public final class Library {
 
     /** Loads once; runs done (may be null) on the main thread when ready. */
     public void load(Context c, Runnable done) {
-        if (loaded && !loading && (scannedWithPermission || !hasPermission(c))) { if (done != null) main.post(done); return; }
+        boolean permitted = hasPermission(c);
+        // A scan already running gives the same result, so wait for it instead of starting a second one.
+        if (loading && (runningPermitted || !permitted)) { if (done != null) running.add(done); return; }
+        if (loaded && !loading && (scannedWithPermission || !permitted)) { if (done != null) main.post(done); return; }
         start(c, done);
     }
 
@@ -227,6 +233,8 @@ public final class Library {
         // A reload requested during this query needs the results of the next query.
         ArrayList<Runnable> callbacks = new ArrayList<>(waiting);
         waiting.clear();
+        running = callbacks;
+        runningPermitted = hasPermission(appCtx);
         Thread t = new Thread(() -> {
             Scan scan = scan(appCtx);
             main.post(() -> publish(scan, callbacks));
