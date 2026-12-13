@@ -175,6 +175,8 @@ public final class GuestCore implements Conn.Handler {
 
     public void primed(long request, int leadMs) { send(new Msg("primed").put("id", request).put("lead", leadMs)); }
 
+    public void buffered(String key) { send(new Msg("buffered").put("key", key)); }
+
     public void ready(String key) { send(new Msg("ready").put("key", key)); }
 
     public void sendStatus(String status, int progress, int errMs) {

@@ -66,6 +66,19 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             if (!Integer.valueOf(1).equals(positions.poll(3, TimeUnit.SECONDS))
                     || !"Host · Guest".equals(received.title) || !first.group().key.equals(received.key)
                     || !first.group().event.equals(received.event)) throw new AssertionError("Guest folder");
+            HostCore.Member listener = first.members.get(0);
+            TrackInfo song = new TrackInfo("new", "Next", "Artist", "", "opus", 120000, 12000, false);
+            first.setNext(song);
+            if (first.canChain()) throw new AssertionError("Started an unbuffered next song");
+            listener.bufferedKey = song.key;
+            if (!first.canChain()) throw new AssertionError("Buffered transition blocked");
+            first.setTrack(song);
+            if (first.allReady(song.key)) throw new AssertionError("Started before download");
+            listener.readyKey = song.key;
+            listener.status = "failed";
+            if (first.allReady(song.key)) throw new AssertionError("Started after transfer failure");
+            listener.status = "wait";
+            if (!first.allReady(song.key)) throw new AssertionError("Listener ready");
             RoomGroup pair = first.group();
             accepting = second;
             new GuestCore("127.0.0.1", second.port(), this).connect("Renamed", "host-id", 0, 1500, null);

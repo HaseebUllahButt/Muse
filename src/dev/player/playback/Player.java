@@ -477,6 +477,7 @@ public final class Player implements Engine.Callback {
         boolean onCommand(String cmd, int arg);
         /** Wait for a shared start time instead of playing immediately. */
         default boolean deferStart() { return false; }
+        default boolean canChain() { return true; }
         /** The user picked a song to play. Return true to stop the normal action. */
         default boolean onPlay(Song s) { return false; }
     }
@@ -637,8 +638,11 @@ public final class Player implements Engine.Callback {
         open(play, 0, direction);
     }
 
+    public void refreshNext() { if (!opening) updateNext(); }
+
     private void updateNext() {
         if (!engine.hasSong()) return;
+        if (remote != null && !remote.canChain()) { engine.setNext(null); return; }
         boolean stopAfter = SleepTimer.get(app).isAfterSong();
         int n = q.repeat == REPEAT_ONE || stopAfter ? -1 : q.nextIndex(false);
         engine.setNext(n >= 0 ? q.order.get(n) : null);

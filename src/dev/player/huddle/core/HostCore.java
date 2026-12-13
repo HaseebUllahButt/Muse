@@ -54,7 +54,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public final int filePort;
         final String token = randomToken();
         /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
-        public volatile String status = "joining", readyKey = "";
+        public volatile String status = "joining", readyKey = "", bufferedKey = "";
         public volatile long primed;
         public volatile int leadMs;
         public volatile int progress = -1, errMs;
@@ -117,14 +117,34 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public void setTrack(TrackInfo t) {
         track = t == null ? new Msg("track") : t.into(new Msg("track"));
-        for (Member m : members) if ("failed".equals(m.status)) m.status = "wait";
+        for (Member m : members) {
+            m.readyKey = "";
+            m.primed = 0;
+            m.status = "wait";
+        }
         broadcast(track);
     }
 
-    public void setNext(TrackInfo t) { next = t == null ? new Msg("next") : t.into(new Msg("next")); broadcast(next); }
+    public boolean allReady(String key) {
+        for (Member m : members) if (!key.equals(m.readyKey) || "failed".equals(m.status)) return false;
+        return true;
+    }
+
+    public void setNext(TrackInfo t) {
+        next = t == null ? new Msg("next") : t.into(new Msg("next"));
+        for (Member m : members) m.bufferedKey = "";
+        broadcast(next);
+    }
+
+    public boolean canChain() {
+        String key = next.str("key");
+        for (Member m : members) if (key.isEmpty() || !key.equals(m.bufferedKey)) return false;
+        return true;
+    }
 
     public void prime(String key, int position, long request) {
-        broadcast(new Msg("prime").put("key", key).put("pos", position).put("id", request));
+        for (Member m : members) if (m.primed != request && key.equals(m.readyKey))
+            m.conn.send(new Msg("prime").put("key", key).put("pos", position).put("id", request));
     }
 
     public void resync() { broadcast(new Msg("resync")); }
@@ -348,7 +368,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 who.leadMs = lead <= 0 ? 900 : Math.min(2000, lead);
                 who.primed = m.lng("id");
                 break;
+            case "buffered":
+                who.bufferedKey = m.str("key");
+                events.onMembersChanged();
+                break;
             case "ready":
+                who.status = "wait";
                 who.readyKey = m.str("key");
                 events.onMembersChanged();
                 break;
