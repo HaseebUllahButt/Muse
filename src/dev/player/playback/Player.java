@@ -81,6 +81,9 @@ public final class Player implements Engine.Callback {
         return t;
     });
     private int errorsInRow;
+    private long serverDiedAt;        // last restart of the system media service (elapsedRealtime)
+    /** Play was pressed before the last session was restored (app just started): play once it is. */
+    private boolean playAfterRestore;
     private int seekDir, seekTicks;
     private AudioFocusRequest focus;
     PlaybackService service;          // set by the service while it runs
@@ -159,7 +162,7 @@ public final class Player implements Engine.Callback {
     /** Starts or continues playback of the current song. */
     public void resume() {
         if (remote("play", 0)) return;
-        if (q.current() == null) return;
+        if (q.current() == null) { if (!restored) playAfterRestore = true; return; }
         if (opening) { openPlay = true; return; }   // starts when it is ready
         if (!engine.hasSong()) { open(true, pendingSeek, 0); return; }
         if (!requestFocus()) return;
@@ -171,6 +174,7 @@ public final class Player implements Engine.Callback {
     public void pause() {
         if (remote("pause", 0)) return;
         resumeOnFocus = false;
+        playAfterRestore = false;
         pauseInternal();
     }
 
@@ -698,6 +702,17 @@ public final class Player implements Engine.Callback {
         skipBroken(wasPlaying, +1, q.current());
     }
 
+    /** The system media service restarted: open the same song again where it was, with a new equalizer. */
+    @Override public void onServerDied(int posMs) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean again = now - serverDiedAt < 10000;
+        serverDiedAt = now;
+        if (again || q.current() == null) { onError(); return; }   // keeps failing: skip as before
+        Log.w(TAG, "media service restarted, reopening at " + posMs + " ms");
+        Eq.get(app).recreate();
+        open(playing, posMs, 0);
+    }
+
     private void message(String text) {
         if (toast != null) toast.cancel();
         toast = Toast.makeText(app, text, Toast.LENGTH_SHORT);
@@ -882,6 +897,8 @@ public final class Player implements Engine.Callback {
         restored = true;
         Library lib = Library.get();
         List<Song> original = songs(lib, prefs.getString("original", ""));
+        boolean play = playAfterRestore;
+        playAfterRestore = false;
         if (original.isEmpty()) return;
         boolean shuffle = prefs.getBoolean("shuffle", false);
         List<Song> order = shuffle ? songs(lib, prefs.getString("order", "")) : original;
@@ -901,7 +918,7 @@ public final class Player implements Engine.Callback {
         q.index = Math.max(0, Math.min(at.getInt("index", 0), q.order.size() - 1));
         fireQueue();
         fireModes();
-        open(false, at.getInt("pos", 0), 0);
+        open(play, at.getInt("pos", 0), 0);
         Log.i(TAG, "restored " + q.order.size() + " songs at " + q.index);
     }
 

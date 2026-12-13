@@ -39,6 +39,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         /** ReplayGain volume factor (0..1) for a song. Never blocks: if the tags are not read yet it
          *  returns a safe guess, reads them in the background and calls refreshGains() after. */
         float songGain(Song s);
+        /** The system media service restarted and took the current player with it. posMs = where it was. */
+        default void onServerDied(int posMs) { onError(); }
     }
 
     private static final String TAG = "Engine";
@@ -622,7 +624,15 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         Log.w(TAG, "error " + what + "/" + extra);
         if (next != null && mp == next.mp) { dropNext(); return true; }
         if (fading != null && mp == fading.mp) { dropFading(); return true; }
-        if (cur != null && mp == cur.mp) { release(); cb.onError(); }
+        if (cur != null && mp == cur.mp) {
+            Track t = cur;
+            // The dead player cannot be asked: estimate from the last position read.
+            long pos = t.lastAt == 0 ? 0 : t.lastPos + (wantPlay ? (long) ((SystemClock.uptimeMillis() - t.lastAt) * speed) : 0);
+            if (t.durMs > 0) pos = Math.min(pos, Math.max(0, t.durMs - 500));
+            release();
+            if (what == MediaPlayer.MEDIA_ERROR_SERVER_DIED) cb.onServerDied((int) pos);   // the song is fine: open it again
+            else cb.onError();
+        }
         return true;
     }
 }

@@ -181,6 +181,9 @@ public final class Eq implements AudioOutputs.Listener {
         create();
     }
 
+    /** Makes the effect again (the system media service restarted and dropped it). */
+    public void recreate() { create(); }
+
     private void create() {
         releaseFx();
         if (session <= 0) return;
