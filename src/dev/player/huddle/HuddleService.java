@@ -16,17 +16,21 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.util.Log;
 
 import dev.player.R;
+import dev.player.playback.Player;
 
 /** Keeps the session alive with the screen off, and keeps Wi-Fi quick (low delay). */
-public class HuddleService extends Service implements Huddle.Listener {
+public class HuddleService extends Service implements Huddle.Listener, Player.Listener {
     private static final String CHANNEL = "huddle", ACTION_LEAVE = "dev.player.HUDDLE_LEAVE";
     private static final int ID = 7, ASK_ID = 8;
     private static final String ASK_CHANNEL = "huddle_ask";
     private Huddle huddle;
     private WifiManager.WifiLock wifiLock;
+    /** Keeps the phone awake while paused, so it still answers the host's 1 s check and is not dropped. */
+    private PowerManager.WakeLock wakeLock;
     private static volatile boolean running;
     private String shown = "";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -87,7 +91,11 @@ public class HuddleService extends Service implements Huddle.Listener {
         wifiLock = wm.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "huddle");
         wifiLock.acquire();
+        wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "muse:huddle");
+        wakeLock.setReferenceCounted(false);
+        Player.get().addListener(this);
         huddle.addListener(this);
+        updateWake();
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network, main);
     }
 
@@ -106,10 +114,21 @@ public class HuddleService extends Service implements Huddle.Listener {
     }
 
     @Override public void onHuddleChanged() {
+        updateWake();
         if (huddle.role() == Huddle.IDLE) { running = false; stopSelf(); return; }
         String text = text();
         if (text.equals(shown)) return;
         getSystemService(NotificationManager.class).notify(ID, build());
+    }
+
+    @Override public void onPlayStateChanged(boolean playing) { updateWake(); }
+
+    // Playing music already keeps the phone awake. Hold the lock only while paused in a session.
+    private void updateWake() {
+        if (wakeLock == null) return;
+        boolean want = huddle.role() != Huddle.IDLE && !Player.get().isPlaying();
+        if (want && !wakeLock.isHeld()) wakeLock.acquire();
+        else if (!want && wakeLock.isHeld()) wakeLock.release();
     }
 
     private String text() {
@@ -141,6 +160,9 @@ public class HuddleService extends Service implements Huddle.Listener {
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
         main.removeCallbacks(refresh);
         huddle.removeListener(this);
+        Player.get().removeListener(this);
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        wakeLock = null;
         running = false;
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         stopForeground(true);
