@@ -64,7 +64,7 @@ only on Wi-Fi, never on mobile data.
 
 ### Invite a friend over the internet
 
-1. Start a Huddle and tap **Invite by link**. Share the link privately.
+1. Start a Huddle and tap **Invite by link**. Use **Copy link** or **Share** to send it privately.
 2. Open the link on the other phone and tap **Join**. You can also paste the link under **Huddle → Join with link**.
 3. Compare the four digits on both phones. Tap **Allow** on the host phone if they match.
 

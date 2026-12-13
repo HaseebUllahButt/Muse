@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** One invite per guest. The URL fragment never goes to the coordinator. */
 final class RemoteInvite implements Link.Dialer {
@@ -31,6 +32,7 @@ final class RemoteInvite implements Link.Dialer {
     private volatile RemoteRelay relay;
     private volatile boolean closed;
     private volatile boolean expired;
+    private final AtomicBoolean mailbox = new AtomicBoolean();
 
     static String parse(String url) {
         for (String prefix : new String[]{PREFIX, "musehuddle://join/"})
@@ -124,32 +126,45 @@ final class RemoteInvite implements Link.Dialer {
 
     void publish(java.util.function.Consumer<String> done) {
         io.execute(() -> {
+            if (closed) return;
             try { post("create", new JSONObject()); }
-            catch (Exception e) { done.accept(null); return; }
-            done.accept(PREFIX + key);
-            String last = "";
-            while (!closed && !expired) {
-                try {
-                    JSONObject msg = post("listen", new JSONObject().put("id", last));
-                    if (!msg.has("id") || closed) continue;
-                    last = msg.getString("id");
-                    String offer = crypt(false, "offer"+last, msg.getString("data"));
-                    String local;
-                    if ("relay".equals(offer)) {
-                        openRelay(last);
-                        local = "relay";
-                    } else {
-                        RemotePeer p = createPeer();
-                        p.remote(offer);
-                        local = p.local();
-                    }
-                    String answer = crypt(true, "answer"+last, local);
-                    post("answer", new JSONObject().put("id",last).put("data",answer));
-                } catch (Exception | LinkageError e) {
-                    if (!closed && !expired) android.os.SystemClock.sleep(1500);
-                }
+            catch (Exception e) {
+                android.util.Log.w("Huddle", "Invite creation failed: " + e.getClass().getSimpleName());
+                done.accept(null);
+                return;
             }
+            mailbox.set(true);
+            if (closed) { removeMailbox(); return; }
+            done.accept(PREFIX + key);
+            // The long-lived listener must not keep the screen's callback.
+            io.execute(this::listen);
         });
+    }
+
+    private void listen() {
+        String last = "";
+        while (!closed && !expired) {
+            try {
+                JSONObject msg = post("listen", new JSONObject().put("id", last));
+                if (!msg.has("id") || closed) continue;
+                last = msg.getString("id");
+                String offer = crypt(false, "offer"+last, msg.getString("data"));
+                String local;
+                if ("relay".equals(offer)) {
+                    openRelay(last);
+                    local = "relay";
+                } else {
+                    RemotePeer p = createPeer();
+                    p.remote(offer);
+                    local = p.local();
+                }
+                String answer = crypt(true, "answer"+last, local);
+                post("answer", new JSONObject().put("id",last).put("data",answer));
+            } catch (Exception | LinkageError e) {
+                if (!closed && !expired) android.os.SystemClock.sleep(1500);
+            }
+        }
+
     }
 
     private RemoteRelay openRelay(String id) throws IOException {
@@ -200,11 +215,16 @@ final class RemoteInvite implements Link.Dialer {
 
     boolean expired() { return expired || closed; }
 
-    void close() {
-        closed = true;
-        if (host != null) io.execute(() -> {
+    // A cancelled request may still be creating its mailbox. Remove it once creation finishes.
+    private void removeMailbox() {
+        if (mailbox.getAndSet(false)) io.execute(() -> {
             try { post("close", new JSONObject()); } catch (Exception ignored) {}
         });
+    }
+
+    void close() {
+        closed = true;
+        removeMailbox();
         // Allow the encrypted leave or end message to drain first.
         RemotePeer p = peer;
         RemoteRelay r = relay;

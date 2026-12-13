@@ -63,6 +63,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private LinearLayout transferError;
     private String shownSig = "";
     private SongPicker chooser;
+    private InvitePrompt invitePrompt;
     private TextView elapsed;
     private SongWave timeline;
     private WaveformExtractor waves;
@@ -179,6 +180,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override public void onBackPressed() { backToPlayer(); }
 
     @Override protected void onDestroy() {
+        if (invitePrompt != null) invitePrompt.dialog.dismiss();
         if (waves != null) waves.shutdown();
         super.onDestroy();
     }
@@ -241,6 +243,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     /** Rebuilds the main part only when something the user sees changed. */
     private void render(boolean force) {
+        if (invitePrompt != null) invitePrompt.refresh();
         HuddleHistory history = huddle.history();
         destination.setVisibility(history == null ? View.GONE : View.VISIBLE);
         if (history != null) {
@@ -353,11 +356,98 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private void shareInvite() {
-        huddle.invite(url -> {
-            if (isFinishing() || isDestroyed()) return;
-            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url);
-            startActivity(Intent.createChooser(send, "Invite one person · 15 minutes"));
-        });
+        if (invitePrompt != null || huddle.role() != Huddle.HOSTING || huddle.hidden()) return;
+        invitePrompt = new InvitePrompt();
+        invitePrompt.show();
+    }
+
+    /** Keep the link available even if the Android share sheet closes without a target. */
+    private final class InvitePrompt {
+        final AlertDialog dialog = new AlertDialog.Builder(HuddleActivity.this,
+                android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Invite by link").setMessage("Creating link…")
+                .setNegativeButton("Close", null).setNeutralButton("Copy link", null)
+                .setPositiveButton("Share", null).create();
+        private final int waiting = huddle.requests().size();
+        private RemoteInvite invite;
+        private boolean shared;
+        private String link;
+
+        void refresh() {
+            if (huddle.role() != Huddle.HOSTING || huddle.hidden()
+                    || (shared && huddle.requests().size() > waiting)) {
+                dialog.dismiss(); // Show the approval code and Allow button.
+            } else if (link != null && invite.expired()) {
+                link = null;
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.GONE);
+                retry("This link expired. Create a new one to invite someone.");
+            }
+        }
+
+        void show() {
+            dialog.setOnDismissListener(d -> {
+                if (invitePrompt == this) invitePrompt = null;
+                if (!shared && invite != null) huddle.discardInvite(invite);
+            });
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> copy());
+            create();
+        }
+
+        void create() {
+            dialog.setMessage("Creating link…");
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.GONE);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setVisibility(View.GONE);
+            shared = false;
+            invite = huddle.invite(url -> {
+                if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+                if (url == null) {
+                    retry("Could not create a link. Check your internet connection and try again.");
+                    return;
+                }
+                link = url;
+                dialog.setMessage("For one person. Valid for 15 minutes.\n\n" + url);
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText("Copy link");
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setVisibility(View.VISIBLE);
+                android.widget.Button share = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                share.setText("Share");
+                share.setOnClickListener(v -> share());
+                share.setVisibility(View.VISIBLE);
+            });
+            if (invite == null) retry("All invite links are in use. Wait for a link to expire.");
+        }
+
+        void retry(String message) {
+            dialog.setMessage(message);
+            android.widget.Button retry = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            retry.setText("Retry");
+            retry.setOnClickListener(v -> create());
+            retry.setVisibility(View.VISIBLE);
+        }
+
+        void copy() {
+            android.content.ClipData clip = android.content.ClipData.newPlainText("Muse invite", link);
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            try {
+                getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+                shared = true; // The recipient can use this invite after the dialog closes.
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText("Copied");
+            } catch (RuntimeException e) {
+                dialog.setMessage("Could not copy. Use Share instead.\n\n" + link);
+            }
+        }
+
+        void share() {
+            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link);
+            try {
+                startActivity(Intent.createChooser(send, null));
+                shared = true;
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                dialog.setMessage("Sharing is unavailable. Use Copy link instead.\n\n" + link);
+            }
+        }
     }
 
     private void buildIdle() {

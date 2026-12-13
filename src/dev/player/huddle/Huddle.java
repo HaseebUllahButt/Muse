@@ -554,27 +554,22 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }, direct ? 6200 : 1850);
     }
 
-    void invite(java.util.function.Consumer<String> ready) {
-        if (role != HOSTING || hidden()) return;
+    RemoteInvite invite(java.util.function.Consumer<String> ready) {
+        if (role != HOSTING || hidden()) return null;
         invites.removeIf(RemoteInvite::expired);
-        if (invites.size() >= HostCore.MAX_MEMBERS) {
-            lastMessage = "All invite slots are in use.";
-            fire();
-            return;
-        }
+        if (invites.size() >= HostCore.MAX_MEMBERS) return null;
         RemoteInvite invite = new RemoteInvite(app, host, null);
         invites.add(invite);
         invite.publish(link -> main.post(() -> {
             if (!invites.contains(invite)) return;
-            if (link == null) {
-                invites.remove(invite);
-                lastMessage = "Could not create an invite. Check your internet connection.";
-            } else if (!hidden()) {
-                lastMessage = "";
-                ready.accept(link);
-            }
-            fire();
+            if (link == null) invites.remove(invite);
+            ready.accept(link);
         }));
+        return invite;
+    }
+
+    void discardInvite(RemoteInvite invite) {
+        if (invites.remove(invite)) invite.close();
     }
 
     void joinInvite(String key) {
