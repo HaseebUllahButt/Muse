@@ -490,7 +490,7 @@ final class PcmEngine {
             // The regular music queue may hold hundreds of milliseconds of
             // silence. Only shorten it during the synchronized countdown.
             musicBuffer = at.getBufferSizeInFrames();
-            at.setBufferSizeInFrames(Math.min(musicBuffer, rate * 60 / 1000));
+            at.setBufferSizeInFrames(Math.min(musicBuffer, rate / 10));
             int frames = Math.min(at.getBufferSizeInFrames(), rate / 5);
             short[] silence = new short[frames * 2];
             int n = at.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
@@ -512,7 +512,7 @@ final class PcmEngine {
                     long heard = heardFrame(System.nanoTime());
                     // Use the real output clock as soon as it advances. Keep
                     // the longer fallback for phones without audio timestamps.
-                    if (tsFrame >= rate / 32 || (tsFrame < 0 && heard >= rate / 2)) {
+                    if (tsFrame >= rate / 16 || (tsFrame < 0 && heard >= rate / 2)) {
                         leadMs = (int) Math.max(0, (written - heard) * 1000L / rate);
                         warm = true;
                     }
@@ -524,6 +524,8 @@ final class PcmEngine {
                 long now = System.nanoTime();
                 long left = heardFrame(now) - written + (target - now) * rate / 1_000_000_000L;
                 if (left <= 0) {
+                    Log.d(TAG, "First sample " + (-left * 1000 / rate) + " ms late, queue "
+                            + (written - heardFrame(now)) * 1000 / rate + " ms");
                     if (musicBuffer > 0) at.setBufferSizeInFrames(musicBuffer);
                     return;
                 }

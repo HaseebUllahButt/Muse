@@ -1574,6 +1574,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     guestWarming = 0;
                     long when = guest == null ? 0 : guest.toLocal(hostNs) - latency.extraMs() * 1_000_000L;
                     if (playing && guest.clock.ready() && player.startPrepared(when)) {
+                        Log.d(TAG, "Group start in " + (when - System.nanoTime()) / 1_000_000L + " ms");
                         scheduledAt = hostNs;
                         settleUntil = when + 500_000_000L;
                         errN = 0;
