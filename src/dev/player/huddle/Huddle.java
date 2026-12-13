@@ -80,6 +80,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private boolean wifiWasOn, triedFastLink;
     private final ExecutorService transfers = Executors.newFixedThreadPool(2);
     private final ExecutorService connections = Executors.newFixedThreadPool(2);
+    /** Address checks get their own threads, so the winning link never waits behind them. */
+    private final ExecutorService probes = Executors.newFixedThreadPool(3);
     private final ArrayList<Listener> listeners = new ArrayList<>();
     private final ExecutorService work = Executors.newFixedThreadPool(2);
     private final File cache;
@@ -385,16 +387,28 @@ public final class Huddle implements Player.Listener, Player.Remote {
             connect("Bluetooth", r.psm, BtLink.to(app, r.dev, r.psm), () -> failJoin(fail));
         };
         Udp gu = startGuestUdp();
-        // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
-        Runnable viaBluetooth = () -> discovery.prepare(r, () -> guestCands, () -> {
+        Runnable next = () -> {
             if (role != JOINING || guestUdp != gu) return;
             if (onlyBluetooth || testNoWifi) { bluetooth.run(); return; }
             raceWifi(r, gu, bluetooth);
+        };
+        // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
+        if (testNoWifi || onlyBluetooth || onlyDirect || r.host == null) {
+            discovery.prepare(r, () -> guestCands, next);
+            return;
+        }
+        // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links, so ask
+        // Bluetooth for the details at the same time. Move on once the Wi-Fi try failed and both are done.
+        boolean[] fetched = {false}, wifiFailed = {false};
+        discovery.prepare(r, () -> guestCands, () -> {
+            fetched[0] = true;
+            if (wifiFailed[0]) next.run();
         });
-        if (testNoWifi || onlyBluetooth || onlyDirect) { viaBluetooth.run(); return; }
-        // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links.
-        if (r.host != null) { connectTimeoutMs = 1100; connect(r.host, r.port, viaBluetooth); }
-        else viaBluetooth.run();
+        connectTimeoutMs = 1100;
+        connect(r.host, r.port, () -> {
+            wifiFailed[0] = true;
+            if (fetched[0]) next.run();
+        });
     }
 
     // ---- Direct internet link ----
@@ -504,7 +518,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             connectTimeoutMs = 1800;
             connect(ip, r.port, fallback);
         };
-        for (String ip : ips) connections.execute(() -> {
+        for (String ip : ips) probes.execute(() -> {
             boolean confirmed = false;
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new InetSocketAddress(ip, r.port), 700);
