@@ -478,6 +478,7 @@ public final class Player implements Engine.Callback {
         /** Wait for a shared start time instead of playing immediately. */
         default boolean deferStart() { return false; }
         default boolean canChain() { return true; }
+        default boolean waitForHost() { return false; }
         /** The user picked a song to play. Return true to stop the normal action. */
         default boolean onPlay(Song s) { return false; }
     }
@@ -655,6 +656,8 @@ public final class Player implements Engine.Callback {
             fireTrack(switchedTo, +1);
             updateNext();
             save();
+        } else if (remote != null && !remote.canChain() && remote.waitForHost()) {
+            setPlaying(false);
         } else if (SleepTimer.get(app).isAfterSong()) {   // sleep timer: stop, ready at the next song
             if (n >= 0) { q.index = n; open(false, 0, +1); } else { engine.seekTo(0); setPlaying(false); }
             savePosition();

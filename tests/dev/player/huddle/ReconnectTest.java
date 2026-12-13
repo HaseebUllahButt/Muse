@@ -93,6 +93,16 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             if (a == null || b == null || a.equals(b) || a + b != 3 || !"Host · Guest · Guest".equals(received.title)
                     || pair.key.equals(received.key) || !pair.event.equals(received.event))
                 throw new AssertionError("Two listeners with one name");
+            HostCore.Member late = first.members.get(1);
+            if (first.allReady(song.key) || first.canChain())
+                throw new AssertionError("A second listener is still loading");
+            late.bufferedKey = song.key;
+            if (!first.canChain() || first.allReady(song.key))
+                throw new AssertionError("Prefetch must not start playback");
+            late.readyKey = song.key;
+            if (!first.allReady(song.key)) throw new AssertionError("Both listeners are ready");
+            first.setTrack(song);
+            if (first.allReady(song.key)) throw new AssertionError("Replay used old acknowledgements");
             System.out.println("Group identity, host changes and duplicate names passed");
         } finally {
             first.close();

@@ -633,6 +633,7 @@ public final class Discovery {
         // fails on some phones even though the original link is still usable.
         currentGroup(group -> {
             if (attempt != directAttempt) return;
+            if (r.ssid == null || r.pass == null) { cb.done(null, false); return; }
             if (group != null && !group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
                 Log.i(TAG, "reusing current direct group");
                 directJoined = true;
@@ -660,7 +661,7 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     private void joinGroup(Room r, Joined cb, int attempt, boolean first) {
         if (attempt != directAttempt) return;
-        if (ch == null || !directAllowed()) { cb.done(null, false); return; }
+        if (ch == null || !directAllowed() || r.ssid == null || r.pass == null) { cb.done(null, false); return; }
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
         if (first && r.freq > 0) b.setGroupOperatingFrequency(r.freq);
         Log.i(TAG, "joining direct group " + (first ? "on " + r.freq + " MHz" : "on any channel"));

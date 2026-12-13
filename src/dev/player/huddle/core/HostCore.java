@@ -38,6 +38,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         private volatile Conn standby;
         private String upgradeKey;
         public volatile boolean hotspot;
+        private volatile boolean left;
 
         public synchronized void offerHotspot(String ssid, String password, int port, boolean wpa3) {
             upgradeKey = ssid == null ? null : randomToken();
@@ -72,6 +73,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public final String roomName, roomId;
     public final List<Member> members = new CopyOnWriteArrayList<>();
     public final List<Member> waiting = new CopyOnWriteArrayList<>();
+    private final ConcurrentHashMap<String, Member> missing = new ConcurrentHashMap<>();
+    public boolean hasListeners() { return !members.isEmpty() || !missing.isEmpty(); }
+    public List<Member> reconnecting() { return new java.util.ArrayList<>(missing.values()); }
+
     private final String hostToken = randomToken();
     private final java.util.LinkedHashMap<String, String> participants = new java.util.LinkedHashMap<>();
     private final String event = java.util.UUID.randomUUID().toString();
@@ -126,6 +131,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public boolean allReady(String key) {
+        if (!missing.isEmpty()) return false;
         for (Member m : members) if (!key.equals(m.readyKey) || "failed".equals(m.status)) return false;
         return true;
     }
@@ -137,9 +143,14 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public boolean canChain() {
+        if (!missing.isEmpty()) return false;
         String key = next.str("key");
         for (Member m : members) if (key.isEmpty() || !key.equals(m.bufferedKey)) return false;
         return true;
+    }
+
+    private void updateChain() {
+        broadcast(new Msg("chain").put("key", canChain() ? next.str("key") : ""));
     }
 
     public void prime(String key, int position, long request) {
@@ -181,6 +192,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public synchronized void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
         members.add(m);
+        missing.remove(m.id);
         if (hidden) tickets.put(m.id, m.token);
         participants.putIfAbsent(RoomGroup.tag(m.id), m.name);
         group = new RoomGroup(event, started, participants);
@@ -202,7 +214,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         events.onMembersChanged();
     }
 
-    public synchronized void kick(Member m) { tickets.remove(m.id, m.token); end(m, "removed"); }
+    public synchronized void kick(Member m) {
+        tickets.remove(m.id, m.token);
+        m.left = true;
+        if (missing.remove(m.id, m)) sendMembers();
+        else end(m, "removed");
+    }
 
     private void end(Member m, String why) {
         synchronized (m) {
@@ -224,6 +241,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 m.conn = c;
                 m.hotspot = true;
                 m.slow = false;
+                cancelTransfers(m);
                 c.setIdleLimit(10000);
                 c.start(this);
                 refreshPlayer(c);
@@ -250,7 +268,20 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 || !r.link.complete(c)) c.close();
     }
 
+    private void cancelTransfers(Member m) {
+        for (Request r : requests.values()) if (r.member == m) {
+            r.link.thenAccept(Conn::close);
+            r.link.cancel(false);
+        }
+    }
+
     public boolean fetchFrom(Member m, String key, String what, File dest, Files.Progress p) {
+        Conn before = m.conn;
+        if (fetchOnce(m, key, what, dest, p)) return true;
+        return before != m.conn && fetchOnce(m, key, what, dest, p);
+    }
+
+    private boolean fetchOnce(Member m, String key, String what, File dest, Files.Progress p) {
         if (!members.contains(m)) return false;
         if (m.filePort > 0 && !m.slow) // older phones listen on a separate Wi-Fi port
             return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
@@ -284,6 +315,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private void broadcast(Msg m) { for (Member x : members) x.conn.send(m); }
 
     private void sendMembers() {
+        updateChain();
         List<Member> current = new java.util.ArrayList<>(members);
         StringBuilder b = new StringBuilder(roomName);       // host first
         for (Member x : current) b.append('\n').append(x.name);
@@ -354,7 +386,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             } else c.send(reply.put("t2", System.nanoTime()));
             return;
         }
-        if ("bye".equals(m.type)) { tickets.remove(who.id, who.token); c.close(); return; }
+        if (c != who.conn) return;
+        if ("bye".equals(m.type)) { who.left = true; tickets.remove(who.id, who.token); c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
             case "guestHotspot":
@@ -370,6 +403,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 break;
             case "buffered":
                 who.bufferedKey = m.str("key");
+                updateChain();
                 events.onMembersChanged();
                 break;
             case "ready":
@@ -393,7 +427,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         }
     }
 
-    @Override public void onClosed(Conn c) {
+    @Override public synchronized void onClosed(Conn c) {
         Member m = (Member) c.tag;
         synchronized (m) {
             if (c != m.conn) { if (c == m.standby) m.standby = null; return; }
@@ -402,13 +436,18 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 m.standby = null;
                 m.slow = m.conn.link.slow();
                 m.hotspot = false;
+                cancelTransfers(m);
                 refreshPlayer(m.conn);
                 events.onMembersChanged();
                 return;
             }
         }
         if (waiting.remove(m)) events.onMembersChanged();
-        if (members.remove(m)) sendMembers();
+        if (members.contains(m) && !m.left) missing.put(m.id, m);
+        if (members.remove(m)) {
+            cancelTransfers(m);
+            sendMembers();
+        }
     }
 
     static String randomToken() {

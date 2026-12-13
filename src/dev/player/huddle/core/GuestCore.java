@@ -17,6 +17,7 @@ public final class GuestCore implements Conn.Handler {
         default void onHotspot(GuestCore source, Msg offer) {}
         default void onFallback(GuestCore source) {}
         default void onResync() {}
+        default void onChain(String key) {}
         default void onOfferFailed(String key) {}
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
@@ -283,6 +284,7 @@ public final class GuestCore implements Conn.Handler {
             case "hotspot": events.onHotspot(this, m); break;
             case "sendFile": sendFile(m); break;
             case "offerFailed": events.onOfferFailed(m.str("key")); break;
+            case "chain": events.onChain(m.str("key")); break;
             case "resync": if (c == conn) events.onResync(); break;
             case "pong":
                 if (c == conn) clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());

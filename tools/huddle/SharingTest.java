@@ -3,6 +3,7 @@ import java.io.File;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /** Local two-way check. The guest has no listening port. */
@@ -41,7 +42,16 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
         File song = File.createTempFile("huddle-source", ".bin");
         File copy = File.createTempFile("huddle-copy", ".bin");
         File lyrics = File.createTempFile("huddle-lyrics", ".lrc");
-        HostCore host = new HostCore("Host", "test", (k, w) -> "lrc".equals(w) ? lyrics : null, this);
+        CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
+        HostCore host = new HostCore("Host", "test", (k, w) -> {
+            if ("switch".equals(k)) {
+                started.countDown();
+                try { resume.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+                return song;
+            }
+            return "lrc".equals(w) ? lyrics : null;
+        }, this);
         GuestCore guest = new GuestCore("127.0.0.1", host.port(), this);
         try {
             Files.write(song.toPath(), new byte[160001]);
@@ -51,8 +61,17 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
             guest.requestHotspot();
             String keyOnce = ticket.get(5, TimeUnit.SECONDS);
             Link.Dialer path = Link.Tcp.to("127.0.0.1", host.port(), 2000);
+            int previous = guest.route();
+            CompletableFuture<Boolean> pending = CompletableFuture.supplyAsync(
+                    () -> guest.fetch("switch", "file", copy, null));
+            if (!started.await(3, TimeUnit.SECONDS)) throw new AssertionError("transfer never started");
             if (guest.upgrade(path, "invalid") || !guest.upgrade(path, keyOnce) || host.members.size() != 1)
                 throw new AssertionError("local link upgrade");
+            if (guest.route() == previous || pending.get(2, TimeUnit.SECONDS) || copy.length() != 0)
+                throw new AssertionError("old transfer survived the upgrade");
+            resume.countDown();
+            if (!guest.fetch("switch", "file", copy, null) || Files.mismatch(song.toPath(), copy.toPath()) != -1)
+                throw new AssertionError("transfer did not recover on the faster link");
             TrackInfo track = new TrackInfo("song", "Song", "Artist", "", "bin", 1000, song.length(), true);
             Files.writeString(lyrics.toPath(), "[00:01.00]Test line");
             File encoded = args.length > 0 ? new File(args[0]) : song;
@@ -85,6 +104,7 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
                 throw new AssertionError("guest hotspot upgrade");
             System.out.println("Hotspot transfer, lyrics in both directions, fallback, speaker timing and pause passed");
         } finally {
+            resume.countDown();
             guest.leave();
             host.close();
             lyrics.delete();
