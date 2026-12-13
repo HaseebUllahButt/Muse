@@ -9,6 +9,7 @@ import java.net.Socket;
 public final class Server {
     public interface Control {
         void onHello(Conn c, Msg hello);
+        default boolean visible(String rid) { return false; }
         default void onUpgrade(Conn c, Msg upgrade) { c.close(); }
         default void onUpload(Conn c, Msg upload) { c.close(); }
     }
@@ -70,6 +71,17 @@ public final class Server {
         finally { opening.remove(s); }
     }
 
+    /** Confirm a discovered room on this socket without joining it or asking for approval. */
+    public static boolean probe(Socket connected, String rid) {
+        if (rid == null || rid.isEmpty()) return false;
+        try {
+            Conn c = new Conn(connected, false);
+            if (!c.sendNow(new Msg("probe").put("rid", rid))) return false;
+            Msg answer = c.readOne();
+            return "visible".equals(answer.type) && rid.equals(answer.str("rid"));
+        } catch (IOException e) { return false; }
+    }
+
     private void handle(Link l, Socket s) {
         Conn c;
         Msg first;
@@ -82,6 +94,12 @@ public final class Server {
             return;
         } finally {
             if (s != null) opening.remove(s);           // past the lock: no longer a half-open link
+        }
+        if ("probe".equals(first.type)) {
+            String rid = first.str("rid");
+            if (control != null && control.visible(rid)) c.sendNow(new Msg("visible").put("rid", rid));
+            c.close();
+            return;
         }
         if ("get".equals(first.type)) {
             if (gate != null && gate.allows(first.str("tok"))) Files.serve(c, first, files);

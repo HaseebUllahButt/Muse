@@ -90,17 +90,34 @@ public final class Udp {
      * port, the router keeps one public port per socket and hole punching will work.
      */
     public List<InetSocketAddress> publicAddresses(int timeoutMs) {
-        String[][] servers = { { "stun.l.google.com", "19302" }, { "stun.cloudflare.com", "3478" } };
         List<InetSocketAddress> out = new ArrayList<>();
-        for (String[] s : servers) {
-            try {
-                for (InetAddress ip : InetAddress.getAllByName(s[0])) {      // IPv4 and IPv6: both are useful
-                    InetSocketAddress a = stun(ip, Integer.parseInt(s[1]), timeoutMs);
-                    if (a != null && !out.contains(a)) out.add(a);
-                }
-            } catch (Exception e) { lastStunError = s[0] + ": " + e; }
-        }
+        publicAddresses(timeoutMs, out::add);
         return out;
+    }
+
+    public void publicAddresses(int timeoutMs, java.util.function.Consumer<InetSocketAddress> found) {
+        String[][] servers = { { "stun.l.google.com", "19302" }, { "stun.cloudflare.com", "3478" } };
+        java.util.Set<InetSocketAddress> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        java.util.List<Thread> checks = new ArrayList<>();
+        for (String[] server : servers) {
+            Thread check = new Thread(() -> {
+                try {
+                    InetAddress[] ips = InetAddress.getAllByName(server[0]);
+                    // Try IPv4 first on mobile networks with incomplete IPv6 support.
+                    java.util.Arrays.sort(ips, java.util.Comparator.comparingInt(ip -> ip.getAddress().length));
+                    for (InetAddress ip : ips) {
+                        if (closed) return;
+                        InetSocketAddress a = stun(ip, Integer.parseInt(server[1]), timeoutMs);
+                        if (a != null && seen.add(a)) synchronized (found) { found.accept(a); }
+                    }
+                } catch (Exception e) { lastStunError = server[0] + ": " + e; }
+            }, "huddle-address");
+            checks.add(check);
+            check.start();
+        }
+        for (Thread check : checks) {
+            try { check.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+        }
     }
 
     private InetSocketAddress stun(InetAddress ip, int port, int timeoutMs) {

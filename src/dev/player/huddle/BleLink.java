@@ -143,7 +143,7 @@ final class BleLink {
     // ---- Guest: look for hosts ----
 
     @SuppressLint("MissingPermission")
-    void startScan(Found found) {
+    void startScan(boolean foreground, Found found) {
         if (scanCb != null) return;
         if (!usable()) { Log.i(TAG, "not looking over Bluetooth: " + whyNot()); return; }
         scanner = adapter.getBluetoothLeScanner();
@@ -156,13 +156,19 @@ final class BleLink {
                 String rid = new String(d, 0, 8, StandardCharsets.US_ASCII);
                 int port = (d[8] & 0xff) << 8 | (d[9] & 0xff);
                 String name = new String(d, 10, d.length - 10, StandardCharsets.UTF_8);
-                main.post(() -> found.on(rid, name, port, r.getDevice()));
+                main.post(() -> {
+                    if (this == scanCb) found.on(rid, name, port, r.getDevice());
+                });
             }
-            @Override public void onScanFailed(int code) { Log.w(TAG, "scan failed " + code); }
+            @Override public void onScanFailed(int code) {
+                Log.w(TAG, "scan failed " + code);
+                main.post(() -> { if (this == scanCb) scanCb = null; });
+            }
         };
-        // A filter on our service keeps the scan cheap and lets it run with the screen off.
+        // Listen continuously while the user is looking. Background recovery can take longer.
         ScanFilter f = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE)).build();
-        ScanSettings s = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build();
+        ScanSettings s = new ScanSettings.Builder().setScanMode(foreground
+                ? ScanSettings.SCAN_MODE_LOW_LATENCY : ScanSettings.SCAN_MODE_BALANCED).build();
         try { scanner.startScan(Collections.singletonList(f), s, scanCb); }
         catch (Exception e) { Log.w(TAG, "scan", e); scanCb = null; }
     }
@@ -190,13 +196,19 @@ final class BleLink {
             if (g[0] != null) { try { g[0].disconnect(); g[0].close(); } catch (Exception ignored) { } }
             got.on(null);
         };
-        main.postDelayed(fail, 15_000);
-        g[0] = dev.connectGatt(app, false, new BluetoothGattCallback() {
+        BluetoothGattCallback callback = new BluetoothGattCallback() {
             @Override public void onConnectionStateChange(BluetoothGatt gatt, int status, int state) {
-                if (state == BluetoothProfile.STATE_CONNECTED) gatt.requestMtu(247);
-                else if (state == BluetoothProfile.STATE_DISCONNECTED) main.post(fail);
+                if (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED) {
+                    main.post(fail);
+                } else if (state == BluetoothProfile.STATE_CONNECTED) {
+                    // Short connection intervals and one read for the encrypted address list.
+                    gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+                    if (!gatt.requestMtu(517) && !gatt.discoverServices()) main.post(fail);
+                }
             }
-            @Override public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) { gatt.discoverServices(); }
+            @Override public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
+                if (!gatt.discoverServices()) main.post(fail);
+            }
             @Override public void onServicesDiscovered(BluetoothGatt gatt, int status) {
                 BluetoothGattService s = gatt.getService(SERVICE);
                 BluetoothGattCharacteristic k = s == null ? null : s.getCharacteristic(KEY_CHAR);
@@ -237,7 +249,11 @@ final class BleLink {
                     got.on(info);
                 });
             }
-        }, BluetoothDevice.TRANSPORT_LE);
+        };
+        try { g[0] = dev.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE); }
+        catch (RuntimeException e) { Log.w(TAG, "private exchange unavailable", e); }
+        if (g[0] == null) fail.run();
+        else main.postDelayed(fail, 4500);
     }
 
     // ---- Host: be found, answer guests ----
@@ -290,7 +306,7 @@ final class BleLink {
         d[9] = (byte) port;
         System.arraycopy(nameBytes, 0, d, 10, n);
         AdvertiseSettings set = new AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
                 .setConnectable(true).setTimeout(0).build();
         AdvertiseData data = new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(SERVICE)).build();
@@ -307,6 +323,7 @@ final class BleLink {
         if (advCb != null) { try { advertiser.stopAdvertising(advCb); } catch (Exception ignored) { } advCb = null; }
         if (server != null) { try { server.close(); } catch (Exception ignored) { } server = null; }
         replies.clear();
+        keys.clear();
     }
 
     // ---- Private exchange ----

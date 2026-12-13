@@ -92,9 +92,23 @@ final class BtLink implements Link {
     static Dialer to(android.content.Context app, BluetoothDevice dev, int psm) {
         boost(app, dev);
         return () -> {
-            BluetoothSocket s = dev.createInsecureL2capChannel(psm);
-            s.connect();
-            return new BtLink(s);
+            BtLink link = new BtLink(dev.createInsecureL2capChannel(psm));
+            // The session timeout starts after dial(). A stale Bluetooth address can stall dial itself.
+            Thread timeout = new Thread(() -> {
+                try { Thread.sleep(4500); } catch (InterruptedException done) { return; }
+                link.close();
+            }, "huddle-bt-connect");
+            timeout.setDaemon(true);
+            timeout.start();
+            try {
+                link.s.connect();
+                return link;
+            } catch (IOException e) {
+                link.close();
+                throw e;
+            } finally {
+                timeout.interrupt();
+            }
         };
     }
 

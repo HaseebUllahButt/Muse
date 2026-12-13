@@ -87,6 +87,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public RoomGroup group() { return group; }
     public boolean hidden() { return hidden; }
+    @Override public boolean visible(String rid) { return !hidden && roomId.equals(rid); }
     public synchronized void setHidden(boolean value) {
         if (hidden == value) return;
         hidden = value;

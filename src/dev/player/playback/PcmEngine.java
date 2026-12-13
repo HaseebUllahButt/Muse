@@ -158,6 +158,14 @@ final class PcmEngine {
     void seekAt(int ms, long startNs) {
         Feeder f = feeder;
         if (f == null) return;
+        // A newly loaded track already has an open decoder at zero. Start it
+        // on the shared clock without opening the same file and decoder twice.
+        if (ms == 0 && startNs > 0 && f.startUs == 0 && f.playNano == 0) {
+            f.speed = 1f;
+            f.startNs = startNs;
+            if (f.written == 0) f.prefill();
+            return;
+        }
         Feeder g = Feeder.open(this, cur, Math.max(0, ms) * 1000L);
         if (g == null) return;
         g.next = nextSong;
@@ -496,7 +504,9 @@ final class PcmEngine {
                     // The other speakers are still getting ready. Keep the clock
                     // running, so the eventual start is a frame count on each phone.
                     long heard = heardFrame(System.nanoTime());
-                    if (tsFrame >= rate / 4 || (tsFrame < 0 && heard >= rate / 2)) {
+                    // Use the real output clock as soon as it advances. Keep
+                    // the longer fallback for phones without audio timestamps.
+                    if (tsFrame >= rate / 16 || (tsFrame < 0 && heard >= rate / 2)) {
                         leadMs = (int) Math.max(0, (written - heard) * 1000L / rate);
                         warm = true;
                     }
@@ -518,6 +528,11 @@ final class PcmEngine {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inputDone = false;
             try {
+                // Leave an unopened playback queue empty until the first start.
+                // seekAt may still put timed silence before the first sample.
+                if (startUs == 0) {
+                    synchronized (this) { while (!quit && !playing) wait(); }
+                }
                 if (positioning) {
                     positionMp3();
                     synchronized (this) {

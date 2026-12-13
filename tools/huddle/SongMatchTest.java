@@ -6,6 +6,10 @@ import dev.player.huddle.core.TrackInfo;
 /** Name matching must tolerate tag formatting but preserve different recordings. */
 public final class SongMatchTest {
     public static void main(String[] args) {
+        String id = TrackInfo.keyFor(34567890, 193405, "Song", "Artist");
+        if (!SongMatch.validId(id) || SongMatch.validId("not/a/song")
+                || SongMatch.localId(7, 1000).equals(SongMatch.localId(7, 2000)))
+            throw new AssertionError("saved song ID");
         String original = SongMatch.key("Café Nights", "Singer; Friend");
         if (!original.equals(SongMatch.key("CAFE  NIGHTS", "Singer, Friend"))
                 || original.equals(SongMatch.key("Cafe Nights (Live)", "Singer, Friend"))

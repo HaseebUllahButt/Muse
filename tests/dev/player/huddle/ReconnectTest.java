@@ -110,6 +110,13 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         }
     }
 
+    private static boolean visible(HostCore host, String id) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", host.port())) {
+            socket.setSoTimeout(1500);
+            return dev.player.huddle.core.Server.probe(socket, id);
+        }
+    }
+
     private void expect(String result) throws Exception {
         String actual = messages.poll(3, TimeUnit.SECONDS);
         if (!result.equals(actual)) throw new AssertionError("Expected " + result + ", got " + actual);
@@ -133,6 +140,8 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         HostCore other = new HostCore("Host", "other", (k, w) -> null, this);
         HostCore restarted = new HostCore("Host", "original", (k, w) -> null, this);
         try {
+            if (!visible(host, "original") || visible(host, "other") || !host.waiting.isEmpty())
+                throw new AssertionError("Stale Wi-Fi room");
             host.setBluetoothPort(131);
             GuestCore guest = connect(host, null);
             expect("joined");
@@ -173,6 +182,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             String event = host.group().event;
             String group = host.group().key;
             host.setHidden(true);
+            if (visible(host, "original")) throw new AssertionError("Hidden room visible on Wi-Fi");
             connect(host, null);
             expect("hidden");
             if (host.members.size() != 1 || !host.waiting.isEmpty()) throw new AssertionError("Hidden join");

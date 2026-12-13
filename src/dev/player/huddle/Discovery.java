@@ -4,6 +4,10 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.IpPrefix;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.p2p.WifiP2pConfig;
@@ -15,6 +19,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import dev.player.huddle.core.Server;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
@@ -23,6 +33,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Finds sessions nearby and lets others find ours, two ways at once:
@@ -42,7 +54,8 @@ public final class Discovery {
         java.util.List<String> udp;        // host's internet addresses for the direct link
         byte[] udpSecret;
         public int port;
-        long seen;
+        long seen; // Bluetooth and Direct sightings only
+        private WifiListing wifi;
         /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
         android.bluetooth.BluetoothDevice dev;
         java.util.List<String> lan;
@@ -65,8 +78,19 @@ public final class Discovery {
     private final WifiP2pManager p2p;
     private WifiP2pManager.Channel ch;
     private final LinkedHashMap<String, Room> rooms = new LinkedHashMap<>();
-    private final ArrayDeque<NsdServiceInfo> toResolve = new ArrayDeque<>();
+    // Android may report a previous session long after the host left this network.
+    private static final class WifiListing {
+        final NsdServiceInfo service;
+        NsdServiceInfo resolved;
+        String rid;
+        boolean checking;
+        WifiListing(NsdServiceInfo service) { this.service = service; }
+    }
+    private final Map<String, WifiListing> wifiListings = new HashMap<>();
+    private final ArrayDeque<WifiListing> toResolve = new ArrayDeque<>();
+    private final ExecutorService checks = Executors.newFixedThreadPool(2);
     private boolean resolving, scanning, directJoined;
+    private Runnable pendingSearch;
     private int directAttempt;
     private NsdManager.DiscoveryListener nsdFind;
     private NsdManager.RegistrationListener nsdReg;
@@ -104,7 +128,12 @@ public final class Discovery {
         android.content.BroadcastReceiver r = new android.content.BroadcastReceiver() {
             @Override public void onReceive(Context x, android.content.Intent i) {
                 if (android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION.equals(i.getAction())) {
+                    int state = i.getIntExtra(android.net.wifi.WifiManager.EXTRA_WIFI_STATE, -1);
+                    if (state != android.net.wifi.WifiManager.WIFI_STATE_DISABLED
+                            && state != android.net.wifi.WifiManager.WIFI_STATE_ENABLED) return;
+                    if (scanning) scanWifi();
                     main.postDelayed(() -> {
+                        if (ownRid != null) advertiseWifi();
                         if (ownRid != null && wifiOn()) {
                             if (groupPass == null) startDirectGroup(ownRid);
                             else refreshDirect();
@@ -164,7 +193,8 @@ public final class Discovery {
     public List<Room> rooms() {
         long now = System.currentTimeMillis();
         ArrayList<Room> out = new ArrayList<>();
-        for (Room r : rooms.values()) if (now - r.seen < 30_000 && !r.rid.equals(ownRid)) out.add(r);
+        for (Room r : rooms.values())
+            if ((r.host != null || now - r.seen < 30_000) && !r.rid.equals(ownRid)) out.add(r);
         return out;
     }
 
@@ -176,25 +206,38 @@ public final class Discovery {
 
     void startScan(boolean recovery) {
         if (scanning) return;
+        if (pendingSearch != null) {
+            main.removeCallbacks(pendingSearch);
+            pendingSearch = null;
+            ble.stopScan();
+        }
         scanning = true;
         recovering = recovery;
+        // A new visit must not reuse a previous room's addresses or Bluetooth device.
+        if (!recovering) rooms.clear();
+        startBleScan();
         scanWifi();
         // Searching for other Direct groups interferes with joining the one we already know.
         if (!recovering) startDirectScan();
-        startBleScan();
         main.post(rescan);
     }
 
     void scanWifi() {
         if (!scanning) return;
         stopWifiScan();
+        if (!recovering) for (Room r : rooms.values()) { r.host = null; r.wifi = null; }
+        if (!wifiOn()) { changed.run(); return; }
         nsdFind = new NsdManager.DiscoveryListener() {
             @Override public void onDiscoveryStarted(String t) { }
             @Override public void onDiscoveryStopped(String t) { }
             @Override public void onStartDiscoveryFailed(String t, int e) { Log.w(TAG, "nsd find failed " + e); }
             @Override public void onStopDiscoveryFailed(String t, int e) { }
             @Override public void onServiceFound(NsdServiceInfo s) { main.post(() -> { if (this == nsdFind) resolve(s); }); }
-            @Override public void onServiceLost(NsdServiceInfo s) { }
+            @Override public void onServiceLost(NsdServiceInfo s) {
+                main.post(() -> {
+                    if (this == nsdFind) withdraw(wifiListings.remove(s.getServiceName()));
+                });
+            }
         };
         try { nsd.discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, nsdFind); }
         catch (Exception e) { Log.w(TAG, "nsd", e); nsdFind = null; }
@@ -202,6 +245,7 @@ public final class Discovery {
 
     private void stopWifiScan() {
         toResolve.clear();
+        wifiListings.clear();
         if (nsdFind != null) {
             try { nsd.stopServiceDiscovery(nsdFind); } catch (Exception ignored) { }
             nsdFind = null;
@@ -209,9 +253,10 @@ public final class Discovery {
     }
 
     private void startBleScan() {
-        ble.startScan((rid, name, port, dev) -> {
+        ble.startScan(!recovering, (rid, name, port, dev) -> {
             if (!scanning || rid.equals(ownRid)) return;
             Room r = room(rid);
+            if (dev.equals(r.dev)) return; // room() already refreshed its last sighting
             if (r.dev == null) Log.i(TAG, "found " + name + " over Bluetooth");
             if (r.name == null) r.name = name;
             if (r.port == 0) r.port = port;
@@ -236,44 +281,95 @@ public final class Discovery {
     private final Runnable rescan = new Runnable() {
         @Override public void run() {
             if (!scanning) return;
+            startBleScan(); // retry a failed scan after Bluetooth comes back or Android lifts a scan limit
             if (!recovering) discoverDirect();
+            for (WifiListing listing : wifiListings.values()) verify(listing);
             changed.run();
             main.postDelayed(this, 8000);
         }
     };
 
     private void resolve(NsdServiceInfo s) {
-        toResolve.add(s);
+        WifiListing listing = new WifiListing(s);
+        withdraw(wifiListings.put(s.getServiceName(), listing));
+        toResolve.add(listing);
         if (!resolving) resolveNext();
     }
 
     private void resolveNext() {
-        NsdServiceInfo s = toResolve.poll();
-        if (s == null) { resolving = false; return; }
+        WifiListing listing = toResolve.poll();
+        if (listing == null) { resolving = false; return; }
         resolving = true;
-        NsdManager.DiscoveryListener scan = nsdFind;
         try {
-            nsd.resolveService(s, new NsdManager.ResolveListener() {
+            nsd.resolveService(listing.service, new NsdManager.ResolveListener() {
                 @Override public void onResolveFailed(NsdServiceInfo si, int e) { main.post(Discovery.this::resolveNext); }
                 @Override public void onServiceResolved(NsdServiceInfo si) {
                     main.post(() -> {
-                        Map<String, byte[]> a = si.getAttributes();
-                        String rid = text(a.get("rid"));
-                        // Android caches Direct advertisements after leaving a group.
-                        // A Direct address alone is not a reachable shared Wi-Fi room.
-                        String ip = si.getHost() == null ? null : si.getHost().getHostAddress();
-                        if (scan == nsdFind && scanning && !rid.isEmpty() && ip != null && !GO_IP.equals(ip)) {
-                            Room r = room(rid);
-                            r.name = text(a.get("n")).isEmpty() ? si.getServiceName() : text(a.get("n"));
-                            r.host = ip;
-                            r.port = si.getPort();
-                            changed.run();
-                        }
+                        listing.rid = text(si.getAttributes().get("rid"));
+                        listing.resolved = si;
+                        verify(listing);
                         resolveNext();
                     });
                 }
             });
         } catch (Exception e) { main.post(this::resolveNext); }
+    }
+
+    private void withdraw(WifiListing listing) {
+        if (listing == null || recovering) return;
+        Room r = rooms.get(listing.rid);
+        if (r != null && r.wifi == listing) {
+            r.wifi = null;
+            r.host = null;
+            changed.run();
+        }
+    }
+
+    private void verify(WifiListing listing) {
+        NsdServiceInfo si = listing.resolved;
+        String service = listing.service.getServiceName();
+        if (si == null || listing.checking || listing != wifiListings.get(service)
+                || listing.rid.isEmpty() || listing.rid.equals(ownRid) || si.getHost() == null
+                || GO_IP.equals(si.getHost().getHostAddress())) return;
+        listing.checking = true;
+        checks.execute(() -> {
+            boolean confirmed = reachable(si.getHost(), si.getPort(), listing.rid);
+            main.post(() -> {
+                listing.checking = false;
+                if (listing != wifiListings.get(service)) return; // lost, superseded or no longer scanning
+                if (!confirmed) { withdraw(listing); return; }
+                Room r = rooms.computeIfAbsent(listing.rid, Room::new);
+                String name = text(si.getAttributes().get("n"));
+                r.name = name.isEmpty() ? si.getServiceName() : name;
+                r.wifi = listing;
+                r.host = si.getHost().getHostAddress();
+                r.port = si.getPort();
+                changed.run();
+            });
+        });
+    }
+
+    // Never use a mobile route to confirm a cached local service.
+    private boolean reachable(InetAddress address, int port, String rid) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isMulticastAddress()
+                || port <= 0 || port > 65535) return false;
+        ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+        try {
+            for (Network network : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                var link = cm.getLinkProperties(network);
+                if (link == null || link.getLinkAddresses().stream().noneMatch(local ->
+                        !address.equals(local.getAddress())
+                        && new IpPrefix(local.getAddress(), local.getPrefixLength()).contains(address))) continue;
+                try (Socket socket = network.getSocketFactory().createSocket()) {
+                    socket.connect(new InetSocketAddress(address, port), 900);
+                    socket.setSoTimeout(1200);
+                    if (Server.probe(socket, rid)) return true;
+                } catch (IOException ignored) { }
+            }
+        } catch (RuntimeException ignored) { } // Android removed the network.
+        return false;
     }
 
     @SuppressLint("MissingPermission")
@@ -356,7 +452,9 @@ public final class Discovery {
         if (ownRid == null || hidden) return;
         if (nsdReg != null) {
             try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { }
+            nsdReg = null;
         }
+        if (!wifiOn()) return;
         String name = advName, rid = ownRid;
         int port = advPort;
         NsdServiceInfo si = new NsdServiceInfo();
@@ -594,15 +692,14 @@ public final class Discovery {
         if (r.dev == null) {
             if (!ble.usable()) { done.run(); return; }
             // Found over Wi-Fi only, and that link failed: look for the same room over Bluetooth for a few seconds.
-            boolean[] over = { false };
-            Runnable finish = () -> {
-                if (over[0]) return;
-                over[0] = true;
-                if (!scanning) ble.stopScan();
-                if (r.dev != null) prepare(r, mine, done); else done.run();
+            pendingSearch = () -> {
+                main.removeCallbacks(pendingSearch);
+                pendingSearch = null;
+                ble.stopScan();
+                if (r.dev != null) refreshBluetooth(r, mine, done); else done.run();
             };
-            ble.startScan((rid, name, port, dev) -> { if (rid.equals(r.rid)) { r.dev = dev; finish.run(); } });
-            main.postDelayed(finish, 8000);
+            ble.startScan(true, (rid, name, port, dev) -> { if (rid.equals(r.rid)) { r.dev = dev; pendingSearch.run(); } });
+            main.postDelayed(pendingSearch, 3000);
             return;
         }
         refreshBluetooth(r, mine, done);
@@ -685,10 +782,10 @@ public final class Discovery {
             if (attempt != directAttempt) return;
             if (info != null && info.groupFormed && info.groupOwnerAddress != null) {
                 cb.done(info.groupOwnerAddress.getHostAddress(), true);
-            } else if (tries < 16) {
-                main.postDelayed(() -> waitForLink(cb, tries + 1, attempt), 500);
+            } else if (tries < 33) {
+                main.postDelayed(() -> waitForLink(cb, tries + 1, attempt), 180);
             } else {
-                Log.w(TAG, "direct link did not form in 8 s");
+                Log.w(TAG, "direct link did not form");
                 disconnectDirect();
                 cb.done(GO_IP, false);
             }

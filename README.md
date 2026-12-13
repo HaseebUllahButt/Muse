@@ -64,9 +64,15 @@ If a phone does not appear, keep Huddle open on both phones. Turn on Bluetooth
 and allow nearby device access. Some Android versions also ask for location access.
 
 Leave Wi-Fi on for fast local transfers, even when you use mobile data.
-If Muse reconnects over Bluetooth, it tries to move songs to local Wi-Fi.
-Tap **Use faster Wi-Fi** to try again. Accept the local hotspot if Android asks.
+Muse checks that the host can answer on your Wi-Fi before it shows **Same Wi-Fi**.
+On different networks, Muse tries a direct internet connection and Wi-Fi Direct.
+If neither works, Bluetooth can keep the Huddle connected.
+Muse can then offer a local hotspot for missing songs. Android can ask you to join it.
+On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
+
+Muse uses songs you already have. Playback waits for every listener to get a new song.
 Muse checks playback timing again when the connection changes.
+If you cancel a transfer before delivery, your shared folder skips that song.
 
 In **Huddle settings**, use **Ask before people join** to review new listeners.
 Once everyone has joined, turn on **Hide this Huddle**. Current listeners stay connected.

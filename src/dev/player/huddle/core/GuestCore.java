@@ -18,6 +18,7 @@ public final class GuestCore implements Conn.Handler {
         default void onFallback(GuestCore source) {}
         default void onResync() {}
         default void onChain(String key) {}
+        default void onUploadNeeded() {}
         default void onOfferFailed(String key) {}
         void onTrack(TrackInfo t);
         void onNext(TrackInfo t);
@@ -282,7 +283,11 @@ public final class GuestCore implements Conn.Handler {
                 && !"bye".equals(m.type) && !"pong".equals(m.type)) return;
         switch (m.type) {
             case "hotspot": events.onHotspot(this, m); break;
-            case "sendFile": sendFile(m); break;
+            case "sendFile":
+                if (slow() && OpusFile.audio(m.str("what")) && offered.containsKey(m.str("key")))
+                    events.onUploadNeeded();
+                sendFile(m);
+                break;
             case "offerFailed": events.onOfferFailed(m.str("key")); break;
             case "chain": events.onChain(m.str("key")); break;
             case "resync": if (c == conn) events.onResync(); break;

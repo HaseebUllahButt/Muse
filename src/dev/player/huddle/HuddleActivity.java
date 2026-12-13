@@ -196,7 +196,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override protected void onStart() {
         super.onStart();
         huddle.addListener(this);
-        if (huddle.role() == Huddle.IDLE) huddle.discovery.startScan();
+        if (huddle.role() == Huddle.IDLE) {
+            huddle.discovery.startScan();
+            huddle.loadIndex();
+        }
         handler.post(tick);
         render(true);
     }

@@ -20,6 +20,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Makes an Opus copy on the phone that shares the song.
@@ -37,11 +42,18 @@ public final class Transcode {
 
     /** Same, with a chosen bitrate (stereo bits per second). */
     public static boolean toOpus(File src, File dest, int bitrate) {
+        return toOpus(src, dest, bitrate, () -> false);
+    }
+
+    public static boolean toOpus(File src, File dest, int bitrate, BooleanSupplier cancelled) {
+        if (cancelled.getAsBoolean()) return false;
         File part = new File(dest.getPath() + ".part");
         long t0 = System.nanoTime();
         MediaExtractor ex = new MediaExtractor();
-        MediaCodec dec = null, enc = null;
-        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 256 * 1024)) {
+        MediaCodec dec = null;
+        Job job;
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 256 * 1024);
+             Pipeline encoder = new Pipeline(job = new Job(out, tags(src), bitrate))) {
             ex.setDataSource(src.getPath());
             MediaFormat inFmt = null;
             for (int i = 0; i < ex.getTrackCount(); i++) {
@@ -54,12 +66,12 @@ public final class Transcode {
             dec.configure(inFmt, null, null, 0);
             dec.start();
 
-            Job job = new Job(out, tags(src), bitrate);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inEos = false;
-            short[] pcm = new short[0];
             int rate = inFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE), chIn = inFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
             while (true) {
+                if (Thread.interrupted()) throw new InterruptedException();
+                if (cancelled.getAsBoolean()) throw new CancellationException();
                 boolean fed = false;
                 while (!inEos) {                       // fill every free input slot, no waiting
                     int i = dec.dequeueInputBuffer(0);
@@ -78,41 +90,104 @@ public final class Transcode {
                     if (f.containsKey(MediaFormat.KEY_PCM_ENCODING) && f.getInteger(MediaFormat.KEY_PCM_ENCODING) != 2)
                         throw new IllegalStateException("not 16-bit output");
                 } else if (o >= 0) {
-                    if (enc == null) enc = job.start(rate, chIn);
                     ShortBuffer sb = dec.getOutputBuffer(o).order(ByteOrder.nativeOrder()).asShortBuffer();
                     sb.position(info.offset / 2);
                     sb.limit((info.offset + info.size) / 2);
-                    int samples = sb.remaining();
-                    if (pcm.length < samples) pcm = new short[samples];
-                    sb.get(pcm, 0, samples);
+                    boolean last = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    encoder.submit(sb, rate, chIn, last);
                     dec.releaseOutputBuffer(o, false);
-                    job.feed(pcm, samples, chIn);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                    if (last) break;
                 }
             }
-            if (enc == null) throw new IOException("No audio samples");
-            job.end();
-            out.flush();
+            encoder.finish();
+            if (cancelled.getAsBoolean()) throw new CancellationException();
         } catch (Exception e) {
-            Log.w(TAG, "cannot convert " + src.getName(), e);
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            else if (!(e instanceof CancellationException)) Log.w(TAG, "cannot convert " + src.getName(), e);
             part.delete();
             return false;
         } finally {
             try { if (dec != null) { dec.stop(); dec.release(); } } catch (Exception ignored) { }
-            try { if (enc != null) { enc.stop(); enc.release(); } } catch (Exception ignored) { }
             ex.release();
         }
         boolean ok = part.renameTo(dest);
         if (!ok) part.delete();
         Log.i(TAG, src.getName() + ": " + src.length() / 1024 + " KB -> " + dest.length() / 1024 + " KB in "
-                + (System.nanoTime() - t0) / 1_000_000 + " ms (resample " + Job.rsNs / 1_000_000 + " ms, encoder " + Job.encNs / 1_000_000 + " ms)");
-        Job.rsNs = Job.encNs = 0;
+                + (System.nanoTime() - t0) / 1_000_000 + " ms (resample " + job.rsNs / 1_000_000 + " ms, encoder " + job.encNs / 1_000_000 + " ms)");
         return ok;
+    }
+
+    // Keep decoding while Opus works on the previous samples. The two queues
+    // share a fixed pool so even a long, high-rate track uses bounded memory.
+    private static final class Pipeline implements AutoCloseable {
+        private static final class Block {
+            short[] pcm = new short[0];
+            int samples, channels;
+            boolean last;
+        }
+
+        private static final int BLOCKS = 8;
+        private final ArrayBlockingQueue<Block> free = new ArrayBlockingQueue<>(BLOCKS);
+        private final ArrayBlockingQueue<Block> ready = new ArrayBlockingQueue<>(BLOCKS);
+        private final FutureTask<Void> result;
+        private final Thread worker;
+        private int inputRate;
+
+        Pipeline(Job job) {
+            for (int i = 0; i < BLOCKS; i++) free.add(new Block());
+            result = new FutureTask<>(() -> {
+                try {
+                    while (true) {
+                        Block b = ready.take();
+                        if (job.enc == null) job.start(inputRate, b.channels);
+                        job.feed(b.pcm, b.samples, b.channels);
+                        if (b.last) break;
+                        free.add(b);
+                    }
+                    job.end();
+                    return null;
+                } finally {
+                    if (job.enc != null) {
+                        try { job.enc.stop(); } catch (Exception ignored) { }
+                        job.enc.release();
+                    }
+                }
+            });
+            worker = new Thread(result, "huddle-opus");
+        }
+
+        void submit(ShortBuffer samples, int rate, int channels, boolean last) throws Exception {
+            if (inputRate == 0) {
+                inputRate = rate;
+                worker.start();
+            }
+            Block b;
+            while ((b = free.poll(100, TimeUnit.MILLISECONDS)) == null) {
+                if (result.isDone()) result.get(); // propagate a failed encoder to the decoder
+            }
+            b.samples = samples.remaining();
+            if (b.pcm.length < b.samples) b.pcm = new short[b.samples];
+            samples.get(b.pcm, 0, b.samples);
+            b.channels = channels;
+            b.last = last;
+            ready.add(b);
+        }
+
+        void finish() throws Exception { result.get(); }
+
+        @Override public void close() {
+            if (!result.isDone()) worker.interrupt();
+            boolean interrupted = false;
+            while (worker.isAlive()) {
+                try { worker.join(); } catch (InterruptedException e) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     /** One conversion: resampler, Opus encoder and Ogg writer. */
     private static final class Job {
-        static long rsNs, encNs;
+        long rsNs, encNs;
         private final OutputStream out;
         private final List<String> comments;
         private MediaCodec enc;
@@ -129,7 +204,7 @@ public final class Transcode {
 
         Job(OutputStream out, List<String> comments, int bitrate) { this.out = out; this.comments = comments; this.bitrate = bitrate; }
 
-        MediaCodec start(int rate, int chIn) throws Exception {
+        void start(int rate, int chIn) throws Exception {
             ch = Math.min(2, chIn);
             rs = new Resampler(rate, OUT_RATE, ch);
             MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, OUT_RATE, ch);
@@ -140,7 +215,6 @@ public final class Transcode {
             enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             enc.start();
             head = OggOpusWriter.head(ch, 312, rate);
-            return enc;
         }
 
         void feed(short[] pcm, int samples, int chIn) throws Exception {
@@ -205,6 +279,7 @@ public final class Transcode {
         private void writeInput(boolean eos) throws Exception {
             int off = 0;
             while (off < pendingLen || eos) {
+                if (Thread.interrupted()) throw new InterruptedException();
                 int i = enc.dequeueInputBuffer(0);
                 if (i < 0) { drain(false); i = enc.dequeueInputBuffer(2000); if (i < 0) continue; }
                 ByteBuffer b = enc.getInputBuffer(i);
@@ -225,6 +300,7 @@ public final class Transcode {
 
         private void drain(boolean untilEnd) throws Exception {
             while (true) {
+                if (Thread.interrupted()) throw new InterruptedException();
                 int o = enc.dequeueOutputBuffer(info, untilEnd ? 2000 : 0);
                 if (o == MediaCodec.INFO_TRY_AGAIN_LATER) { if (untilEnd) continue; return; }
                 if (o < 0) continue;
