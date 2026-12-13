@@ -143,7 +143,7 @@ public final class Library {
     /** Goes up by one after every finished scan, so views can tell if their data is stale. */
     public int version() { return version; }
 
-    /** Songs left out by the short-song and excluded-folder settings in the last scan. */
+    /** Songs left out in the last scan: short songs, excluded folders, voice notes and call recordings. */
     public int hiddenCount() { return hidden; }
 
     /** Adds a callback run on the main thread after every (re)load. */
@@ -336,7 +336,8 @@ public final class Library {
                     all.ensureCapacity(q.getCount());
                     while (q.moveToNext()) {
                         String path = q.getString(10);
-                        if (!MusicFolders.insideAny(path, chosen) || MusicFolders.isJunk(path)) continue;
+                        if (!MusicFolders.insideAny(path, chosen)) continue;
+                        if (MusicFolders.isJunk(path)) { hidden++; continue; }
                         Song s = readSong(q, path);
                         if (pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }

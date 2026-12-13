@@ -174,31 +174,30 @@ public final class MusicFolders {
         return false;
     }
 
+    // Recorder and chat app name formats only: a number follows the word, so "Call Me Maybe" or "Recording Angel" stay.
     private static final Pattern RECORDING = Pattern.compile(
-            "(rec|call|voice)([ _-]?[0-9]|[_-]).*|"
-            + "(recording|call recording|call with|call from|voice note|voice message|voice recording).*");
-    private static final String[] JUNK_FOLDERS = {"whatsapp", "voice notes", "voicenotes", "voice_notes", "recordings",
-            "call", "calls", "telegram audio"};
+            "(aud|ptt|vid)-[0-9]{4}.*|"
+            + "(rec|call|voice|recording)[ _-]?[0-9].*|"
+            + "voice[ _-]?(note|message|recording)s?[ _-]?[0-9].*|"
+            + "call recording.*|(call with|call from) .*[0-9]{4}.*");
+    // Folders that recorder and chat apps make for voice notes and calls. Other folder names never hide songs.
+    private static final String[] JUNK_FOLDERS = {"voice notes", "voicenotes", "voice_notes", "whatsapp voice notes",
+            "voice recordings", "sound_recorder", "call_rec"};
 
     /**
-     * True for files that are never music: voice notes, call and screen recordings, chat audio. Checks the file
-     * name start (AUD-, PTT-, REC, Call, Voice, VID-) and every folder name on the path.
+     * True for files that are never music: voice notes, call recordings and chat audio, judged by recorder name
+     * formats (AUD-2024..., PTT-2024..., REC_2024..., Call_0300...) and recorder folders.
      */
     public static boolean isJunk(String path) {
         if (path == null) return true;
         String lower = path.toLowerCase(java.util.Locale.ROOT);
         int slash = lower.lastIndexOf('/');
-        String name = lower.substring(slash + 1);
-        if (name.startsWith("aud-") || name.startsWith("ptt-") || name.startsWith("vid-")) return true;
-        // recorder-style names only, so songs like "Reckless" or "Call Me Maybe" stay
-        if (RECORDING.matcher(name).matches()) return true;
+        if (RECORDING.matcher(lower.substring(slash + 1)).matches()) return true;
         String[] parts = lower.substring(0, Math.max(0, slash)).split("/");
         for (String part : parts) {
             if (part.isEmpty()) continue;
-            if (part.contains("whatsapp") || part.contains("telegram audio")) return true;
             for (String j : JUNK_FOLDERS) if (part.equals(j)) return true;
-            if (part.startsWith("call recording") || part.startsWith("voice recorder") || part.equals("voice recordings"))
-                return true;
+            if (part.startsWith("call recording") || part.startsWith("voice recorder")) return true;
         }
         return false;
     }
