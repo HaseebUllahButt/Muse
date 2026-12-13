@@ -298,11 +298,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         if (huddle.role() == Huddle.IDLE) {
             for (Discovery.Room r : huddle.discovery.rooms()) b.append('|').append(r.rid).append(r.name).append(r.how());
             b.append(huddle.myName()).append(huddle.discovery.directAllowed()).append(locationOn())
-                    .append(huddle.discovery.bluetoothOn());
+                    .append(huddle.discovery.bluetoothOn()).append(huddle.discovery.bluetoothStuck());
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
-            b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn());
+            b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn())
+                    .append(huddle.discovery.bluetoothStuck());
             b.append(huddle.slowLink()).append(huddle.findingWifi());
             if (huddle.slowLink()) b.append(huddle.discovery.wifiOn());
             if (huddle.pendingTrack() != null) b.append(huddle.pendingTrack().key);
@@ -408,7 +409,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             body.addView(c, matchWrap(0, 0, 0, 10));
         }
 
-        if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
+        if (huddle.discovery.bluetoothStuck()) {
+            hint("Bluetooth is not responding on this phone. Turn Bluetooth off and on again to find nearby phones.",
+                    "Bluetooth settings", this::openBluetoothSettings);
+        } else if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
             hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Turn on", this::askBluetooth);
         }
         if (!huddle.discovery.directAllowed()) {
@@ -447,7 +451,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         List<Huddle.Person> members = huddle.people();
         boolean synced = members.size() > 1 && members.stream().allMatch(p -> p.me || "In sync".equals(p.status));
         roomPlayer(c, huddle.hidden() ? "Private Huddle" : synced ? "In sync" : "Hosting");
-        if (!huddle.hidden() && !huddle.discovery.bluetoothOn()) {
+        if (!huddle.hidden() && huddle.discovery.bluetoothStuck()) {
+            hint("Bluetooth is not responding on this phone. Turn Bluetooth off and on again so nearby phones can find you.",
+                    "Bluetooth settings", this::openBluetoothSettings);
+        } else if (!huddle.hidden() && !huddle.discovery.bluetoothOn()) {
             hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
         }
 
@@ -1152,6 +1159,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private void askBluetooth() {
         try { startActivity(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)); }
         catch (Exception e) { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+    }
+
+    private void openBluetoothSettings() {
+        try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+        catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
     }
 
     private void hint(String s, String action, Runnable r) {

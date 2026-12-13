@@ -62,7 +62,9 @@ public final class Discovery {
         int psm;
         Room(String rid) { this.rid = rid; }
         /** Short text about how this room is reached. */
-        public String how() { return host != null ? "Same Wi-Fi" : dev != null ? "Nearby" : "Direct link"; }
+        public String how() {
+            return host != null ? (host.startsWith("192.168.49.") ? "Direct link" : "Same Wi-Fi") : dev != null ? "Nearby" : "Direct link";
+        }
     }
 
     interface DirectDetails { void update(String ssid, String pass, int frequency); }
@@ -122,6 +124,7 @@ public final class Discovery {
         nsd = app.getSystemService(NsdManager.class);
         p2p = app.getSystemService(WifiP2pManager.class);
         ble = new BleLink(app);
+        ble.onHealth(changed);
         // Bluetooth turned on or off while the screen is open: start or stop the Bluetooth part at once.
         android.content.IntentFilter f = new android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
         f.addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
@@ -145,7 +148,7 @@ public final class Discovery {
                     main.postDelayed(() -> {
                         if (ownRid != null) advertiseWifi();
                         if (ownRid != null && wifiOn()) {
-                            if (groupPass == null) startDirectGroup(ownRid);
+                            if (groupPass == null) startDirectGroup(ownRid, false);
                             else refreshDirect();
                         }
                         changed.run();
@@ -153,7 +156,15 @@ public final class Discovery {
                     return;
                 }
                 int st = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1);
-                if (st == android.bluetooth.BluetoothAdapter.STATE_ON) main.postDelayed(Discovery.this::bluetoothCameOn, 500);
+                if (st == android.bluetooth.BluetoothAdapter.STATE_TURNING_OFF || st == android.bluetooth.BluetoothAdapter.STATE_OFF) {
+                    // Android drops scans, signals and channels without telling the app. Start them again on STATE_ON.
+                    ble.wentOff();
+                    closeListener();
+                }
+                if (st == android.bluetooth.BluetoothAdapter.STATE_ON) {
+                    ble.cameOn();
+                    main.postDelayed(Discovery.this::bluetoothCameOn, 500);
+                }
                 if (st == android.bluetooth.BluetoothAdapter.STATE_ON || st == android.bluetooth.BluetoothAdapter.STATE_OFF) changed.run();
             }
         };
@@ -164,7 +175,7 @@ public final class Discovery {
     private void bluetoothCameOn() {
         Log.i(TAG, "Bluetooth came on");
         if (ownRid != null) {
-            if (btListener == null && advOnBtLink != null) btListener = ble.listen(advOnBtLink);
+            openListener();
             startBleAdvert();
         }
         if (scanning) startBleScan();
@@ -175,6 +186,9 @@ public final class Discovery {
 
     /** True if the phone has Bluetooth but it is switched off. */
     public boolean bluetoothOff() { return ble.off(); }
+
+    /** True if Bluetooth is on but the phone's Bluetooth service does not answer. Off and on again fixes it. */
+    public boolean bluetoothStuck() { return ble.usable() && ble.stuck(); }
 
     /** True if the phone allows Wi-Fi Direct (needs a permission on this Android version). */
     public boolean directAllowed() {
@@ -204,7 +218,8 @@ public final class Discovery {
         long now = System.currentTimeMillis();
         ArrayList<Room> out = new ArrayList<>();
         for (Room r : rooms.values())
-            if ((r.host != null || now - r.seen < (r.dev == null ? 20_000 : 5500)) && !r.rid.equals(ownRid)) out.add(r);
+            if ((r.host != null || now - r.seen < (r.dev == null ? 20_000 : 5500) || r.dev != null && ble.linkedTo(r.dev))
+                    && !r.rid.equals(ownRid)) out.add(r);
         return out;
     }
 
@@ -300,7 +315,7 @@ public final class Discovery {
             startBleScan(); // retry a failed scan after Bluetooth comes back or Android lifts a scan limit
             // Android's peer search shares the radio with Bluetooth and can delay
             // opening the private channel. Bluetooth already carries Direct details.
-            if (!recovering && (!bluetoothOn() || rooms.isEmpty() && scanRetried)) discoverDirect();
+            if (!recovering && (!ble.working() || rooms.isEmpty() && scanRetried)) discoverDirect();
             scanRetried = true;
             for (WifiListing listing : wifiListings.values()) verify(listing);
             changed.run();
@@ -348,8 +363,7 @@ public final class Discovery {
         NsdServiceInfo si = listing.resolved;
         String service = listing.service.getServiceName();
         if (si == null || listing.checking || listing != wifiListings.get(service)
-                || listing.rid.isEmpty() || listing.rid.equals(ownRid) || si.getHost() == null
-                || GO_IP.equals(si.getHost().getHostAddress())) return;
+                || listing.rid.isEmpty() || listing.rid.equals(ownRid) || si.getHost() == null) return;
         listing.checking = true;
         checks.execute(() -> {
             boolean confirmed = reachable(si.getHost(), si.getPort(), listing.rid);
@@ -373,6 +387,7 @@ public final class Discovery {
         if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isMulticastAddress()
                 || port <= 0 || port > 65535) return false;
         ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+        boolean tried = false;
         try {
             for (Network network : cm.getAllNetworks()) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(network);
@@ -381,6 +396,7 @@ public final class Discovery {
                 if (link == null || link.getLinkAddresses().stream().noneMatch(local ->
                         !address.equals(local.getAddress())
                         && new IpPrefix(local.getAddress(), local.getPrefixLength()).contains(address))) continue;
+                tried = true;
                 try (Socket socket = network.getSocketFactory().createSocket()) {
                     socket.connect(new InetSocketAddress(address, port), 900);
                     socket.setSoTimeout(1200);
@@ -388,6 +404,31 @@ public final class Discovery {
                 } catch (IOException ignored) { }
             }
         } catch (RuntimeException ignored) { } // Android removed the network.
+        // Wi-Fi Direct and a hotspot on this phone are local links, not Android networks.
+        // Android routes them without a network, and the Huddle ID check still applies.
+        if (tried || !onLocalLink(address)) return false;
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 900);
+            socket.setSoTimeout(1200);
+            return Server.probe(socket, rid);
+        } catch (IOException | RuntimeException e) { return false; }
+    }
+
+    /** True if address is on a link of this phone that is not mobile data or VPN, and is not this phone. */
+    private static boolean onLocalLink(InetAddress address) {
+        if (!(address instanceof java.net.Inet4Address)) return false;
+        try {
+            for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                String n = ni.getName();
+                if (!ni.isUp() || ni.isLoopback() || n.startsWith("rmnet") || n.startsWith("ccmni")
+                        || n.startsWith("tun") || n.startsWith("ppp") || n.startsWith("dummy")) continue;
+                for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress local = ia.getAddress();
+                    if (local instanceof java.net.Inet4Address && !local.equals(address)
+                            && new IpPrefix(local, ia.getNetworkPrefixLength()).contains(address)) return true;
+                }
+            }
+        } catch (Exception ignored) { }
         return false;
     }
 
@@ -431,19 +472,41 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     private BtLink.Listener btListener;
 
+    private int listenAttempt;
+    private java.util.function.IntConsumer btPortChanged;
+
     int bluetoothPort() { return btListener == null ? 0 : btListener.psm; }
+
+    /** The host gets the Bluetooth channel number when the channel opens, and again after a Bluetooth restart. */
+    void onBluetoothPort(java.util.function.IntConsumer c) { btPortChanged = c; }
+
+    private void openListener() {
+        if (btListener != null || advOnBtLink == null) return;
+        int attempt = ++listenAttempt;
+        ble.listen(advOnBtLink, l -> {
+            if (attempt != listenAttempt || ownRid == null || btListener != null) { if (l != null) l.close(); return; }
+            btListener = l;
+            java.util.function.IntConsumer c = btPortChanged;
+            if (l != null && c != null) c.accept(l.psm);
+        });
+    }
+
+    private void closeListener() {
+        listenAttempt++;
+        if (btListener != null) { btListener.close(); btListener = null; }
+    }
 
     void advertise(String name, String rid, int port, DirectDetails details, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
         directDetails = details;
-        btListener = ble.listen(onBtLink);
         hidden = false;
         ownRid = rid;
         advName = name;
         advPort = port;
         advOnBtLink = onBtLink;
+        openListener();
         advertiseWifi();
         startBleAdvert();
-        startDirectGroup(rid);
+        startDirectGroup(rid, true);
     }
 
     // Stop publishing the room without tearing down links that listeners already use.
@@ -557,7 +620,8 @@ public final class Discovery {
         });
     }
 
-    private void startDirectGroup(String rid) {
+    /** starting: hosting begins now, so no guest can use a group this phone is already in. */
+    private void startDirectGroup(String rid, boolean starting) {
         if (!wifiOn() || channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
@@ -575,6 +639,17 @@ public final class Discovery {
                     && group.getClientList().isEmpty()) {
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                     public void onSuccess() { createGroup(rid, ssid, pass, freq, true); }
+                    public void onFailure(int error) { Log.w(TAG, "old group still busy"); }
+                });
+            } else if (starting && !group.isGroupOwner() && !directJoined && group.getNetworkName() != null
+                    && group.getNetworkName().startsWith("DIRECT-hd-")) {
+                // This phone is only a member of another phone's Huddle group, left from an earlier visit
+                // (for example before an app update). Hosting is just starting, so no guest uses it yet,
+                // and this process did not join the group as a guest. Leaving it ends only our own
+                // membership; the other phone keeps its group. Without this, the host has no Direct link.
+                Log.i(TAG, "leaving an old Huddle group to host");
+                p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
+                    public void onSuccess() { main.postDelayed(() -> createGroup(rid, ssid, pass, freq, true), 400); }
                     public void onFailure(int error) { Log.w(TAG, "old group still busy"); }
                 });
             }
@@ -691,7 +766,8 @@ public final class Discovery {
         groupSsid = groupPass = null;
         groupFreq = 0;
         ble.stopAdvertise();
-        if (btListener != null) { btListener.close(); btListener = null; }
+        closeListener();
+        btPortChanged = null;
         main.removeCallbacks(stayVisible);
         if (nsdReg != null) { try { nsd.unregisterService(nsdReg); } catch (Exception ignored) { } nsdReg = null; }
         if (ch != null && p2pService != null) {
