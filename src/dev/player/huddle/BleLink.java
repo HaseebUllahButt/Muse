@@ -93,20 +93,138 @@ final class BleLink {
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
+    /**
+     * Every call into the phone's Bluetooth service runs here. On some phones that service hangs and each
+     * call waits about 13 s before it fails. A hang must stop only this thread, never the screen.
+     */
+    private final Handler bt;
     private final BluetoothAdapter adapter;
     private BluetoothLeScanner scanner;
     private ScanCallback scanCb;
     private BluetoothLeAdvertiser advertiser;
     private AdvertiseCallback advCb;
-    private BluetoothGattServer server;
+    private volatile BluetoothGattServer server;
     private final Map<String, byte[]> replies = Collections.synchronizedMap(new HashMap<>());
     /** Host: the key agreed with each guest, to open what the guest sends next. */
     private final Map<String, byte[]> keys = Collections.synchronizedMap(new HashMap<>());
+
+    // Health of the phone's Bluetooth service (main thread only).
+    private int failures;
+    private long retryAt;              // elapsedRealtime; no new scan or signal before this
+    private boolean stuck;
+    private Runnable onHealth;
+    /** Android allows 5 scan starts in 30 s per app. More starts return nothing and report no error. */
+    private final java.util.ArrayDeque<Long> scanStarts = new java.util.ArrayDeque<>();
+    // What the caller wants, so a scan or signal restarts by itself after a failure or a Bluetooth restart.
+    private boolean scanWanted, scanForeground;
+    private Found scanFound;
+    private String advRid, advName;
+    private int advPort;
+    private HostInfo advInfo;
+    private int advFailures;
 
     BleLink(Context c) {
         app = c.getApplicationContext();
         BluetoothManager bm = app.getSystemService(BluetoothManager.class);
         adapter = bm == null ? null : bm.getAdapter();
+        android.os.HandlerThread t = new android.os.HandlerThread("huddle-bt");
+        t.start();
+        bt = new Handler(t.getLooper());
+    }
+
+    /** Called on the main thread when Bluetooth stops or starts answering. */
+    void onHealth(Runnable r) { onHealth = r; }
+
+    /** True if the phone's Bluetooth service does not answer. Turning Bluetooth off and on fixes it. */
+    boolean stuck() { return stuck; }
+
+    /** True if Bluetooth is on, allowed and answering. */
+    boolean working() { return usable() && !stuck; }
+
+    private static long now() { return android.os.SystemClock.elapsedRealtime(); }
+
+    /** A Bluetooth call failed. A hang marks the service stuck at once; other failures after two in a row. */
+    private void failed(String why, boolean hang) {
+        failures++;
+        long wait = failures < 2 && !hang ? 3000 : Math.min(120_000, 15_000L << Math.min(3, Math.max(0, failures - 2)));
+        retryAt = now() + wait;
+        Log.w(TAG, why + "; next try in " + wait / 1000 + " s");
+        main.removeCallbacks(retry);
+        main.postDelayed(retry, wait + 50);
+        if (!stuck && (hang || failures >= 2)) {
+            stuck = true;
+            if (onHealth != null) onHealth.run();
+        }
+    }
+
+    private void worked() {
+        if (failures == 0 && !stuck) return;
+        failures = 0;
+        retryAt = 0;
+        if (stuck) {
+            stuck = false;
+            Log.i(TAG, "Bluetooth answers again");
+            if (onHealth != null) onHealth.run();
+        }
+    }
+
+    /** Bluetooth came on again (also after the user restarts it): forget old failures and start over. */
+    void cameOn() {
+        boolean was = stuck;
+        failures = 0;
+        retryAt = 0;
+        stuck = false;
+        scanStarts.clear();
+        advFailures = 0;
+        if (was && onHealth != null) onHealth.run();
+    }
+
+    /**
+     * Bluetooth is turning off. Android drops scans, signals and links without a callback,
+     * so forget them here. What the caller wants stays, and starts again when Bluetooth comes on.
+     */
+    void wentOff() {
+        ScanCallback cb = scanCb;
+        scanCb = null;
+        BluetoothLeScanner sc = scanner;
+        if (cb != null && sc != null) call("stop scan", () -> sc.stopScan(cb), false);
+        if (advCb != null || server != null || advertiser != null) dropSignal();
+        Contact pending = nearby;
+        if (pending != null) pending.finish(null);
+    }
+
+    private final Runnable retry = () -> {
+        if (scanWanted && scanCb == null) startScan(scanForeground, scanFound);
+        if (advRid != null && advCb == null) advertise(advRid, advPort, advName, advInfo);
+    };
+
+    private void call(String what, Runnable r, boolean watch) { call(what, r, watch, null, null); }
+
+    /**
+     * Runs a Bluetooth call off the main thread. A call that takes more than 4 s means the
+     * Bluetooth service hangs. watch=false for clean-up calls that must not change the health.
+     * onOk and onHang run on the main thread.
+     */
+    @SuppressLint("MissingPermission")
+    private void call(String what, Runnable r, boolean watch, Runnable onOk, Runnable onHang) {
+        boolean[] hung = { false };
+        Runnable hang = () -> {
+            hung[0] = true;
+            if (onHang != null) onHang.run();
+            failed(what + " does not answer", true);
+        };
+        if (watch) main.postDelayed(hang, 4000);
+        bt.post(() -> {
+            boolean ok = true;
+            try { r.run(); } catch (RuntimeException e) { ok = false; Log.w(TAG, what, e); }
+            boolean fine = ok;
+            main.post(() -> {
+                if (!watch) return;
+                main.removeCallbacks(hang);
+                if (!fine) failed(what + " failed", false);
+                else if (!hung[0] && onOk != null) onOk.run();
+            });
+        });
     }
 
     /** Why Bluetooth cannot be used now, or null if it can. */
@@ -144,11 +262,25 @@ final class BleLink {
 
     @SuppressLint("MissingPermission")
     void startScan(boolean foreground, Found found) {
+        scanWanted = true;
+        scanForeground = foreground;
+        scanFound = found;
         if (scanCb != null) return;
         if (!usable()) { Log.i(TAG, "not looking over Bluetooth: " + whyNot()); return; }
+        long t = now();
+        if (t < retryAt) return;                         // retry runs when the wait ends
+        while (!scanStarts.isEmpty() && t - scanStarts.peekFirst() > 30_000) scanStarts.pollFirst();
+        if (scanStarts.size() >= 5) {
+            long wait = scanStarts.peekFirst() + 30_500 - t;
+            main.removeCallbacks(retry);
+            main.postDelayed(retry, wait);
+            return;
+        }
         scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) return;
-        scanCb = new ScanCallback() {
+        scanStarts.addLast(t);
+        BluetoothLeScanner sc = scanner;
+        ScanCallback cb = new ScanCallback() {
             @Override public void onScanResult(int type, ScanResult r) {
                 if (r.getScanRecord() == null || (foreground &&
                         android.os.SystemClock.elapsedRealtimeNanos() - r.getTimestampNanos() > 3_000_000_000L)) return;
@@ -158,27 +290,46 @@ final class BleLink {
                 int port = (d[8] & 0xff) << 8 | (d[9] & 0xff);
                 String name = new String(d, 10, d.length - 10, StandardCharsets.UTF_8);
                 main.post(() -> {
-                    if (this == scanCb) found.on(rid, name, port, r.getDevice());
+                    if (this != scanCb) return;
+                    worked();
+                    found.on(rid, name, port, r.getDevice());
                 });
             }
             @Override public void onScanFailed(int code) {
                 Log.w(TAG, "scan failed " + code);
-                main.post(() -> { if (this == scanCb) scanCb = null; });
+                main.post(() -> {
+                    if (this != scanCb || code == SCAN_FAILED_ALREADY_STARTED) return;
+                    scanCb = null;
+                    if (code == 6) {                     // SCAN_FAILED_SCANNING_TOO_FREQUENTLY
+                        main.removeCallbacks(retry);
+                        main.postDelayed(retry, 30_500);
+                    } else if (code != SCAN_FAILED_FEATURE_UNSUPPORTED) {
+                        failed("Bluetooth scan failed " + code, false);
+                    }
+                });
             }
         };
+        scanCb = cb;
         // Listen continuously while the user is looking. Background recovery can take longer.
         ScanFilter f = new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE)).build();
         ScanSettings s = new ScanSettings.Builder().setScanMode(foreground
                 ? ScanSettings.SCAN_MODE_LOW_LATENCY : ScanSettings.SCAN_MODE_BALANCED).build();
-        try { scanner.startScan(Collections.singletonList(f), s, scanCb); }
-        catch (Exception e) { Log.w(TAG, "scan", e); scanCb = null; }
+        call("Bluetooth scan", () -> sc.startScan(Collections.singletonList(f), s, cb), true,
+                // A scan that registers quickly and reports no failure means the service answers.
+                () -> main.postDelayed(() -> { if (scanCb == cb) worked(); }, 1500),
+                // Drop a scan that hangs. The stop waits behind the start, so a late start is undone.
+                () -> { if (scanCb == cb) { scanCb = null; call("stop scan", () -> sc.stopScan(cb), false); } });
     }
 
     @SuppressLint("MissingPermission")
     void stopScan() {
-        if (scanCb == null) return;
-        try { scanner.stopScan(scanCb); } catch (Exception ignored) { }
+        scanWanted = false;
+        scanFound = null;
+        ScanCallback cb = scanCb;
+        if (cb == null) return;
         scanCb = null;
+        BluetoothLeScanner sc = scanner;
+        if (sc != null) call("stop scan", () -> sc.stopScan(cb), false);
     }
 
     // Prepare at most one Bluetooth service while Nearby is visible. Do not
@@ -189,6 +340,12 @@ final class BleLink {
         if (nearby != null || !usable()) return;
         nearby = new Contact(dev);
         nearby.connect();
+    }
+
+    /** True while a prepared Bluetooth link to this phone is open. Some phones stop their signal while linked. */
+    boolean linkedTo(BluetoothDevice dev) {
+        Contact c = nearby;
+        return c != null && !c.done && c.dev.equals(dev);
     }
 
     void cancelPreparation() {
@@ -225,10 +382,27 @@ final class BleLink {
         Contact(BluetoothDevice dev) { this.dev = dev; }
 
         void connect() {
-            try { gatt = dev.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE); }
-            catch (RuntimeException e) { Log.w(TAG, "private exchange unavailable", e); }
-            if (gatt == null) finish(null);
-            else main.postDelayed(fail, 12000);
+            main.postDelayed(fail, 12000);
+            bt.post(() -> {
+                BluetoothGatt g = null;
+                try { g = dev.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE); }
+                catch (RuntimeException e) { Log.w(TAG, "private exchange unavailable", e); }
+                BluetoothGatt opened = g;
+                main.post(() -> {
+                    if (done) { if (opened != null) close(opened); return; }
+                    gatt = opened;
+                    if (opened == null) finish(null);
+                });
+            });
+        }
+
+        /** Runs one Bluetooth step off the main thread. false or an error ends the exchange with orElse. */
+        private void step(java.util.function.BooleanSupplier f, Info orElse) {
+            bt.post(() -> {
+                boolean ok;
+                try { ok = f.getAsBoolean(); } catch (RuntimeException e) { ok = false; }
+                if (!ok) main.post(() -> finish(orElse));
+            });
         }
 
         void request(Mine mine, Got got) {
@@ -241,13 +415,16 @@ final class BleLink {
         }
 
         private void sendKey() {
-            if (done || callback == null || key == null || pair != null) return;
-            try {
-                pair = newKeys();
-                key.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-                key.setValue(pair.getPublic().getEncoded());
-                if (!gatt.writeCharacteristic(key)) finish(null);
-            } catch (Exception e) { finish(null); }
+            if (done || callback == null || key == null || pair != null || gatt == null) return;
+            try { pair = newKeys(); } catch (Exception e) { finish(null); return; }
+            BluetoothGatt g = gatt;
+            BluetoothGattCharacteristic k = key;
+            byte[] mineKey = pair.getPublic().getEncoded();
+            step(() -> {
+                k.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                k.setValue(mineKey);
+                return g.writeCharacteristic(k);
+            }, null);
         }
 
         @Override public void onConnectionStateChange(BluetoothGatt link, int status, int state) {
@@ -266,6 +443,7 @@ final class BleLink {
         @Override public void onServicesDiscovered(BluetoothGatt link, int status) {
             main.post(() -> {
                 if (done) return;
+                if (gatt == null) gatt = link;           // the connect result can arrive after this
                 BluetoothGattService service = link.getService(SERVICE);
                 key = service == null ? null : service.getCharacteristic(KEY_CHAR);
                 if (key == null) finish(null);
@@ -279,7 +457,8 @@ final class BleLink {
                 if (CAND_CHAR.equals(c.getUuid())) { finish(reply); return; }
                 BluetoothGattService service = link.getService(SERVICE);
                 BluetoothGattCharacteristic info = service == null ? null : service.getCharacteristic(INFO_CHAR);
-                if (status != BluetoothGatt.GATT_SUCCESS || info == null || !link.readCharacteristic(info)) finish(null);
+                if (status != BluetoothGatt.GATT_SUCCESS || info == null) finish(null);
+                else step(() -> link.readCharacteristic(info), null);
             });
         }
 
@@ -294,9 +473,13 @@ final class BleLink {
                 if (reply != null && cand != null && my != null && !my.isEmpty()) {
                     byte[] sealed = sealFor(pair, value, new JSONArray(my).toString());
                     if (sealed != null) {
-                        cand.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-                        cand.setValue(sealed);
-                        if (link.writeCharacteristic(cand)) return;
+                        Info got = reply;
+                        step(() -> {
+                            cand.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                            cand.setValue(sealed);
+                            return link.writeCharacteristic(cand);
+                        }, got);
+                        return;
                     }
                 }
                 finish(reply);
@@ -308,8 +491,12 @@ final class BleLink {
             done = true;
             if (nearby == this) nearby = null;
             main.removeCallbacks(fail);
-            if (gatt != null) try { gatt.disconnect(); gatt.close(); } catch (RuntimeException ignored) { }
+            if (gatt != null) close(gatt);
             if (callback != null) callback.on(info);
+        }
+
+        private void close(BluetoothGatt g) {
+            bt.post(() -> { try { g.disconnect(); g.close(); } catch (RuntimeException ignored) { } });
         }
     }
 
@@ -317,13 +504,22 @@ final class BleLink {
 
     @SuppressLint("MissingPermission")
     void advertise(String rid, int port, String name, HostInfo info) {
+        advRid = rid;
+        advPort = port;
+        advName = name;
+        advInfo = info;
         if (advCb != null) return;
         if (!usable()) { Log.i(TAG, "no Bluetooth signal: " + whyNot()); return; }
+        if (now() < retryAt) return;                     // retry runs when the wait ends
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) { Log.i(TAG, "this phone cannot send Bluetooth signals"); return; }
-        server = app.getSystemService(BluetoothManager.class).openGattServer(app, new BluetoothGattServerCallback() {
+        BluetoothLeAdvertiser ad = advertiser;
+        BluetoothManager bm = app.getSystemService(BluetoothManager.class);
+        BluetoothGattServerCallback serve = new BluetoothGattServerCallback() {
             @Override public void onCharacteristicWriteRequest(BluetoothDevice d, int req, BluetoothGattCharacteristic c,
                                                                boolean prepared, boolean needReply, int off, byte[] v) {
+                BluetoothGattServer server = BleLink.this.server;
+                if (server == null) return;
                 if (CAND_CHAR.equals(c.getUuid())) {
                     List<String> theirs = openCandidates(keys.get(d.getAddress()), v);
                     if (theirs != null) info.guestUdp(theirs);
@@ -336,6 +532,8 @@ final class BleLink {
                 if (needReply) server.sendResponse(d, req, reply != null ? BluetoothGatt.GATT_SUCCESS : BluetoothGatt.GATT_FAILURE, 0, null);
             }
             @Override public void onCharacteristicReadRequest(BluetoothDevice d, int req, int off, BluetoothGattCharacteristic c) {
+                BluetoothGattServer server = BleLink.this.server;
+                if (server == null) return;
                 byte[] all = replies.get(d.getAddress());
                 if (all == null || off > all.length) { server.sendResponse(d, req, BluetoothGatt.GATT_FAILURE, off, null); return; }
                 server.sendResponse(d, req, BluetoothGatt.GATT_SUCCESS, off, Arrays.copyOfRange(all, off, all.length));
@@ -343,16 +541,7 @@ final class BleLink {
             @Override public void onConnectionStateChange(BluetoothDevice d, int status, int state) {
                 if (state == BluetoothProfile.STATE_DISCONNECTED) { replies.remove(d.getAddress()); keys.remove(d.getAddress()); }
             }
-        });
-        if (server == null) return;
-        BluetoothGattService s = new BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
-        s.addCharacteristic(new BluetoothGattCharacteristic(KEY_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE,
-                BluetoothGattCharacteristic.PERMISSION_WRITE));
-        s.addCharacteristic(new BluetoothGattCharacteristic(INFO_CHAR, BluetoothGattCharacteristic.PROPERTY_READ,
-                BluetoothGattCharacteristic.PERMISSION_READ));
-        s.addCharacteristic(new BluetoothGattCharacteristic(CAND_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE,
-                BluetoothGattCharacteristic.PERMISSION_WRITE));
-        server.addService(s);
+        };
 
         byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
         int n = Math.min(nameBytes.length, 17);        // the whole signal must fit in 31 bytes
@@ -368,19 +557,64 @@ final class BleLink {
                 .setConnectable(true).setTimeout(0).build();
         AdvertiseData data = new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(SERVICE)).build();
         AdvertiseData resp = new AdvertiseData.Builder().addManufacturerData(MAKER, d).build();
-        advCb = new AdvertiseCallback() {
-            @Override public void onStartSuccess(AdvertiseSettings s) { Log.i(TAG, "sending Bluetooth signal"); }
-            @Override public void onStartFailure(int code) { Log.w(TAG, "Bluetooth signal failed " + code); }
+        AdvertiseCallback cb = new AdvertiseCallback() {
+            @Override public void onStartSuccess(AdvertiseSettings s) {
+                Log.i(TAG, "sending Bluetooth signal");
+                main.post(() -> { if (advCb == this) { advFailures = 0; worked(); } });
+            }
+            @Override public void onStartFailure(int code) {
+                Log.w(TAG, "Bluetooth signal failed " + code);
+                main.post(() -> {
+                    if (advCb != this || code == ADVERTISE_FAILED_ALREADY_STARTED) return;
+                    dropSignal();
+                    // Too large or not supported cannot change. Busy or internal errors can clear: try again later.
+                    if (code == ADVERTISE_FAILED_DATA_TOO_LARGE || code == ADVERTISE_FAILED_FEATURE_UNSUPPORTED) return;
+                    long wait = Math.min(60_000, 5000L << Math.min(4, advFailures++));
+                    main.removeCallbacks(retry);
+                    main.postDelayed(retry, wait);
+                });
+            }
         };
-        try { advertiser.startAdvertising(set, data, resp, advCb); } catch (Exception e) { Log.w(TAG, "advertise", e); advCb = null; }
+        advCb = cb;
+        call("Bluetooth signal", () -> {
+            BluetoothGattServer g = bm == null ? null : bm.openGattServer(app, serve);
+            if (g != null) {
+                BluetoothGattService s = new BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+                s.addCharacteristic(new BluetoothGattCharacteristic(KEY_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE,
+                        BluetoothGattCharacteristic.PERMISSION_WRITE));
+                s.addCharacteristic(new BluetoothGattCharacteristic(INFO_CHAR, BluetoothGattCharacteristic.PROPERTY_READ,
+                        BluetoothGattCharacteristic.PERMISSION_READ));
+                s.addCharacteristic(new BluetoothGattCharacteristic(CAND_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE,
+                        BluetoothGattCharacteristic.PERMISSION_WRITE));
+                server = g;
+                g.addService(s);
+            }
+            // Without the service, guests can still see the signal and join over shared Wi-Fi.
+            ad.startAdvertising(set, data, resp, cb);
+        }, true, null, () -> { if (advCb == cb) dropSignal(); });
     }
 
-    @SuppressLint("MissingPermission")
-    void stopAdvertise() {
-        if (advCb != null) { try { advertiser.stopAdvertising(advCb); } catch (Exception ignored) { } advCb = null; }
-        if (server != null) { try { server.close(); } catch (Exception ignored) { } server = null; }
+    /** Forgets the current signal and service, and asks Android to stop them in the background. */
+    private void dropSignal() {
+        AdvertiseCallback a = advCb;
+        advCb = null;
+        BluetoothLeAdvertiser ad = advertiser;
+        // Read the service on the Bluetooth thread: a start that is still running there sets it first.
+        call("stop signal", () -> {
+            if (a != null && ad != null) try { ad.stopAdvertising(a); } catch (RuntimeException ignored) { }
+            BluetoothGattServer s = server;
+            server = null;
+            if (s != null) s.close();
+        }, false);
         replies.clear();
         keys.clear();
+    }
+
+    void stopAdvertise() {
+        advRid = null;
+        advInfo = null;
+        advFailures = 0;
+        dropSignal();
     }
 
     // ---- Private exchange ----
@@ -492,12 +726,20 @@ final class BleLink {
         return d.digest();
     }
 
-    /** Host: opens a Bluetooth channel listener for guests with no Wi-Fi path. Null if not possible. */
+    /**
+     * Host: opens a Bluetooth channel listener for guests with no Wi-Fi path, off the main thread.
+     * done gets the listener on the main thread, or null if it is not possible.
+     */
     @SuppressLint("MissingPermission")
-    BtLink.Listener listen(java.util.function.Consumer<dev.player.huddle.core.Link> onLink) {
-        if (!usable()) return null;
-        try { return new BtLink.Listener(adapter, onLink); }
-        catch (Exception e) { Log.w(TAG, "no Bluetooth channel", e); return null; }
+    void listen(java.util.function.Consumer<dev.player.huddle.core.Link> onLink, java.util.function.Consumer<BtLink.Listener> done) {
+        if (!usable()) { done.accept(null); return; }
+        bt.post(() -> {
+            BtLink.Listener l = null;
+            try { l = new BtLink.Listener(adapter, onLink); }
+            catch (Exception e) { Log.w(TAG, "no Bluetooth channel", e); }
+            BtLink.Listener opened = l;
+            main.post(() -> done.accept(opened));
+        });
     }
 
     /** This phone's local IPv4 addresses (Wi-Fi, hotspot, Wi-Fi Direct); not mobile data or VPN. */

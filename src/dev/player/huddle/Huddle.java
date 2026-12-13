@@ -330,6 +330,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             talk.reset(host);
             lastMessage = "";
             discovery.stopScan();
+            discovery.onBluetoothPort(port -> { HostCore h = host; if (h != null) h.setBluetoothPort(port); });
             discovery.advertise(room, rid, host.port(), host::setDirect, link -> {
                 HostCore h = host;
                 if (h != null) h.acceptLink(link); else link.close();
