@@ -95,6 +95,7 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
             if (!"pause".equals(command.get(5, TimeUnit.SECONDS)) || member.primed != 123 || member.leadMs != 835)
                 throw new AssertionError("timing or guest control");
             if (!guest.canOfferHotspot()) throw new AssertionError("guest hotspot capability");
+            Conn backup = member.conn;
             guest.offerHotspot("Test", "test-only", false);
             Msg reply = reverse.get(5, TimeUnit.SECONDS);
             if (!"192.168.1.2".equals(reply.str("address")) || !"192.168.1.1".equals(reply.str("gateway"))
@@ -102,6 +103,12 @@ public class SharingTest implements HostCore.Events, GuestCore.Events {
                     || !guest.fetch(key, "lrc", copy, null) || Files.mismatch(lyrics.toPath(), copy.toPath()) != -1
                     || host.members.size() != 1)
                 throw new AssertionError("guest hotspot upgrade");
+            // Simulate a one-way loss. The host still sees a live socket.
+            host.onMsg(backup, new Msg("fallback").put("ticket", keyOnce));
+            if (member.conn == backup) throw new AssertionError("Accepted a late fallback");
+            host.onMsg(backup, new Msg("fallback").put("ticket", reply.str("ticket")));
+            if (member.conn != backup || member.hotspot || host.members.size() != 1)
+                throw new AssertionError("Host did not switch to the backup immediately");
             System.out.println("Hotspot transfer, lyrics in both directions, fallback, speaker timing and pause passed");
         } finally {
             resume.countDown();

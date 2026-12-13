@@ -67,6 +67,14 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
                     || !"Host · Guest".equals(received.title) || !first.group().key.equals(received.key)
                     || !first.group().event.equals(received.event)) throw new AssertionError("Guest folder");
             HostCore.Member listener = first.members.get(0);
+            first.onMsg(listener.conn, new dev.player.huddle.core.Msg("status").put("s", "sync"));
+            long now = System.nanoTime();
+            if (!"sync".equals(listener.displayStatus(now))
+                    || !"checking".equals(listener.displayStatus(now + 3_000_000_000L)))
+                throw new AssertionError("A stale report still shows in sync");
+            first.resync();
+            if (!"checking".equals(listener.displayStatus(now)))
+                throw new AssertionError("Lost the clock but kept the sync label");
             TrackInfo song = new TrackInfo("new", "Next", "Artist", "", "opus", 120000, 12000, false);
             first.setNext(song);
             if (first.canChain()) throw new AssertionError("Started an unbuffered next song");

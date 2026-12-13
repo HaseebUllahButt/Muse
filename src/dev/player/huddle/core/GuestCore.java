@@ -35,6 +35,7 @@ public final class GuestCore implements Conn.Handler {
     public final ClockSync clock = new ClockSync();
     private final Events events;
     private volatile Conn conn, standby;
+    private String activeUpgrade;
     private volatile Link.Dialer local;
     private volatile boolean leaving;
     private final java.util.concurrent.ConcurrentHashMap<Link, String> downloads = new java.util.concurrent.ConcurrentHashMap<>();
@@ -115,11 +116,12 @@ public final class GuestCore implements Conn.Handler {
                     || !"upgraded".equals(fresh.readOne().type)) return false;
             synchronized (this) {
                 if (leaving || conn == null || conn.isClosed() || local != null) return false;
+                activeUpgrade = ticket;
                 standby = conn;
                 conn = fresh;
                 local = path;
                 route++;
-                downloads.keySet().forEach(Link::close);
+                downloads.keySet().forEach(Link::abort);
                 fresh.setIdleLimit(fresh.link.internet() ? 3200 : 4500);
                 resync();
                 fresh.start(this);
@@ -222,7 +224,7 @@ public final class GuestCore implements Conn.Handler {
 
     /** A skip should not leave the new selection waiting behind a large transfer. */
     public void prioritize(String key) {
-        downloads.forEach((link, song) -> { if (!key.equals(song)) link.close(); });
+        downloads.forEach((link, song) -> { if (!key.equals(song)) link.abort(); });
     }
 
     public boolean fetch(String key, String what, File dest, Files.Progress p) {
@@ -249,7 +251,7 @@ public final class GuestCore implements Conn.Handler {
     public synchronized void leave() {
         leaving = true;
         why = "left";
-        downloads.keySet().forEach(Link::close);
+        downloads.keySet().forEach(Link::abort);
         if (standby != null) standby.close();
         if (conn != null) conn.sendAndClose(new Msg("bye"));
     }
@@ -339,8 +341,10 @@ public final class GuestCore implements Conn.Handler {
     @Override public synchronized void onClosed(Conn c) {
         if (c != conn) { if (c == standby) standby = null; return; }
         route++;
-        downloads.keySet().forEach(Link::close);
+        downloads.keySet().forEach(Link::abort);
         if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {
+            standby.send(new Msg("fallback").put("ticket", activeUpgrade));
+            activeUpgrade = null;
             conn = standby;
             standby = null;
             local = null;

@@ -426,6 +426,7 @@ public final class Udp {
             if (dead) return;
             if (now - lastIn > IDLE_NS && open) { shut(true); return; }
             long rto = Math.max(150_000_000L, Math.min(2_000_000_000L, srtt + 4 * rttvar));
+            boolean timedOut = false;
             for (Seg s : flight.values()) {
                 // A short control message can be the only packet in flight.
                 // Retry once quickly instead of waiting for a bulk data timeout.
@@ -437,11 +438,11 @@ public final class Udp {
                 if (now - s.sentAt > rto) {
                     if (s.tries > 30) { shut(true); return; }
                     resend(s, now);
-                    loss(now);
-                    ssthresh = Math.max(MIN_WINDOW, cwnd / 2);
-                    cwnd = Math.max(MIN_WINDOW, cwnd / 2);
+                    timedOut = true;
                 }
             }
+            // A burst of lost packets is one congestion event.
+            if (timedOut) loss(now);
             // Long Opus conversions can leave both ends waiting longer than IDLE_NS.
             // Repeat the current acknowledgement so the peer knows this stream is alive.
             if (unacked > 0 || (open && finSeq < 0 && now - lastPulse >= KEEP_NS)) sendAck();

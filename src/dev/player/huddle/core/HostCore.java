@@ -37,7 +37,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public final String id, name;
         public volatile Conn conn;
         private volatile Conn standby;
-        private String upgradeKey;
+        private String upgradeKey, activeUpgrade;
         public volatile boolean hotspot;
         private volatile boolean left;
 
@@ -67,6 +67,13 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public volatile long primed;
         public volatile int leadMs;
         public volatile int progress = -1, errMs;
+        private volatile long statusAt;
+        public String displayStatus(long now) {
+            String current = status;
+            if (("sync".equals(current) || "catch".equals(current)) && now - statusAt >= 3_000_000_000L)
+                return "checking";
+            return current;
+        }
         /** On a slow link (Bluetooth). */
         public volatile boolean slow;
 
@@ -167,7 +174,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             m.conn.send(new Msg("prime").put("key", key).put("pos", position).put("id", request));
     }
 
-    public void resync() { broadcast(new Msg("resync")); }
+    public void resync() {
+        for (Member m : members) {
+            if ("sync".equals(m.status) || "catch".equals(m.status)) m.status = "checking";
+            m.conn.send(new Msg("resync"));
+        }
+    }
 
     /** Song key is heard at position posUs when the host clock (System.nanoTime) reads atNs. */
     public void sendState(String key, boolean playing, long posUs, long atNs) {
@@ -246,6 +258,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 m.upgradeKey = null;
                 if (!c.sendNow(new Msg("upgraded"))) return;
                 c.tag = m;
+                m.activeUpgrade = upgrade.str("ticket");
+                m.status = "checking";
                 m.standby = m.conn;
                 m.conn = c;
                 m.hotspot = true;
@@ -395,6 +409,19 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             } else c.send(reply.put("t2", System.nanoTime()));
             return;
         }
+        // The guest may lose the new route before the host detects a timeout.
+        // Only accept the backup's notice for this exact upgrade.
+        if ("fallback".equals(m.type)) {
+            Conn retired;
+            synchronized (who) {
+                if (c != who.standby || c.isClosed() || !m.str("ticket").equals(who.activeUpgrade)) return;
+                retired = who.conn;
+                restore(who);
+            }
+            retired.link.abort();
+            retired.close();
+            return;
+        }
         if (c != who.conn) return;
         if ("bye".equals(m.type)) { who.left = true; tickets.remove(who.id, who.token); c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
@@ -424,6 +451,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 events.onMembersChanged();
                 break;
             case "status":
+                who.statusAt = got;
                 who.status = m.str("s");
                 who.progress = m.has("p") ? m.integer("p") : -1;
                 who.errMs = m.integer("err");
@@ -439,18 +467,26 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         }
     }
 
+    // Caller holds the member lock. Switch before closing the old link so its
+    // close callback cannot remove a member who already has a working route.
+    private void restore(Member m) {
+        m.conn = m.standby;
+        m.standby = null;
+        m.activeUpgrade = null;
+        m.slow = m.conn.link.slow();
+        m.hotspot = false;
+        m.status = "checking";
+        cancelTransfers(m);
+        refreshPlayer(m.conn);
+        events.onMembersChanged();
+    }
+
     @Override public synchronized void onClosed(Conn c) {
         Member m = (Member) c.tag;
         synchronized (m) {
             if (c != m.conn) { if (c == m.standby) m.standby = null; return; }
             if (m.standby != null && !m.standby.isClosed()) {
-                m.conn = m.standby;
-                m.standby = null;
-                m.slow = m.conn.link.slow();
-                m.hotspot = false;
-                cancelTransfers(m);
-                refreshPlayer(m.conn);
-                events.onMembersChanged();
+                restore(m);
                 return;
             }
         }
