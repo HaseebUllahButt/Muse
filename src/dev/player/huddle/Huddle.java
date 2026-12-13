@@ -570,9 +570,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             Udp u = hostUdp;
             if (u != null) publishAddresses(u, true);
         } else if (recovery != null) {
+            if (guestUdp != null) publishAddresses(guestUdp, false);
             discovery.scanWifi();
             recovery.wake();
         } else if (role == JOINED) {
+            if (guestUdp != null) publishAddresses(guestUdp, false);
             refreshTiming();
         }
     }
@@ -1129,13 +1131,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
         startPosition = position;
         startAt = 0;
         long request = warming = System.nanoTime();
+        // Start both decoders at once. Opening a decoder can block for a large file.
+        host.prime(hostKey, position, request);
         if (!player.syncStartAt(position, Long.MAX_VALUE)) {
             warming = 0;
+            sendHostState();
             return false;
         }
         // A network change can reset a listener's clock just before the first request.
         retryPrimeAt = request + 400_000_000L;
-        host.prime(hostKey, position, request);
         releaseWhenReady(request);
         return true;
     }
@@ -1874,7 +1878,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
     void loadIndex() {
         int request = ++lookup;
         Library library = Library.get();
-        if (library.isLoaded() && !library.songs().isEmpty() && Library.hasPermission(app)) {
+        if (!Library.hasPermission(app)) {
+            indexing = null;
+            useIndex(new SongIndex(List.of(), java.util.Map.of()));
+            return;
+        }
+        if (library.isLoaded() && !library.songs().isEmpty()) {
             indexSongs(library.songs());
             return;
         }
@@ -1888,6 +1897,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void indexSongs(List<Song> songs) {
         if (indexing == songs || (libraryByKey != null && libraryByKey.source == songs)) return;
+        if (role == IDLE || role == JOINING) libraryByKey = null;
         indexing = songs;
         work.execute(() -> {
             SongIndex index = new SongIndex(songs, savedSongIds.getAll());

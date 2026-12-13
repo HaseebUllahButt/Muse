@@ -257,7 +257,10 @@ public final class Discovery {
             if (!scanning || rid.equals(ownRid)) return;
             Room r = room(rid);
             if (dev.equals(r.dev)) return; // room() already refreshed its last sighting
-            if (r.dev == null) Log.i(TAG, "found " + name + " over Bluetooth");
+            if (r.dev == null) {
+                Log.i(TAG, "found " + name + " over Bluetooth");
+                if (!recovering && r.host == null) ble.prepare(dev);
+            }
             if (r.name == null) r.name = name;
             if (r.port == 0) r.port = port;
             r.dev = dev;
@@ -268,6 +271,7 @@ public final class Discovery {
     public void stopScan() {
         if (!scanning) return;
         scanning = false;
+        ble.cancelPreparation();
         main.removeCallbacks(rescan);
         ble.stopScan();
         stopWifiScan();

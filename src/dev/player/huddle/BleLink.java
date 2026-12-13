@@ -180,80 +180,136 @@ final class BleLink {
         scanCb = null;
     }
 
-    /** Connects to the host over Bluetooth and gets its link details in private. */
-    @SuppressLint("MissingPermission")
-    void fetch(BluetoothDevice dev, Got got) { fetch(dev, null, got); }
+    // Prepare at most one Bluetooth service while Nearby is visible. Do not
+    // exchange keys, IP addresses or join requests until the listener taps Join.
+    private Contact nearby;
+
+    void prepare(BluetoothDevice dev) {
+        if (nearby != null || !usable()) return;
+        nearby = new Contact(dev);
+        nearby.connect();
+    }
+
+    void cancelPreparation() {
+        Contact pending = nearby;
+        if (pending == null) return;
+        // Join stops the scanner immediately before taking this connection.
+        main.post(() -> { if (nearby == pending) pending.finish(null); });
+    }
 
     void fetch(BluetoothDevice dev, Mine mine, Got got) {
         if (!usable()) { got.on(null); return; }
-        final KeyPair kp;
-        try { kp = newKeys(); } catch (Exception e) { got.on(null); return; }
-        final boolean[] done = { false };
-        final BluetoothGatt[] g = new BluetoothGatt[1];
-        Runnable fail = () -> {
-            if (done[0]) return;
-            done[0] = true;
-            if (g[0] != null) { try { g[0].disconnect(); g[0].close(); } catch (Exception ignored) { } }
-            got.on(null);
-        };
-        BluetoothGattCallback callback = new BluetoothGattCallback() {
-            @Override public void onConnectionStateChange(BluetoothGatt gatt, int status, int state) {
-                if (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED) {
-                    main.post(fail);
-                } else if (state == BluetoothProfile.STATE_CONNECTED) {
-                    // Short connection intervals and one read for the encrypted address list.
-                    gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
-                    if (!gatt.requestMtu(517) && !gatt.discoverServices()) main.post(fail);
-                }
+        Contact contact = nearby;
+        if (contact == null || !contact.dev.equals(dev)) {
+            if (contact != null) contact.finish(null);
+            contact = new Contact(dev);
+            contact.connect();
+        }
+        nearby = null;
+        contact.request(mine, got);
+    }
+
+    @SuppressLint("MissingPermission")
+    private final class Contact extends BluetoothGattCallback {
+        final BluetoothDevice dev;
+        private BluetoothGatt gatt;
+        private BluetoothGattCharacteristic key;
+        private KeyPair pair;
+        private Mine mine;
+        private Got callback;
+        private Info reply;
+        private boolean done;
+        private final Runnable fail = () -> finish(null);
+
+        Contact(BluetoothDevice dev) { this.dev = dev; }
+
+        void connect() {
+            try { gatt = dev.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE); }
+            catch (RuntimeException e) { Log.w(TAG, "private exchange unavailable", e); }
+            if (gatt == null) finish(null);
+            else main.postDelayed(fail, 12000);
+        }
+
+        void request(Mine mine, Got got) {
+            if (done) { got.on(null); return; }
+            this.mine = mine;
+            callback = got;
+            main.removeCallbacks(fail);
+            main.postDelayed(fail, 4500);
+            sendKey();
+        }
+
+        private void sendKey() {
+            if (done || callback == null || key == null || pair != null) return;
+            try {
+                pair = newKeys();
+                key.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                key.setValue(pair.getPublic().getEncoded());
+                if (!gatt.writeCharacteristic(key)) finish(null);
+            } catch (Exception e) { finish(null); }
+        }
+
+        @Override public void onConnectionStateChange(BluetoothGatt link, int status, int state) {
+            if (status != BluetoothGatt.GATT_SUCCESS || state == BluetoothProfile.STATE_DISCONNECTED) {
+                main.post(fail);
+            } else if (state == BluetoothProfile.STATE_CONNECTED) {
+                link.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+                if (!link.requestMtu(517) && !link.discoverServices()) main.post(fail);
             }
-            @Override public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
-                if (!gatt.discoverServices()) main.post(fail);
-            }
-            @Override public void onServicesDiscovered(BluetoothGatt gatt, int status) {
-                BluetoothGattService s = gatt.getService(SERVICE);
-                BluetoothGattCharacteristic k = s == null ? null : s.getCharacteristic(KEY_CHAR);
-                if (k == null) { main.post(fail); return; }
-                k.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-                k.setValue(kp.getPublic().getEncoded());
-                if (!gatt.writeCharacteristic(k)) main.post(fail);
-            }
-            @Override public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic c, int status) {
-                if (CAND_CHAR.equals(c.getUuid())) { finish(gatt, got1); return; }
-                BluetoothGattCharacteristic i = gatt.getService(SERVICE).getCharacteristic(INFO_CHAR);
-                if (status != BluetoothGatt.GATT_SUCCESS || i == null || !gatt.readCharacteristic(i)) main.post(fail);
-            }
-            private Info got1;
-            @Override public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic c, int status) {
-                byte[] v = c.getValue();
-                Info info = status == BluetoothGatt.GATT_SUCCESS ? open(kp, v) : null;
-                // Send our own internet addresses back, sealed with the same key, then finish.
-                BluetoothGattCharacteristic cand = gatt.getService(SERVICE).getCharacteristic(CAND_CHAR);
+        }
+
+        @Override public void onMtuChanged(BluetoothGatt link, int mtu, int status) {
+            if (!link.discoverServices()) main.post(fail);
+        }
+
+        @Override public void onServicesDiscovered(BluetoothGatt link, int status) {
+            main.post(() -> {
+                if (done) return;
+                BluetoothGattService service = link.getService(SERVICE);
+                key = service == null ? null : service.getCharacteristic(KEY_CHAR);
+                if (key == null) finish(null);
+                else sendKey();
+            });
+        }
+
+        @Override public void onCharacteristicWrite(BluetoothGatt link, BluetoothGattCharacteristic c, int status) {
+            main.post(() -> {
+                if (done) return;
+                if (CAND_CHAR.equals(c.getUuid())) { finish(reply); return; }
+                BluetoothGattService service = link.getService(SERVICE);
+                BluetoothGattCharacteristic info = service == null ? null : service.getCharacteristic(INFO_CHAR);
+                if (status != BluetoothGatt.GATT_SUCCESS || info == null || !link.readCharacteristic(info)) finish(null);
+            });
+        }
+
+        @Override public void onCharacteristicRead(BluetoothGatt link, BluetoothGattCharacteristic c, int status) {
+            byte[] value = c.getValue();
+            main.post(() -> {
+                if (done) return;
+                reply = status == BluetoothGatt.GATT_SUCCESS ? open(pair, value) : null;
+                BluetoothGattService service = link.getService(SERVICE);
+                BluetoothGattCharacteristic cand = service == null ? null : service.getCharacteristic(CAND_CHAR);
                 List<String> my = mine == null ? null : mine.udp();
-                if (info != null && cand != null && my != null && !my.isEmpty() && got1 == null) {
-                    got1 = info;
-                    byte[] sealed = sealFor(kp, v, new JSONArray(my).toString());
+                if (reply != null && cand != null && my != null && !my.isEmpty()) {
+                    byte[] sealed = sealFor(pair, value, new JSONArray(my).toString());
                     if (sealed != null) {
                         cand.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
                         cand.setValue(sealed);
-                        if (gatt.writeCharacteristic(cand)) return;      // finish in onCharacteristicWrite
+                        if (link.writeCharacteristic(cand)) return;
                     }
                 }
-                finish(gatt, info);
-            }
-            private void finish(BluetoothGatt gatt, Info info) {
-                main.post(() -> {
-                    if (done[0]) return;
-                    done[0] = true;
-                    main.removeCallbacks(fail);
-                    try { gatt.disconnect(); gatt.close(); } catch (Exception ignored) { }
-                    got.on(info);
-                });
-            }
-        };
-        try { g[0] = dev.connectGatt(app, false, callback, BluetoothDevice.TRANSPORT_LE); }
-        catch (RuntimeException e) { Log.w(TAG, "private exchange unavailable", e); }
-        if (g[0] == null) fail.run();
-        else main.postDelayed(fail, 4500);
+                finish(reply);
+            });
+        }
+
+        void finish(Info info) {
+            if (done) return;
+            done = true;
+            if (nearby == this) nearby = null;
+            main.removeCallbacks(fail);
+            if (gatt != null) try { gatt.disconnect(); gatt.close(); } catch (RuntimeException ignored) { }
+            if (callback != null) callback.on(info);
+        }
     }
 
     // ---- Host: be found, answer guests ----

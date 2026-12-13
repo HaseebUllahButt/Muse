@@ -485,7 +485,12 @@ final class PcmEngine {
 
         // Start a full track so the playback clock does not stall while the
         // first decoder buffers arrive. The countdown includes these frames.
+        private int musicBuffer;
         private void prefill() {
+            // The regular music queue may hold hundreds of milliseconds of
+            // silence. Only shorten it during the synchronized countdown.
+            musicBuffer = at.getBufferSizeInFrames();
+            at.setBufferSizeInFrames(Math.min(musicBuffer, rate * 60 / 1000));
             int frames = Math.min(at.getBufferSizeInFrames(), rate / 5);
             short[] silence = new short[frames * 2];
             int n = at.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
@@ -498,6 +503,7 @@ final class PcmEngine {
         // Warm up the real audio path with silence. Once Android reports a hardware
         // timestamp, count down in speaker frames instead of relying on a timer.
         private void prime() throws InterruptedException {
+            short[] silence = new short[2 * (rate / 100)];
             while (!quit) {
                 long target = startNs;
                 if (target == Long.MAX_VALUE) {
@@ -506,19 +512,22 @@ final class PcmEngine {
                     long heard = heardFrame(System.nanoTime());
                     // Use the real output clock as soon as it advances. Keep
                     // the longer fallback for phones without audio timestamps.
-                    if (tsFrame >= rate / 16 || (tsFrame < 0 && heard >= rate / 2)) {
+                    if (tsFrame >= rate / 32 || (tsFrame < 0 && heard >= rate / 2)) {
                         leadMs = (int) Math.max(0, (written - heard) * 1000L / rate);
                         warm = true;
                     }
-                    write(new short[2 * (rate / 100)], startUs, startUs);
+                    write(silence, startUs, startUs);
                     continue;
                 }
                 // Without hardware timestamps, project the playback head forward.
                 // Only silence still queued counts toward the remaining delay.
                 long now = System.nanoTime();
                 long left = heardFrame(now) - written + (target - now) * rate / 1_000_000_000L;
-                if (left <= 0) return;
-                write(new short[2 * (int) Math.min(left, rate / 100)], startUs, startUs);
+                if (left <= 0) {
+                    if (musicBuffer > 0) at.setBufferSizeInFrames(musicBuffer);
+                    return;
+                }
+                write(left >= rate / 100 ? silence : new short[2 * (int) left], startUs, startUs);
             }
         }
 
