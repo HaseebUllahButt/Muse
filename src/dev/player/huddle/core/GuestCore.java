@@ -90,7 +90,19 @@ public final class GuestCore implements Conn.Handler {
 
     public boolean usingHotspot() { return local != null; }
 
-    private volatile boolean guestAp;
+    private volatile boolean guestAp, nearbyRoutes;
+    private Link.Dialer standbyPath;
+    public boolean canRequestRoutes() { return nearbyRoutes; }
+
+    public void requestRoutes(int attempt) {
+        if (nearbyRoutes) send(new Msg("routes").put("attempt", attempt));
+    }
+
+    public void offerDirect(String ssid, String password, int freq, int attempt) {
+        if (nearbyRoutes && guestAp) send(new Msg("reverseDirect").put("attempt", attempt)
+                .put("ssid", ssid).put("password", password).put("freq", freq));
+    }
+
     public boolean canOfferHotspot() { return guestAp; }
     public void offerHotspot(String ssid, String password, boolean wpa3) {
         send(new Msg("guestHotspot").put("ssid", ssid).put("password", password).put("wpa3", wpa3));
@@ -117,15 +129,24 @@ public final class GuestCore implements Conn.Handler {
 
     /** Run off the UI thread. Switch only after the host confirms this session. */
     public boolean upgrade(Link.Dialer path, String ticket) {
+        return upgrade(path, ticket, false);
+    }
+
+    public boolean upgrade(Link.Dialer path, String ticket, boolean lan) {
         Link link = null;
         try {
             link = path.dial();
+            // Bound an unresponsive local handshake without setting a timeout on later file transfers.
+            if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(3000);
             Conn fresh = new Conn(link, false);
-            if (!fresh.sendNow(new Msg("upgrade").put("ticket", ticket))
+            if (!fresh.sendNow(new Msg("upgrade").put("ticket", ticket).put("lan", lan))
                     || !"upgraded".equals(fresh.readOne().type)) return false;
+            if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(0);
             synchronized (this) {
-                if (leaving || conn == null || conn.isClosed() || local != null) return false;
+                if (leaving || conn == null || conn.isClosed() || local != null && !internet()) return false;
                 activeUpgrade = ticket;
+                Conn retired = standby;
+                standbyPath = local;
                 standby = conn;
                 conn = fresh;
                 local = path;
@@ -134,6 +155,7 @@ public final class GuestCore implements Conn.Handler {
                 fresh.setIdleLimit(fresh.link.internet() ? 3200 : 4500);
                 resync();
                 fresh.start(this);
+                if (retired != null) aborts.execute(retired::close);
                 link = null;
                 return true;
             }
@@ -361,6 +383,7 @@ public final class GuestCore implements Conn.Handler {
                 if (c.link.internet()) c.setIdleLimit(3200);
                 else if (dialer == null) c.setIdleLimit(4500);
                 guestAp = m.bool("guestAp");
+                nearbyRoutes = m.bool("routes") && !c.link.invited();
                 voice = m.bool("voice");
                 token = m.str("tok");
                 events.onJoined(m.str("room"));
@@ -394,7 +417,8 @@ public final class GuestCore implements Conn.Handler {
             activeUpgrade = null;
             conn = standby;
             standby = null;
-            local = null;
+            local = standbyPath;
+            standbyPath = null;
             resync();
             events.onFallback(this);
             return;

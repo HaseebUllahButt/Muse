@@ -164,7 +164,7 @@ final class Hotspot {
 
     boolean usingGuest() { return peer != null && peer.hotspot; }
 
-    private static Link.Tcp dialFromHotspot(Msg offer, int port) throws IOException {
+    static Link.Tcp dialFromHotspot(Msg offer, int port) throws IOException {
         // Accept only a local client on our own hotspot subnet. Never resolve a peer-supplied name.
         String address = offer.str("address"), gateway = offer.str("gateway");
         if (!InetAddresses.isNumericAddress(address) || !InetAddresses.isNumericAddress(gateway)

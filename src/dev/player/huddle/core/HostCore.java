@@ -26,6 +26,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         default void onInternetRequest(Member member, Msg request) {}
         default void onHotspotRequest(Member member) {}
         default void onHotspotRequest(Member member, boolean direct) { onHotspotRequest(member); }
+        default void onRoutes(Member member, int attempt) {}
+        default void onReverseDirect(Member member, Msg offer) {}
         default void onGuestHotspot(Member member, Msg offer) {}
         /** A phone asks to join. Call allow() or deny(). */
         void onJoinRequest(Member m);
@@ -47,6 +49,19 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         private volatile Conn standby;
         private String upgradeKey, activeUpgrade;
         public volatile boolean hotspot;
+        private boolean standbyUpgrade;
+        public volatile boolean lan;
+
+        public boolean canImprove() {
+            return !conn.link.invited() && (slow || conn.link.internet());
+        }
+
+        public synchronized void reverseAddress(String address, int port, int attempt) {
+            if (!canImprove()) return;
+            upgradeKey = address == null ? null : randomToken();
+            conn.send(new Msg("hotspot").put("reverse", true).put("attempt", attempt)
+                    .put("address", address).put("port", port).put("ticket", upgradeKey));
+        }
         private volatile boolean left;
 
         public synchronized void offerInternet(String addresses, String secret, int attempt) {
@@ -236,6 +251,22 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         for (Member m : members) if (!m.conn.link.invited()) m.conn.send(direct);
     }
 
+    /** Only an approved nearby listener can request private addresses or a group password. */
+    public void offerRoutes(Member member, String addresses, int attempt) {
+        synchronized (member) {
+            if (!members.contains(member) || !member.canImprove()) return;
+            Msg details = direct;
+            member.upgradeKey = randomToken();
+            Msg reply = new Msg("hotspot").put("routes", true).put("attempt", attempt)
+                    .put("lan", addresses).put("port", port()).put("ticket", member.upgradeKey);
+            if (details != null && !details.str("ssid").isEmpty()) {
+                reply.put("direct", true).put("ssid", details.str("ssid"))
+                        .put("password", details.str("pass")).put("freq", details.integer("freq"));
+            }
+            member.conn.send(reply);
+        }
+    }
+
     /** Offer an existing Direct group only to a connected listener. */
     public boolean offerDirect(Member member) {
         Msg details = direct;
@@ -257,7 +288,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if (hidden) tickets.put(m.id, m.token);
         participants.putIfAbsent(RoomGroup.tag(m.id), m.name);
         group = new RoomGroup(event, started, participants);
-        m.conn.send(new Msg("welcome").put("voice", m.speaker != 0).put("guestAp", members.size() == 1).put("room", roomName)
+        m.conn.send(new Msg("welcome").put("voice", m.speaker != 0).put("guestAp", members.size() == 1)
+                .put("routes", !m.conn.link.invited()).put("room", roomName)
                 .put("rid", roomId).put("bt", bluetoothPort).put("tok", m.token).put("htok", hostToken));
         broadcast(group.message());
         if (direct != null && !m.conn.link.invited()) m.conn.send(direct);
@@ -293,24 +325,31 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     // stays available until the session ends or its radio goes away.
     @Override public void onUpgrade(Conn c, Msg upgrade) {
         for (Member m : members) {
+            Conn retired;
             synchronized (m) {
-                if (!upgrade.str("ticket").equals(m.upgradeKey) || m.hotspot || m.conn.isClosed()) continue;
+                if (!upgrade.str("ticket").equals(m.upgradeKey) || m.conn.isClosed()
+                        || (m.hotspot && !m.conn.link.internet())) continue;
                 m.upgradeKey = null;
                 if (!c.sendNow(new Msg("upgraded"))) return;
                 c.tag = m;
                 m.activeUpgrade = upgrade.str("ticket");
                 m.status = "checking";
+                retired = m.standby;
+                m.standbyUpgrade = m.hotspot;
                 m.standby = m.conn;
                 m.conn = c;
                 m.hotspot = true;
+                m.lan = upgrade.bool("lan");
                 m.slow = false;
                 cancelTransfers(m);
                 c.setIdleLimit(10000);
                 c.start(this);
                 refreshPlayer(c);
-                events.onMembersChanged();
-                return;
             }
+            // close() calls onClosed, which takes the host lock before the member lock.
+            if (retired != null) retired.close();
+            events.onMembersChanged();
+            return;
         }
         c.close();
     }
@@ -502,6 +541,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             case "internetRequest":
                 if (who.slow && !who.hotspot) events.onInternetRequest(who, m);
                 break;
+            case "routes":
+                if (who.canImprove()) events.onRoutes(who, m.integer("attempt"));
+                break;
+            case "reverseDirect":
+                if (who.canImprove()) events.onReverseDirect(who, m);
+                break;
             case "guestHotspot":
                 if (!who.hotspot && c == who.conn) events.onGuestHotspot(who, m);
                 break;
@@ -549,7 +594,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         m.standby = null;
         m.activeUpgrade = null;
         m.slow = m.conn.link.slow();
-        m.hotspot = false;
+        m.hotspot = m.standbyUpgrade;
+        m.standbyUpgrade = m.lan = false;
         m.status = "checking";
         cancelTransfers(m);
         refreshPlayer(m.conn);

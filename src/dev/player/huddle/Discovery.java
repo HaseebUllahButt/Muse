@@ -44,7 +44,9 @@ import java.util.concurrent.Executors;
 public final class Discovery {
     static final String TYPE = "_huddle._tcp";
     private static final String TAG = "HuddleFind";
-    private static final String GO_IP = "192.168.49.1";   // the Wi-Fi Direct host is always here
+    static final int DIRECT_MS = 9000;
+    private String joinedSsid;
+    private boolean reverseClient;
 
     /** A session found nearby. host is null if only Wi-Fi Direct can reach it. */
     public static final class Room {
@@ -383,6 +385,11 @@ public final class Discovery {
     }
 
     // Never use a mobile route to confirm a cached local service.
+    boolean verifiedLocal(String ip, int port, String rid) {
+        if (!android.net.InetAddresses.isNumericAddress(ip)) return false;
+        return reachable(android.net.InetAddresses.parseNumericAddress(ip), port, rid);
+    }
+
     private boolean reachable(InetAddress address, int port, String rid) {
         if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isMulticastAddress()
                 || port <= 0 || port > 65535) return false;
@@ -620,22 +627,29 @@ public final class Discovery {
         });
     }
 
+    private int wifiFrequency() {
+        try {
+            var wifi = app.getSystemService(android.net.wifi.WifiManager.class);
+            if (wifi != null) return wifi.getConnectionInfo().getFrequency();
+        } catch (RuntimeException ignored) { }
+        return 0;
+    }
+
     /** starting: hosting begins now, so no guest can use a group this phone is already in. */
     private void startDirectGroup(String rid, boolean starting) {
-        if (!wifiOn() || channel() == null || !directAllowed()) return;
+        if (reverseClient || startingGroup || !wifiOn() || channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
-        int wifiFreq = 0;
-        try {
-            android.net.wifi.WifiManager wifi = app.getSystemService(android.net.wifi.WifiManager.class);
-            if (wifi != null) wifiFreq = wifi.getConnectionInfo().getFrequency();
-        } catch (RuntimeException ignored) { }
-        int freq = wifiFreq;
+        int freq = wifiFrequency();
         currentGroup(group -> {
-            if (!rid.equals(ownRid) || ch == null) return;
+            if (!rid.equals(ownRid) || ch == null || startingGroup || reverseClient) return;
+            if (group != null && group.isGroupOwner() && groupSsid != null && groupSsid.equals(group.getNetworkName())) {
+                refreshDirect();
+                return;
+            }
             // Never replace another app's group, or one with active listeners.
             if (group == null) createGroup(rid, ssid, pass, freq, true);
-            else if (group.isGroupOwner() && group.getNetworkName().startsWith("DIRECT-hd-")
+            else if (group.isGroupOwner() && group.getNetworkName() != null && group.getNetworkName().startsWith("DIRECT-hd-")
                     && group.getClientList().isEmpty()) {
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                     public void onSuccess() { createGroup(rid, ssid, pass, freq, true); }
@@ -658,7 +672,7 @@ public final class Discovery {
 
     @SuppressLint("MissingPermission")
     private void createGroup(String rid, String ssid, String pass, int freq, boolean first) {
-        if (!rid.equals(ownRid) || ch == null || startingGroup || !directAllowed()) return;
+        if (!rid.equals(ownRid) || ch == null || startingGroup || reverseClient || !directAllowed()) return;
         startingGroup = true;
         int attempt = ++groupAttempt;
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
@@ -678,6 +692,12 @@ public final class Discovery {
                 main.postDelayed(() -> checkGroup(attempt, ssid, pass, 0, retry), 600);
             }
             @Override public void onFailure(int reason) {
+                if (attempt != groupAttempt) return;
+                if (reason == WifiP2pManager.BUSY) {
+                    // Android can report BUSY even while the requested group is coming up.
+                    checkGroup(attempt, ssid, pass, 5, retry);
+                    return;
+                }
                 Log.w(TAG, "Direct group unavailable " + reason);
                 retry.run();
             }
@@ -756,6 +776,7 @@ public final class Discovery {
     }
 
     void stopAdvertise() {
+        if (reverseClient) { reverseClient = false; disconnectDirect(); }
         groupAttempt++;
         if (startingGroup && ch != null) p2p.cancelConnect(ch, null);
         startingGroup = false;
@@ -817,82 +838,218 @@ public final class Discovery {
         });
     }
 
-    @SuppressLint("MissingPermission")
-    void connectDirect(Room r, Joined cb) {
-        if (channel() == null || !directAllowed() || r.ssid == null || r.pass == null) { cb.done(null, false); return; }
+    private Joined waitingDirect;
+    private String pendingSsid;
+
+    // Keep a single deadline across the group lookup, Android callbacks and both scans.
+    void connectDirect(Room room, Joined cb) {
+        if (channel() == null || !directAllowed() || room.ssid == null || room.pass == null) {
+            cb.done(null, false);
+            return;
+        }
+        // An internet or Bluetooth join can finish while Android is still forming this group.
+        // Hand the pending result to the approved session instead of restarting the radio.
+        if (waitingDirect != null && room.ssid.equals(pendingSsid)) {
+            waitingDirect = cb;
+            return;
+        }
+        waitingDirect = cb;
+        pendingSsid = room.ssid;
+        Room r = new Room(room.rid);
+        r.ssid = room.ssid;
+        r.pass = room.pass;
+        r.freq = room.freq;
         int attempt = ++directAttempt;
-        // Android can retain a group across an app restart. Joining it again
-        // fails on some phones even though the original link is still usable.
+        Joined finish = (ip, ok) -> {
+            if (attempt != directAttempt) return;
+            Joined listener = waitingDirect;
+            waitingDirect = null;
+            if (ok) directAttempt++;
+            else disconnectDirect();
+            listener.done(ip, ok);
+        };
+        main.postDelayed(() -> finish.done(null, false), DIRECT_MS);
         currentGroup(group -> {
             if (attempt != directAttempt) return;
-            if (r.ssid == null || r.pass == null) { cb.done(null, false); return; }
             if (group != null && !group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
-                Log.i(TAG, "reusing current direct group");
                 directJoined = true;
-                waitForLink(cb, 0, attempt);
+                joinedSsid = r.ssid;
+                waitForLink(r, finish, attempt, ++scanAttempt);
             } else if (group == null) {
-                joinGroup(r, cb, attempt, true);
-            } else if (group.getNetworkName() != null && group.getNetworkName().startsWith("DIRECT-hd-")
+                joinGroup(r, finish, attempt, true);
+            } else if (!reverseClient && group.getNetworkName() != null && group.getNetworkName().startsWith("DIRECT-hd-")
                     && (!group.isGroupOwner() || group.getClientList().isEmpty())) {
-                Log.i(TAG, "replacing idle Huddle group");
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                     @Override public void onSuccess() {
-                        main.postDelayed(() -> joinGroup(r, cb, attempt, true), 400);
+                        main.postDelayed(() -> joinGroup(r, finish, attempt, true), 400);
                     }
-                    @Override public void onFailure(int reason) {
-                        if (attempt == directAttempt) cb.done(null, false);
-                    }
+                    @Override public void onFailure(int reason) { finish.done(null, false); }
                 });
-            } else {
-                // A different group may belong to another app.
-                cb.done(null, false);
-            }
+            } else finish.done(null, false);
         });
     }
+
+    private int scanAttempt;
 
     @SuppressLint("MissingPermission")
     private void joinGroup(Room r, Joined cb, int attempt, boolean first) {
         if (attempt != directAttempt) return;
-        if (ch == null || !directAllowed() || r.ssid == null || r.pass == null) { cb.done(null, false); return; }
-        WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
-        if (first && r.freq > 0) b.setGroupOperatingFrequency(r.freq);
-        Log.i(TAG, "joining direct group " + (first ? "on " + r.freq + " MHz" : "on any channel"));
+        if (ch == null || !directAllowed()) { cb.done(null, false); return; }
+        int scan = ++scanAttempt;
+        boolean pinned = first && r.freq > 0;
+        Runnable failed = () -> {
+            if (attempt != directAttempt || scan != scanAttempt) return;
+            scanAttempt++;
+            if (!first || ch == null) { cb.done(null, false); return; }
+            Log.i(TAG, "Retrying Direct on all channels");
+            p2p.cancelConnect(ch, null);
+            main.postDelayed(() -> joinGroup(r, cb, attempt, false), 450);
+        };
+        // Success only means Android accepted the request. Retry a silent failure too.
+        if (pinned) main.postDelayed(failed, 3100);
+        joinedSsid = r.ssid;
         directJoined = true;
-        p2p.connect(ch, b.build(), new WifiP2pManager.ActionListener() {
-            @Override public void onSuccess() { if (attempt == directAttempt) waitForLink(cb, 0, attempt); }
-            @Override public void onFailure(int reason) {
-                if (attempt != directAttempt) return;
-                directJoined = false;
-                Log.w(TAG, "direct connect failed " + reason);
-                if (first) main.postDelayed(() -> joinGroup(r, cb, attempt, false), 450);
-                else cb.done(null, false);
+        try {
+            WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
+            if (pinned) b.setGroupOperatingFrequency(r.freq);
+            p2p.connect(ch, b.build(), new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() { waitForLink(r, cb, attempt, scan); }
+                @Override public void onFailure(int reason) { failed.run(); }
+            });
+        } catch (IllegalArgumentException | SecurityException e) { failed.run(); }
+    }
+
+    @SuppressLint("MissingPermission")
+    private void waitForLink(Room r, Joined cb, int attempt, int scan) {
+        if (attempt != directAttempt || scan != scanAttempt) return;
+        if (ch == null || !directAllowed()) { cb.done(null, false); return; }
+        p2p.requestConnectionInfo(ch, info -> {
+            if (attempt != directAttempt || scan != scanAttempt || ch == null) return;
+            Runnable again = () -> main.postDelayed(() -> waitForLink(r, cb, attempt, scan), 180);
+            if (info == null || !info.groupFormed || info.isGroupOwner || info.groupOwnerAddress == null) {
+                again.run();
+                return;
             }
+            p2p.requestGroupInfo(ch, group -> {
+                if (attempt != directAttempt || scan != scanAttempt) return;
+                if (group == null || !r.ssid.equals(group.getNetworkName())) { again.run(); return; }
+                String address = info.groupOwnerAddress.getHostAddress();
+                if (reverseClient) {
+                    // The music host joined the listener's group. Return the host's address on that interface.
+                    address = null;
+                    try {
+                        var iface = java.net.NetworkInterface.getByName(group.getInterface());
+                        if (iface != null) for (var ips = iface.getInetAddresses(); ips.hasMoreElements();) {
+                            var ip = ips.nextElement();
+                            if (ip instanceof java.net.Inet4Address && ip.isSiteLocalAddress()
+                                    && new IpPrefix(info.groupOwnerAddress, 24).contains(ip)) address = ip.getHostAddress();
+                        }
+                    } catch (java.net.SocketException ignored) { }
+                    if (address == null) { again.run(); return; }
+                }
+                cb.done(address, true);
+            });
         });
     }
 
-    private void waitForLink(Joined cb, int tries, int attempt) {
-        if (attempt != directAttempt) return;
-        if (ch == null) { cb.done(null, false); return; }
-        p2p.requestConnectionInfo(ch, info -> {
+    // Only the two approved peers receive the temporary credentials. No public discovery.
+    @SuppressLint("MissingPermission")
+    void createReverse(java.util.function.Consumer<Room> done) {
+        if (ownRid != null || channel() == null || !directAllowed() || !wifiOn()) { done.accept(null); return; }
+        if (waitingDirect != null) { done.accept(null); return; }
+        int attempt = ++directAttempt;
+        java.util.function.Consumer<Room> finish = room -> {
             if (attempt != directAttempt) return;
-            if (info != null && info.groupFormed && info.groupOwnerAddress != null) {
-                cb.done(info.groupOwnerAddress.getHostAddress(), true);
-            } else if (tries < 33) {
-                main.postDelayed(() -> waitForLink(cb, tries + 1, attempt), 180);
-            } else {
-                Log.w(TAG, "direct link did not form");
-                disconnectDirect();
-                cb.done(GO_IP, false);
-            }
+            if (room == null) disconnectDirect();
+            else directAttempt++;
+            done.accept(room);
+        };
+        main.postDelayed(() -> finish.accept(null), 4800);
+        currentGroup(group -> {
+            if (attempt != directAttempt) return;
+            if (group != null || ch == null || !directAllowed()) { finish.accept(null); return; }
+            Room r = new Room("");
+            joinedSsid = r.ssid = "DIRECT-hd-" + randomText(4);
+            r.pass = randomText(12);
+            directJoined = true;
+            createReverseGroup(r, attempt, wifiFrequency(), finish);
         });
+    }
+
+    @SuppressLint("MissingPermission")
+    private void createReverseGroup(Room r, int attempt, int freq, java.util.function.Consumer<Room> finish) {
+        if (attempt != directAttempt || ch == null || !directAllowed()) return;
+        // Give single-radio listeners a chance to keep their router on the same channel.
+        boolean pinned = freq >= 2412 && freq <= 2472;
+        WifiP2pConfig.Builder config = new WifiP2pConfig.Builder().setNetworkName(r.ssid)
+                .setPassphrase(r.pass).enablePersistentMode(false);
+        if (pinned) config.setGroupOperatingFrequency(freq);
+        p2p.createGroup(ch, config.build(), new WifiP2pManager.ActionListener() {
+            @Override public void onFailure(int error) {
+                if (pinned) main.postDelayed(() -> createReverseGroup(r, attempt, 0, finish), 400);
+                else finish.accept(null);
+            }
+            @Override public void onSuccess() { checkReverse(attempt, r, finish); }
+        });
+    }
+
+    private String reverseGateway;
+    String reverseGateway() { return reverseGateway; }
+
+    private void checkReverse(int attempt, Room r, java.util.function.Consumer<Room> finish) {
+        if (attempt != directAttempt || ch == null) return;
+        currentGroup(group -> {
+            if (attempt != directAttempt) return;
+            if (group != null && ch != null && group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
+                r.freq = group.getFrequency();
+                p2p.requestConnectionInfo(ch, info -> {
+                    if (attempt != directAttempt) return;
+                    if (info == null || !info.isGroupOwner || info.groupOwnerAddress == null) {
+                        finish.accept(null);
+                        return;
+                    }
+                    reverseGateway = info.groupOwnerAddress.getHostAddress();
+                    finish.accept(r);
+                });
+            } else main.postDelayed(() -> checkReverse(attempt, r, finish), 180);
+        });
+    }
+
+    void joinReverse(Room r, Joined done) {
+        if (startingGroup || reverseClient || !wifiOn() || !directAllowed()) { done.done(null, false); return; }
+        reverseClient = true;
+        int attempt = directAttempt;
+        prepareHotspot(() -> {
+            if (!reverseClient || attempt != directAttempt) return;
+            if (groupSsid != null) { done.done(null, false); return; }
+            connectDirect(r, done);
+        });
+    }
+
+    void endReverse() {
+        if (!reverseClient) return;
+        reverseClient = false;
+        disconnectDirect();
+        String rid = ownRid;
+        main.postDelayed(() -> {
+            if (rid != null && rid.equals(ownRid) && groupSsid == null) startDirectGroup(rid, false);
+        }, 800);
     }
 
     void disconnectDirect() {
         directAttempt++;
-        if (!directJoined || ch == null) return;
+        waitingDirect = null;
+        reverseGateway = null;
+        if (!directJoined) return;
         directJoined = false;
+        String ssid = joinedSsid;
+        joinedSsid = null;
+        if (ch == null || !directAllowed()) return;
         p2p.cancelConnect(ch, null);
-        p2p.removeGroup(ch, null);
+        currentGroup(group -> {
+            if (!directJoined && ch != null && group != null && ssid != null
+                    && ssid.equals(group.getNetworkName())) p2p.removeGroup(ch, null);
+        });
     }
 
     private static String text(byte[] b) { return b == null ? "" : new String(b, StandardCharsets.UTF_8); }
