@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.ConnectivityManager;
 import android.net.IpPrefix;
 import android.net.Network;
@@ -130,8 +131,19 @@ public final class Discovery {
         // Bluetooth turned on or off while the screen is open: start or stop the Bluetooth part at once.
         android.content.IntentFilter f = new android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED);
         f.addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION);
+        if (Build.VERSION.SDK_INT < 33) f.addAction(LocationManager.MODE_CHANGED_ACTION);
         android.content.BroadcastReceiver r = new android.content.BroadcastReceiver() {
             @Override public void onReceive(Context x, android.content.Intent i) {
+                if (LocationManager.MODE_CHANGED_ACTION.equals(i.getAction())) {
+                    if (locationOff()) {
+                        groupAttempt++;
+                        startingGroup = false;
+                    } else if (scanning && !recovering && wifiOn()) {
+                        startDirectScan();
+                    }
+                    changed.run();
+                    return;
+                }
                 if (android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION.equals(i.getAction())) {
                     int state = i.getIntExtra(android.net.wifi.WifiManager.EXTRA_WIFI_STATE, -1);
                     if (state != android.net.wifi.WifiManager.WIFI_STATE_DISABLED
@@ -192,12 +204,18 @@ public final class Discovery {
     /** True if Bluetooth is on but the phone's Bluetooth service does not answer. Off and on again fixes it. */
     public boolean bluetoothStuck() { return ble.usable() && ble.stuck(); }
 
-    /** True if the phone allows Wi-Fi Direct (needs a permission on this Android version). */
+    boolean locationOff() {
+        if (Build.VERSION.SDK_INT >= 33) return false;
+        LocationManager lm = app.getSystemService(LocationManager.class);
+        return lm != null && !lm.isLocationEnabled();
+    }
+
+    boolean nearbyAllowed() {
+        return app.checkSelfPermission(directPermission()) == PackageManager.PERMISSION_GRANTED;
+    }
+
     public boolean directAllowed() {
-        if (p2p == null) return false;
-        String perm = Build.VERSION.SDK_INT >= 33 ? "android.permission.NEARBY_WIFI_DEVICES"
-                : Manifest.permission.ACCESS_FINE_LOCATION;
-        return app.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+        return p2p != null && nearbyAllowed() && !locationOff();
     }
 
     boolean wifiOn() {
@@ -571,6 +589,12 @@ public final class Discovery {
         refreshGroup(ownRid, info);
     }
 
+    void retryDirect() {
+        if (ownRid == null || reverseClient) return;
+        if (groupPass == null) startDirectGroup(ownRid, false);
+        else refreshDirect();
+    }
+
     private void startBleAdvert() {
         String rid = ownRid, name = advName;
         int port = advPort;
@@ -906,7 +930,14 @@ public final class Discovery {
             main.postDelayed(() -> joinGroup(r, cb, attempt, false), 450);
         };
         // Success only means Android accepted the request. Retry a silent failure too.
-        if (pinned) main.postDelayed(failed, 3100);
+        if (pinned) main.postDelayed(() -> {
+            if (attempt != directAttempt || scan != scanAttempt || ch == null) return;
+            // The group can be ready before Android assigns the listener an address.
+            // Cancelling here would tear down the connection we are waiting for.
+            currentGroup(group -> {
+                if (group == null || !r.ssid.equals(group.getNetworkName())) failed.run();
+            });
+        }, 3100);
         joinedSsid = r.ssid;
         directJoined = true;
         try {
@@ -933,23 +964,33 @@ public final class Discovery {
             p2p.requestGroupInfo(ch, group -> {
                 if (attempt != directAttempt || scan != scanAttempt) return;
                 if (group == null || !r.ssid.equals(group.getNetworkName())) { again.run(); return; }
-                String address = info.groupOwnerAddress.getHostAddress();
-                if (reverseClient) {
-                    // The music host joined the listener's group. Return the host's address on that interface.
-                    address = null;
-                    try {
-                        var iface = java.net.NetworkInterface.getByName(group.getInterface());
-                        if (iface != null) for (var ips = iface.getInetAddresses(); ips.hasMoreElements();) {
-                            var ip = ips.nextElement();
-                            if (ip instanceof java.net.Inet4Address && ip.isSiteLocalAddress()
-                                    && new IpPrefix(info.groupOwnerAddress, 24).contains(ip)) address = ip.getHostAddress();
-                        }
-                    } catch (java.net.SocketException ignored) { }
-                    if (address == null) { again.run(); return; }
-                }
-                cb.done(address, true);
+                String name = group.getInterface();
+                checks.execute(() -> {
+                    String local = directAddress(name, info.groupOwnerAddress);
+                    main.post(() -> {
+                        if (attempt != directAttempt || scan != scanAttempt) return;
+                        if (local == null) { again.run(); return; }
+                        cb.done(reverseClient ? local : info.groupOwnerAddress.getHostAddress(), true);
+                    });
+                });
             });
         });
+    }
+
+    // A group alone is insufficient. Wait for the client's address on the Direct interface.
+    private static String directAddress(String name, InetAddress owner) {
+        if (name == null || !(owner instanceof java.net.Inet4Address)) return null;
+        try {
+            var iface = java.net.NetworkInterface.getByName(name);
+            if (iface != null) for (var address : iface.getInterfaceAddresses()) {
+                var ip = address.getAddress();
+                int prefix = address.getNetworkPrefixLength();
+                if (ip instanceof java.net.Inet4Address && ip.isSiteLocalAddress() && !owner.equals(ip)
+                        && prefix > 0 && prefix <= 32 && new IpPrefix(ip, prefix).contains(owner))
+                    return ip.getHostAddress();
+            }
+        } catch (java.net.SocketException | SecurityException ignored) { }
+        return null;
     }
 
     // Only the two approved peers receive the temporary credentials. No public discovery.

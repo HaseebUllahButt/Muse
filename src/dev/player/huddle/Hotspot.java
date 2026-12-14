@@ -73,9 +73,9 @@ final class Hotspot {
         });
     }
 
-    void offerAsGuest(GuestCore guest) {
+    void offerAsGuest(GuestCore guest, Runnable unavailable) {
         start(cfg -> {
-            if (!valid(cfg)) { close(); guest.requestHotspot(); return; }
+            if (!valid(cfg)) { close(); unavailable.run(); return; }
             guest.offerHotspot(cfg.getSsid(), cfg.getPassphrase(),
                     cfg.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
         });
@@ -119,7 +119,10 @@ final class Hotspot {
         main.postDelayed(() -> callback.onFailed(-1), 10000);
         WIFI.execute(() -> {
             try { wifi.startLocalOnlyHotspot(callback, main); }
-            catch (RuntimeException e) { main.post(() -> callback.onFailed(-2)); }
+            catch (RuntimeException e) {
+                Log.w(TAG, "Hotspot request rejected: " + e.getClass().getSimpleName());
+                main.post(() -> callback.onFailed(-2));
+            }
         });
     }
 

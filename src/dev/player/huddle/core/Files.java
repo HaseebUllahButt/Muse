@@ -142,6 +142,16 @@ public final class Files {
 
     static boolean receive(Conn upload, Link.Dialer dialer, String token, String key, String what,
                            File dest, Progress p, BooleanSupplier cancelled) {
+        try {
+            return receiveOnce(upload, dialer, token, key, what, dest, p, cancelled);
+        } catch (IOException e) {
+            System.err.println("huddle fetch: " + e);
+            return false;
+        }
+    }
+
+    static boolean receiveOnce(Conn upload, Link.Dialer dialer, String token, String key, String what,
+                               File dest, Progress p, BooleanSupplier cancelled) throws IOException {
         File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
         final AtomicLong lastByte = new AtomicLong();
@@ -187,7 +197,7 @@ public final class Files {
                         in.readFully(buf, 0, n);
                     } else {
                         n = in.read(buf, 0, (int) Math.min(buf.length, size - done));
-                        if (n < 0) return false;
+                        if (n < 0) throw new java.io.EOFException("Incomplete song");
                     }
                     out.write(buf, 0, n);
                     done += n;
@@ -202,9 +212,6 @@ public final class Files {
             if (cancelled.getAsBoolean() || !part.renameTo(dest)) return false;
             if (p != null) p.on(size, size);
             return true;
-        } catch (IOException e) {
-            System.err.println("huddle fetch: " + e);
-            return false;
         } finally {
             if (watch != null) watch.interrupt();
             if (l != null) l.close();

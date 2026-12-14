@@ -98,6 +98,10 @@ If neither works, Bluetooth can keep the Huddle connected.
 Muse can then offer a local hotspot for missing songs. Android can ask you to join it.
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 
+If Huddle stays on Bluetooth, tap **Use faster Wi-Fi** on either phone.
+On Android 11 and 12, turn on Location when Muse asks.
+Let Muse set up the connection. Starting the phone's mobile hotspot can disconnect Wi-Fi Direct.
+
 Muse uses songs you already have. Playback waits for every listener to get a new song.
 Muse checks playback timing again when the connection changes.
 If you cancel a transfer before delivery, your shared folder skips that song.

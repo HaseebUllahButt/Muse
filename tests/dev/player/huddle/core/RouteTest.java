@@ -84,6 +84,7 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
     public void onHotspot(GuestCore guest, Msg offer) { offers.add(offer); }
     public void onInternet(Msg offer) { offers.add(offer); }
     public void onFallback(GuestCore guest) { offers.add(new Msg("fallback")); }
+    public void onResync() { offers.add(new Msg("retry")); }
     public void onRoutes(HostCore.Member m, int attempt) { host.offerRoutes(m, "127.0.0.1", attempt); }
     public void onReverseDirect(HostCore.Member m, Msg offer) {
         if (offer.integer("freq") == 2452) m.reverseAddress("127.0.0.1", host.port(), offer.integer("attempt"));
@@ -124,9 +125,71 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
         }
     }
 
+    private void moveSong() throws Exception {
+        var dir = java.nio.file.Files.createTempDirectory("muse-upgrade");
+        var song = dir.resolve("source.opus");
+        var dest = dir.resolve("copy.opus");
+        byte[] data = new byte[182000];
+        new java.util.Random(17).nextBytes(data);
+        System.arraycopy("OggS".getBytes(), 0, data, 0, 4);
+        data[4] = 0;
+        data[26] = 1;
+        data[27] = 19;
+        System.arraycopy("OpusHead".getBytes(), 0, data, 28, 8);
+        java.nio.file.Files.write(song, data);
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        host = new HostCore("Host", "switch", (k, w) -> song.toFile(), this);
+        GuestCore guest = new GuestCore("Guest", 0, () -> pair(false), this);
+        try {
+            guest.connect("Guest", "listener", 0);
+            check(joined.await(3, TimeUnit.SECONDS) && guest.slow(), "Start on Bluetooth");
+            host.retrySlowMembers();
+            check(reply().type.equals("retry"), "Host can ask a Bluetooth listener to retry");
+            var download = java.util.concurrent.CompletableFuture.supplyAsync(() ->
+                guest.fetch("song", OpusFile.NORMAL, dest.toFile(), (done, total) -> {
+                    started.countDown();
+                    try { resume.await(4, TimeUnit.SECONDS); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }));
+            check(started.await(3, TimeUnit.SECONDS), "Bluetooth file started");
+            var attempts = new java.util.concurrent.atomic.AtomicInteger();
+            Link.Dialer wifi = new Link.Dialer() {
+                public Link dial() throws IOException {
+                    return Link.Tcp.to("127.0.0.1", host.port(), 1000).dial();
+                }
+                public Link transfer() throws IOException {
+                    if (attempts.incrementAndGet() == 1) throw new java.net.SocketException("Connection reset");
+                    return dial();
+                }
+            };
+            guest.requestRoutes(1);
+            check(guest.upgrade(wifi, reply().str("ticket")), "Upgrade during Bluetooth transfer");
+            resume.countDown();
+            check(!download.get(3, TimeUnit.SECONDS) && !dest.toFile().exists(), "Discard old copy");
+            host.retrySlowMembers();
+            guest.hotspotLost();
+            check(reply().type.equals("fallback") && guest.slow(), "Keep Bluetooth available");
+            guest.requestRoutes(2);
+            check(guest.upgrade(wifi, reply().str("ticket")), "Retry Wi-Fi after fallback");
+            check(guest.fetch("song", OpusFile.NORMAL, dest.toFile(), null), "Recover reset song connection");
+            check(attempts.get() == 2 && java.nio.file.Files.mismatch(song, dest) == -1, "One intact song");
+            check(host.members.size() == 1, "No duplicate listeners");
+        } finally {
+            resume.countDown();
+            guest.leave();
+            host.close();
+            java.nio.file.Files.deleteIfExists(dest);
+            java.nio.file.Files.delete(song);
+            java.nio.file.Files.delete(dir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         priority();
         new RouteTest().upgrades();
+        new RouteTest().moveSong();
+        System.out.println("Bluetooth song cancellation, Wi-Fi retry and exact file comparison passed");
         System.out.println("Route order, reverse Direct negotiation, repeated upgrades and fallback passed");
     }
 }

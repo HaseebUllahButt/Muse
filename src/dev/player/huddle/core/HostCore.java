@@ -236,6 +236,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         }
     }
 
+    /** Ask only Bluetooth listeners to check the host's refreshed Wi-Fi details. */
+    public void retrySlowMembers() {
+        for (Member m : members)
+            if (m.slow && m.canImprove()) m.conn.send(new Msg("resync"));
+    }
+
     /** Song key is heard at position posUs when the host clock (System.nanoTime) reads atNs. */
     public void sendState(String key, boolean playing, long posUs, long atNs) {
         state = new Msg("state").put("key", key).put("play", playing).put("pos", posUs).put("at", atNs);

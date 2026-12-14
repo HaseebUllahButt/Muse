@@ -285,22 +285,33 @@ public final class GuestCore implements Conn.Handler {
 
         public boolean fetch(String what, File dest, Files.Progress p) {
             if (cancelled() || token.isEmpty()) return false;
-            try {
-                return Files.receive(null, () -> {
-                    Link link = transfer().transfer();
-                    active = link;
-                    if (cancelled()) {
-                        link.abort();
-                        throw new IOException("Song or connection changed");
-                    }
-                    return link;
-                }, token, key, what, dest, (done, total) -> {
+            Link.Dialer path = () -> {
+                if (cancelled()) throw new IOException("Song or connection changed");
+                Link link = transfer().transfer();
+                active = link;
+                if (cancelled()) {
+                    link.abort();
+                    throw new IOException("Song or connection changed");
+                }
+                return link;
+            };
+            // The control link can survive a reset of the separate song connection.
+            // Retry once on the same local upgrade. A route change owns its own restart.
+            boolean retry = local != null && !owner.link.internet() && OpusFile.audio(what);
+            while (!cancelled()) try {
+                return Files.receiveOnce(null, path, token, key, what, dest, (done, total) -> {
                     owner.fileProgress();
                     if (p != null) p.on(done, total);
                 }, this::cancelled);
+            } catch (IOException e) {
+                if (cancelled()) return false;
+                if (!retry) { System.err.println("huddle fetch: " + e); return false; }
+                retry = false;
+                System.err.println("huddle fetch: retrying on Wi-Fi after " + e.getClass().getSimpleName());
             } finally {
                 active = null;
             }
+            return false;
         }
 
         @Override public void close() { downloads.remove(this); }

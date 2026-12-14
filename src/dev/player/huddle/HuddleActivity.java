@@ -8,7 +8,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -300,7 +299,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         StringBuilder b = new StringBuilder().append(huddle.role()).append('|').append(huddle.roomName());
         if (huddle.role() == Huddle.IDLE) {
             for (Discovery.Room r : huddle.discovery.rooms()) b.append('|').append(r.rid).append(r.name).append(r.how());
-            b.append(huddle.myName()).append(huddle.discovery.directAllowed()).append(locationOn())
+            b.append(huddle.myName()).append(huddle.discovery.nearbyAllowed()).append(huddle.discovery.locationOff())
                     .append(huddle.discovery.bluetoothOn()).append(huddle.discovery.bluetoothStuck());
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
@@ -308,7 +307,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn())
                     .append(huddle.discovery.bluetoothStuck());
             b.append(huddle.slowLink()).append(huddle.findingWifi());
-            if (huddle.slowLink()) b.append(huddle.discovery.wifiOn());
+            if (huddle.slowLink()) b.append(huddle.discovery.wifiOn()).append(huddle.discovery.locationOff())
+                    .append(huddle.discovery.nearbyAllowed());
             if (huddle.pendingTrack() != null) b.append(huddle.pendingTrack().key);
             Song s = huddle.sessionSong();
             b.append(s == null ? "" : s.path).append(Player.get().isPlaying());
@@ -502,10 +502,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         } else if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
             hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Turn on", this::askBluetooth);
         }
-        if (!huddle.discovery.directAllowed()) {
+        if (!huddle.discovery.nearbyAllowed()) {
             hint("Allow “Nearby devices” to find phones that are not on your Wi‑Fi.", "Allow",
                     () -> requestPermissions(new String[] { Discovery.directPermission() }, REQ));
-        } else if (Build.VERSION.SDK_INT < 33 && !locationOn()) {
+        } else if (huddle.discovery.locationOff()) {
             hint("Turn on Location to find phones that are not on your Wi‑Fi. Android needs it for this.",
                     "Settings", () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
         }
@@ -606,12 +606,20 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             c.addView(text(incoming.artist, 14, GREY, false), matchWrap(0, 4, 0, 0));
             body.addView(c, matchWrap(0, 0, 0, 14));
         }
-        if (huddle.slowLink() && !huddle.findingWifi()) {
+        if (huddle.slowLink()) {
             if (!huddle.discovery.wifiOn()) {
                 hint("Bluetooth is slow. Turn on Wi-Fi for faster song transfers.", "Wi-Fi settings",
                         () -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)));
-            } else if (huddle.role() == Huddle.JOINED) {
-                hint("Songs are using Bluetooth. Try Wi-Fi Direct or a local hotspot.", "Use faster Wi-Fi", huddle::fasterWifi);
+            } else if (huddle.discovery.locationOff()) {
+                hint("Turn on Location so Android can connect the phones over Wi-Fi Direct.", "Location settings",
+                        () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
+            } else if (!huddle.discovery.nearbyAllowed()) {
+                hint(Build.VERSION.SDK_INT >= 33 ? "Allow nearby devices to use Wi-Fi Direct."
+                        : "Allow location access to use Wi-Fi Direct.", "Allow",
+                        () -> requestPermissions(new String[] { Discovery.directPermission() }, REQ));
+            } else if (!huddle.findingWifi()) {
+                hint("Songs are using Bluetooth. Leave your mobile hotspot off while Muse connects.",
+                        "Use faster Wi-Fi", huddle::retryWifi);
             }
         }
         TextView pick = primary("Choose a song", R.drawable.muse_music);
@@ -1227,16 +1235,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (code != REQ) return;
         Huddle.afterPermissions(this);
-        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED && huddle.role() == Huddle.IDLE) {
-            huddle.discovery.stopScan();
-            huddle.discovery.startScan();
+        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+            if (huddle.role() == Huddle.IDLE) {
+                huddle.discovery.stopScan();
+                huddle.discovery.startScan();
+            } else if (huddle.slowLink()) huddle.retryWifi();
         }
         render(true);
-    }
-
-    private boolean locationOn() {
-        LocationManager lm = getSystemService(LocationManager.class);
-        return lm == null || lm.isLocationEnabled();
     }
 
     // ---- View helpers ----
