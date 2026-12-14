@@ -34,7 +34,6 @@ public final class MuseApp extends Application implements Diag.Sink {
         super.onCreate();
         writer.execute(this::start);
         Diag.setSink(this);
-        dev.player.huddle.core.LogExchange.source = () -> read(true);
         Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try {
@@ -124,16 +123,20 @@ public final class MuseApp extends Application implements Diag.Sink {
         } catch (IOException | RuntimeException ignored) {}
     }
 
-    void beginSession() { writer.execute(() -> sessionBytes = 0); }
+    void beginSession() {
+        writer.execute(() -> sessionBytes = 0);
+        dev.player.huddle.core.LogExchange.source = () -> read(true);
+    }
 
     byte[] read(boolean sessionOnly) throws Exception {
         return writer.submit(() -> {
             int n = (int) Math.min(old.length() + current.length(), sessionOnly ? sessionBytes : 2 * LIMIT);
             int recent = (int) Math.min(n, current.length());
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            if (sessionOnly) out.write((header + " " + radios() + "\n").getBytes(StandardCharsets.UTF_8));
             tail(old, n - recent, out);
             tail(current, recent, out);
+            // Keep the model and version even when only a short tail fits.
+            out.write((time.format(new Date()) + " report [muse-log] " + header + "\n").getBytes(StandardCharsets.UTF_8));
             return out.toByteArray();
         }).get(4, TimeUnit.SECONDS);
     }

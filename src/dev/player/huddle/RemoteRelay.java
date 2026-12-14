@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.huddle.core.Diag;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.Link;
 import okhttp3.*;
@@ -50,8 +51,16 @@ final class RemoteRelay extends WebSocketListener {
     }
 
     @Override public void onOpen(WebSocket ws, Response response) { if (ws == socket) opened.countDown(); }
-    @Override public void onFailure(WebSocket ws, Throwable t, Response response) { finish(); }
-    @Override public void onClosing(WebSocket ws, int code, String reason) { finish(); ws.close(1000,null); }
+    @Override public void onFailure(WebSocket ws, Throwable t, Response response) {
+        if (!closed.get()) Diag.log("relay", "failed " + t.getClass().getSimpleName()
+                + (response == null ? "" : " HTTP " + response.code()));
+        finish();
+    }
+    @Override public void onClosing(WebSocket ws, int code, String reason) {
+        if (!closed.get()) Diag.log("relay", "closing code=" + code);
+        finish();
+        ws.close(1000,null);
+    }
     @Override public void onClosed(WebSocket ws, int code, String reason) { finish(); }
 
     private void finish() {

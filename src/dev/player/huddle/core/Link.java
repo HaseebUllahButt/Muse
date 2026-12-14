@@ -39,7 +39,8 @@ public interface Link {
     final class Tcp implements Link {
         public final Socket socket;
         @Override public String route() {
-            return socket.getInetAddress().getHostAddress().startsWith("192.168.49.") ? "Wi-Fi Direct" : "Wi-Fi";
+            java.net.InetAddress addr = socket.getInetAddress();
+            return addr != null && addr.getHostAddress().startsWith("192.168.49.") ? "Wi-Fi Direct" : "Wi-Fi";
         }
         public Tcp(Socket s) throws IOException { socket = s; s.setTcpNoDelay(true); s.setKeepAlive(true); }
         @Override public InputStream input() throws IOException { return socket.getInputStream(); }

@@ -104,6 +104,7 @@ public final class LogExchange {
         received = 0;
         CompletableFuture<Report> future = result = new CompletableFuture<>();
         for (Conn c : peers) {
+            if (!c.acceptsLogs || c.isClosed()) continue;
             pending.put(c, new Tail());
             c.send(message("logAsk", id).put("limit", limit));
         }
@@ -117,8 +118,10 @@ public final class LogExchange {
         CompletableFuture<Report> done = result;
         result = null;
         pending.clear();
-        done.complete(report);
+        Report completed = report;
         report = null;
+        completed.expected = Math.max(completed.expected, completed.phones.size());
+        done.complete(completed);
     }
 
     synchronized void receive(Conn c, Msg m) {
@@ -143,6 +146,7 @@ public final class LogExchange {
     synchronized void answer(Conn requester, Msg ask, List<HostCore.Member> members) {
         long now = System.nanoTime();
         if (source == null || (nextRequest != 0 && now < nextRequest) || result != null) return;
+        Source current = source;
         nextRequest = now + 30_000_000_000L;
         long id = ask.lng("round");
         List<Conn> others = new ArrayList<>();
@@ -152,9 +156,11 @@ public final class LogExchange {
         collect(others, false, requester.link.slow()).thenAcceptAsync(files -> {
             Report reply = new Report();
             reply.expected = files.expected + 1;
-            try { reply.phones.add(compress(source.read(), size)); }
+            if (requester.isClosed() || source != current) return;
+            try { reply.phones.add(compress(current.read(), size)); }
             catch (Exception ignored) { Diag.log("logs", "session unavailable"); }
             reply.phones.addAll(files.phones);
+            if (source != current) return;
             new Reply(requester, id, reply).run();
         }, io);
     }

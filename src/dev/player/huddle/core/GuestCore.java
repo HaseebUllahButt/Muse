@@ -152,6 +152,7 @@ public final class GuestCore implements Conn.Handler {
                 standbyPath = local;
                 standby = conn;
                 Diag.log("route", "upgraded " + conn.link.route() + " to " + fresh.link.route());
+                fresh.acceptsLogs = conn.acceptsLogs;
                 conn = fresh;
                 local = path;
                 route++;
@@ -206,7 +207,7 @@ public final class GuestCore implements Conn.Handler {
             throw e;
         }
         finally { locked.set(true); guard.interrupt(); }
-        conn.send(new Msg("hello").put("voice", true).put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
+        conn.send(new Msg("hello").put("logs", true).put("voice", true).put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
                 .put("resume", previous == null ? null : conn.resumeProof(previous.ticket))
                 .put("slow", slow).put("rid", previous == null ? null : previous.roomId));
         conn.setIdleLimit(10_000);                         // the host answers every ping
@@ -415,6 +416,7 @@ public final class GuestCore implements Conn.Handler {
                 guestAp = m.bool("guestAp");
                 nearbyRoutes = m.bool("routes") && !c.link.invited();
                 voice = m.bool("voice");
+                c.acceptsLogs = m.bool("logs");
                 token = m.str("tok");
                 events.onJoined(m.str("room"));
                 break;

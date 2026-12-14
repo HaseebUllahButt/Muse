@@ -135,7 +135,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public List<Member> reconnecting() { return new java.util.ArrayList<>(missing.values()); }
 
     private final java.util.Set<String> lost = ConcurrentHashMap.newKeySet();
-    public boolean hasLostMember() { return !missing.isEmpty() || !lost.isEmpty(); }
+    private volatile boolean transferFailed;
+    public boolean hadFailure() { return transferFailed || !missing.isEmpty() || !lost.isEmpty(); }
 
     /** A lost guest can rejoin. Do not keep playback waiting for a crashed phone forever. */
     public void expireMissing(long now) {
@@ -303,7 +304,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if (hidden) tickets.put(m.id, m.token);
         participants.putIfAbsent(RoomGroup.tag(m.id), m.name);
         group = new RoomGroup(event, started, participants);
-        m.conn.send(new Msg("welcome").put("voice", m.speaker != 0).put("guestAp", members.size() == 1)
+        m.conn.send(new Msg("welcome").put("logs", true).put("voice", m.speaker != 0).put("guestAp", members.size() == 1)
                 .put("routes", !m.conn.link.invited()).put("room", roomName)
                 .put("rid", roomId).put("bt", bluetoothPort).put("tok", m.token).put("htok", hostToken));
         broadcast(group.message());
@@ -356,6 +357,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 m.standbyUpgrade = m.hotspot;
                 m.standby = m.conn;
                 Diag.log("route", "member upgraded " + m.conn.link.route() + " to " + c.link.route());
+                c.acceptsLogs = m.conn.acceptsLogs;
                 m.conn = c;
                 m.hotspot = true;
                 m.lan = upgrade.bool("lan");
@@ -501,6 +503,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         }
         for (Member old : waiting) if (old.id.equals(hello.str("id"))) { waiting.remove(old); old.conn.close(); }
         Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
+        c.acceptsLogs = hello.bool("logs");
         if (hello.bool("voice")) m.speaker = ++nextSpeaker;
         m.slow = !c.link.invited() && hello.bool("slow");
         c.tag = m;
@@ -604,6 +607,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             case "status":
                 who.statusAt = got;
                 who.status = m.str("s");
+                if ("failed".equals(who.status)) transferFailed = true;
                 who.progress = m.has("p") ? m.integer("p") : -1;
                 who.errMs = m.integer("err");
                 events.onMembersChanged();

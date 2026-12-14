@@ -881,7 +881,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             discovery.setUdp(null, null, null);
             if (hostUdp != null) { hostUdp.close(); hostUdp = null; }
             internetSecret = null;
-            if (host.hasLostMember()) reportFailure = true;
+            if (host.hadFailure()) reportFailure = true;
             host.close();
             hostRetry = false;
             for (RemoteInvite invite : invites) invite.close();
@@ -2323,10 +2323,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
         errs[errN++ % errs.length] = (int) ((mediaPosUs(now) / 1000) - targetMs);   // positive = this phone is ahead
         int err = median(errs, Math.min(errN, errs.length));      // one odd reading must not start a correction
         errMs = err;
-        if (now >= nextSyncLog) {
-            nextSyncLog = now + 10_000_000_000L;
-            Diag.log("sync", "offset ms=" + err + " speed=" + speed + " route=" + connectionName());
-        }
         int a = Math.abs(err);
         // After a handover, compare three fresh positions. Correct a confirmed
         // gap promptly, but let an aligned speaker keep playing without a skip.
@@ -2537,6 +2533,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     void fire() {
         if (role != loggedRole) {
             if (loggedRole <= IDLE && role != IDLE) ((MuseApp) app).beginSession();
+            if (role == IDLE) LogExchange.source = null;
             Diag.log("role", new String[]{"idle", "hosting", "joining", "joined"}[role]);
             if (role == IDLE && reportFailure) {
                 reportFailure = false;
@@ -2661,9 +2658,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
     }
 
-    /** Logs sync numbers once a second while joined (adb logcat -s Huddle). */
+    /** Keep the same logcat format for the two-phone test scripts. */
     void logSync() {
-        if (role == JOINED && guest != null)
-            Log.i(TAG, "err " + errMs + " ms, speed " + speed + ", clock " + clockText() + ", inSync " + inSync);
+        long now = System.nanoTime();
+        if (role != JOINED || guest == null || now < nextSyncLog) return;
+        nextSyncLog = now + 10_000_000_000L;
+        String summary = "err " + errMs + " ms, speed " + speed + ", clock " + clockText() + ", inSync " + inSync;
+        Log.i(TAG, summary);
+        Diag.log("sync", summary + " route=" + connectionName());
     }
 }

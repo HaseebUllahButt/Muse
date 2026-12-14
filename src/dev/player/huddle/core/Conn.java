@@ -21,6 +21,7 @@ public final class Conn {
     private volatile boolean closed;
     /** Free slot for the owner (for example the member record). */
     public volatile Object tag;
+    volatile boolean acceptsLogs;
 
     /** The same 4 digits show on both phones when the link is safe. */
     public final int code;

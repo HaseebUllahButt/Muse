@@ -15,7 +15,6 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 
 import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
@@ -33,7 +32,6 @@ import java.util.function.Consumer;
 
 /** Local-only Wi-Fi for admitted guests when a Direct group cannot be reached. */
 final class Hotspot {
-    private static final String TAG = "HuddleSpot";
     private final Handler main = new Handler(Looper.getMainLooper());
     /** A hung Wi-Fi service can block these calls for many seconds. Keep them off the main thread, in order. */
     private static final java.util.concurrent.ExecutorService WIFI = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
