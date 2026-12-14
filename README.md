@@ -102,7 +102,9 @@ Muse can then offer a local hotspot for missing songs. Android can ask you to jo
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 
 If Huddle stays on Bluetooth, tap **Use faster Wi-Fi** on either phone.
-On Android 11 and 12, turn on Location when Muse asks.
+On Android 11 and 12, tap **OK** when Huddle asks to turn on Location.
+If you skip the prompt, tap **Turn on Location** in Huddle to try again.
+If the phone cannot show the prompt, tap **Open settings**. Muse does not request your coordinates.
 Let Muse set up the connection. Starting the phone's mobile hotspot can disconnect Wi-Fi Direct.
 
 Muse uses songs you already have. Playback waits for every listener to get a new song.
@@ -135,7 +137,8 @@ Playlists use the original files. Your previous playlists and sender folders sta
 Use Bash with JDK 17, `curl`, `sha256sum`, `zip`, `unzip`, and the Android SDK. Install Android SDK Platform 35
 and Build Tools 35.0.0. Set `ANDROID_HOME` if your SDK is outside
 `$HOME/Android/Sdk`. The build script runs the Android tools directly.
-The first build downloads pinned versions of Android WebRTC, OkHttp and Okio from Maven Central.
+The first build downloads Android WebRTC, OkHttp, Okio and the Google Play location settings client.
+The versions are pinned. The files come from Maven Central and Google Maven.
 The script checks each SHA-256 hash before use. See [the invite service](cloudflare/README.md) for deployment steps.
 
 From the project folder, run the following command to create a debug-signed

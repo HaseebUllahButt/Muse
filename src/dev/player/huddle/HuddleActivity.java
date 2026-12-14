@@ -3,7 +3,6 @@ package dev.player.huddle;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -55,6 +54,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private static final int REQ_BLUETOOTH = 13;
 
     private Huddle huddle;
+    private LocationPrompt locationPrompt;
+    private boolean waitingForPermissions, nearbyBlocked;
     private float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout body, footer;
@@ -79,6 +80,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         background = dev.player.ui.Palette.get(this).background;
         dp = getResources().getDisplayMetrics().density;
         huddle = Huddle.get(this);
+        locationPrompt = new LocationPrompt(this, huddle);
         waves = new WaveformExtractor(this);
         getWindow().setDecorFitsSystemWindows(false);
         LinearLayout screen = new LinearLayout(this);
@@ -174,12 +176,26 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(getIntent());
         if (getIntent().getData() != null) openInvite(getIntent());
-        else Huddle.setUp(this, REQ);
+        else {
+            waitingForPermissions = Huddle.missingPermissions(this).length != 0;
+            Huddle.setUp(this, REQ);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused || locationPrompt == null || waitingForPermissions) return;
+        if (nearbyBlocked && huddle.discovery.nearbyAllowed()) {
+            nearbyBlocked = false;
+            refreshNearby();
+        }
+        locationPrompt.check(false);
     }
 
     @Override public void onBackPressed() { backToPlayer(); }
 
     @Override protected void onDestroy() {
+        if (locationPrompt != null) locationPrompt.close();
         if (invitePrompt != null) invitePrompt.dialog.dismiss();
         if (waves != null) waves.shutdown();
         super.onDestroy();
@@ -508,7 +524,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             askNearby();
         } else if (huddle.discovery.locationOff()) {
             hint("Turn on Location to find phones that are not on your Wi‑Fi. Android needs it for this.",
-                    "Settings", () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
+                    "Turn on Location", () -> locationPrompt.check(true));
         }
 
     }
@@ -611,11 +627,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             if (!huddle.discovery.wifiOn()) {
                 hint("Turn on Wi-Fi for faster song transfers.", "Wi-Fi settings",
                         () -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)));
-            } else if (huddle.discovery.locationOff()) {
-                hint("Turn on Location so Android can connect the phones over Wi-Fi Direct.", "Location settings",
-                        () -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
             } else if (!huddle.discovery.nearbyAllowed()) {
                 askNearby();
+            } else if (huddle.discovery.locationOff()) {
+                hint("Android needs Location on to connect the phones over Wi-Fi Direct.", "Turn on Location",
+                        () -> locationPrompt.check(true));
             } else if (huddle.slowLink() && !huddle.findingWifi()) {
                 hint("Songs are using Bluetooth. Leave your mobile hotspot off while Muse connects.",
                         "Use faster Wi-Fi", huddle::retryWifi);
@@ -1234,14 +1250,21 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (code != REQ) return;
+        waitingForPermissions = false;
         Huddle.afterPermissions(this);
-        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
-            if (huddle.role() == Huddle.IDLE) {
-                huddle.discovery.stopScan();
-                huddle.discovery.startScan();
-            } else if (huddle.slowLink() || huddle.role() == Huddle.HOSTING) huddle.retryWifi();
-        }
+        String nearby = Discovery.directPermission();
+        if (java.util.Arrays.asList(perms).contains(nearby))
+            nearbyBlocked = !huddle.discovery.nearbyAllowed() && !shouldShowRequestPermissionRationale(nearby);
+        handler.post(() -> locationPrompt.check(false));
+        if (huddle.discovery.nearbyAllowed()) refreshNearby();
         render(true);
+    }
+
+    private void refreshNearby() {
+        if (huddle.role() == Huddle.IDLE) {
+            huddle.discovery.stopScan();
+            huddle.discovery.startScan();
+        } else if (huddle.slowLink() || huddle.role() == Huddle.HOSTING) huddle.retryWifi();
     }
 
     // ---- View helpers ----
@@ -1256,8 +1279,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void askNearby() {
         hint(Build.VERSION.SDK_INT >= 33 ? "Allow nearby devices to use Wi-Fi Direct."
-                : "Allow precise location access to use Wi-Fi Direct.", "Allow",
-                () -> requestPermissions(Discovery.directPermissions(), REQ));
+                : "Allow precise location access to use Wi-Fi Direct.", nearbyBlocked ? "App settings" : "Allow", () -> {
+            if (nearbyBlocked) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:" + getPackageName())));
+                    return;
+                } catch (android.content.ActivityNotFoundException | SecurityException ignored) { }
+            }
+            waitingForPermissions = true;
+            requestPermissions(Discovery.directPermissions(), REQ);
+        });
     }
 
     private void switchOn() {

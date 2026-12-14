@@ -33,11 +33,13 @@ fetch_jar() {
 }
 fetch_jar okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar 2570fab55515cbf881d7a4ceef49fc515490bc027057e666776a2832465aeca0
 fetch_jar okio/okio/1.17.2/okio-1.17.2.jar f80ce42d2ffac47ad4c47e1d6f980d604d247ceb1a886705cf4581ab0c9fe2b8
+source tools/location-deps.sh
 RENAME=(); [ -n "${APP_ID:-}" ] && RENAME=(--rename-manifest-package "$APP_ID")
 # DEBUGGABLE=1 ./build.sh -> debuggable build for method tracing (slower; do not use for timing numbers)
 [ -n "${DEBUGGABLE:-}" ] && RENAME+=(--debug-mode)
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 35 "${RENAME[@]}" \
-  --java build/gen -o build/unsigned.apk build/res.zip
+  --extra-packages "$(IFS=:; echo "${LOCATION_PACKAGES[*]}")" \
+  --java build/gen -o build/unsigned.apk "${LOCATION_RES[@]}" build/res.zip
 javac -nowarn --release 17 -cp "$JAR:build/*" -d build/classes $(find src build/gen -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 30 --output build/dex build/*.jar $(find build/classes -name '*.class')
 (cd build/dex && zip -qj ../unsigned.apk classes*.dex)
