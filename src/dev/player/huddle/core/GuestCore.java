@@ -424,13 +424,13 @@ public final class GuestCore implements Conn.Handler {
         route++;
         downloads.forEach(Download::cancel);
         if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {
-            standby.send(new Msg("fallback").put("ticket", activeUpgrade));
-            activeUpgrade = null;
             conn = standby;
             standby = null;
             local = standbyPath;
             standbyPath = null;
             resync();
+            conn.send(new Msg("fallback").put("ticket", activeUpgrade));
+            activeUpgrade = null;
             events.onFallback(this);
             return;
         }
