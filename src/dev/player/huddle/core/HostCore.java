@@ -548,7 +548,16 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("fallback".equals(m.type)) {
             Conn retired;
             synchronized (who) {
-                if (c != who.standby || c.isClosed() || !m.str("ticket").equals(who.activeUpgrade)) return;
+                if (c.isClosed() || !m.str("ticket").equals(who.activeUpgrade)) return;
+                // We may have switched first. Until the guest switches too, it
+                // ignores track changes on the backup. Send the latest once more.
+                if (c == who.conn && who.standby == null) {
+                    who.activeUpgrade = null;
+                    refreshPlayer(c);
+                    return;
+                }
+                if (c != who.standby) return;
+                who.activeUpgrade = null;
                 retired = who.conn;
                 restore(who);
             }
@@ -628,7 +637,6 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         Diag.log("route", m.conn.link.route() + " dropped, restored " + m.standby.link.route());
         m.conn = m.standby;
         m.standby = null;
-        m.activeUpgrade = null;
         m.slow = m.conn.link.slow();
         m.hotspot = m.standbyUpgrade;
         m.standbyUpgrade = m.lan = false;

@@ -47,7 +47,7 @@ public final class Discovery {
     static final String TYPE = "_huddle._tcp";
     private static final String TAG = "HuddleFind";
     static final int DIRECT_MS = 9000;
-    private String joinedSsid;
+    private String joinedSsid, joinedOwner;
     private boolean reverseClient;
 
     /** A session found nearby. host is null if only Wi-Fi Direct can reach it. */
@@ -241,7 +241,11 @@ public final class Discovery {
     }
 
     private WifiP2pManager.Channel channel() {
-        if (ch == null && p2p != null) ch = p2p.initialize(app, Looper.getMainLooper(), () -> ch = null);
+        if (ch == null && p2p != null) ch = p2p.initialize(app, Looper.getMainLooper(), () -> {
+            ch = null;
+            p2pService = null;
+            main.removeCallbacks(stayVisible);
+        });
         return ch;
     }
 
@@ -656,15 +660,18 @@ public final class Discovery {
 
     @SuppressLint("MissingPermission")
     private void refreshGroup(String rid, BleLink.Info info) {
-        if (!rid.equals(ownRid) || ch == null || !directAllowed() || startingGroup) return;
+        if (!rid.equals(ownRid) || !directAllowed() || startingGroup || channel() == null) return;
         currentGroup(group -> {
             if (!rid.equals(ownRid) || !info.ssid.equals(groupSsid) || ch == null || startingGroup) return;
             if (group == null) {
                 // Keep the same credentials so guests with no Bluetooth can still reconnect.
                 createGroup(rid, info.ssid, info.pass, 0, true);
-            } else if (group.isGroupOwner() && groupSsid.equals(group.getNetworkName()) && groupFreq != group.getFrequency()) {
-                groupFreq = group.getFrequency();
-                directDetails.update(groupSsid, groupPass, groupFreq);
+            } else if (group.isGroupOwner() && groupSsid.equals(group.getNetworkName())) {
+                if (groupFreq != group.getFrequency()) {
+                    groupFreq = group.getFrequency();
+                    directDetails.update(groupSsid, groupPass, groupFreq);
+                }
+                advertiseDirect();
             }
         });
     }
@@ -714,7 +721,7 @@ public final class Discovery {
 
     @SuppressLint("MissingPermission")
     private void createGroup(String rid, String ssid, String pass, int freq, boolean first) {
-        if (!rid.equals(ownRid) || ch == null || startingGroup || reverseClient || !directAllowed()) return;
+        if (!rid.equals(ownRid) || startingGroup || reverseClient || !directAllowed() || channel() == null) return;
         startingGroup = true;
         int attempt = ++groupAttempt;
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
@@ -723,11 +730,19 @@ public final class Discovery {
         else b.setGroupOperatingBand(first ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ : WifiP2pConfig.GROUP_OWNER_BAND_AUTO);
         Runnable retry = () -> {
             if (attempt != groupAttempt) return;
+            int failed = ++groupAttempt;
             startingGroup = false;
             if (first) main.postDelayed(() -> {
-                if (attempt == groupAttempt) createGroup(rid, ssid, pass, 0, false);
+                if (failed == groupAttempt) createGroup(rid, ssid, pass, 0, false);
             }, 600);
         };
+        // A lost Android callback must not leave every later retry blocked by startingGroup.
+        // The normal eight group checks take 4.8 seconds.
+        main.postDelayed(() -> {
+            if (attempt != groupAttempt || !startingGroup) return;
+            if (ch != null && directAllowed()) p2p.cancelConnect(ch, null);
+            retry.run();
+        }, 6000);
         p2p.createGroup(ch, b.build(), new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
                 Diag.log("direct", "create accepted requested MHz=" + freq);
@@ -884,6 +899,10 @@ public final class Discovery {
     private Joined waitingDirect;
     private String pendingSsid;
 
+    boolean directOwner(String ip) {
+        return "192.168.49.1".equals(ip) || ip != null && ip.equals(joinedOwner);
+    }
+
     // Keep a single deadline across the group lookup, Android callbacks and both scans.
     void connectDirect(Room room, Joined cb) {
         if (channel() == null || !directAllowed() || room.ssid == null || room.pass == null) {
@@ -898,6 +917,7 @@ public final class Discovery {
         }
         waitingDirect = cb;
         pendingSsid = room.ssid;
+        if (!room.ssid.equals(joinedSsid)) joinedOwner = null;
         Room r = new Room(room.rid);
         r.ssid = room.ssid;
         r.pass = room.pass;
@@ -907,8 +927,10 @@ public final class Discovery {
             if (attempt != directAttempt) return;
             Joined listener = waitingDirect;
             waitingDirect = null;
-            if (ok) directAttempt++;
-            else disconnectDirect();
+            if (ok) {
+                directAttempt++;
+                if (!reverseClient) joinedOwner = ip;
+            } else disconnectDirect();
             Diag.log("direct", ok ? "joined" : "join failed or timed out");
             listener.done(ip, ok);
         };
@@ -950,7 +972,7 @@ public final class Discovery {
             main.postDelayed(() -> joinGroup(r, cb, attempt, false), 450);
         };
         // Success only means Android accepted the request. Retry a silent failure too.
-        if (pinned) main.postDelayed(() -> {
+        if (first) main.postDelayed(() -> {
             if (attempt != directAttempt || scan != scanAttempt || ch == null) return;
             // The group can be ready before Android assigns the listener an address.
             // Cancelling here would tear down the connection we are waiting for.
@@ -1104,6 +1126,7 @@ public final class Discovery {
     void disconnectDirect() {
         directAttempt++;
         waitingDirect = null;
+        joinedOwner = null;
         reverseGateway = null;
         if (!directJoined) return;
         directJoined = false;

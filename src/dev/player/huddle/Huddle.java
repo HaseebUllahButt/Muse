@@ -531,7 +531,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         race.close();
         race = null;
         wifiAttempt++;
-        if (dialingLocal) discovery.disconnectDirect();
+        if (dialingLocal && !discovery.directOwner(lastIp)) discovery.disconnectDirect();
     }
 
     // Probe in parallel. Give local paths a short head start, never a full radio timeout.
@@ -560,7 +560,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             } catch (java.io.IOException ignored) { }
             boolean ok = confirmed;
             main.post(() -> routes.result(RouteRace.Path.LAN, !ok ? null : failed -> {
-                dialingLocal = !"192.168.49.1".equals(ip);
+                dialingLocal = true;
                 connectTimeoutMs = 1800;
                 connect(ip, r.port, failed);
             }));
@@ -836,14 +836,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (target.host != null) ips.add(target.host);
             if (retryLocal && !ips.contains(originalIp)) ips.add(originalIp);
             if (target.lan != null) for (String ip : target.lan)
-                if (!ips.contains(ip) && !"192.168.49.1".equals(ip)) ips.add(ip);
+                if (!ips.contains(ip) && !discovery.directOwner(ip)) ips.add(ip);
             ips.removeAll(BleLink.localAddresses());
             if (!ips.isEmpty() && !onlyDirect) {
                 String ip = attempts == 1 && ips.contains(originalIp) ? originalIp
                         : ips.get(fresh ? 0 : (attempts - 1) % ips.size());
                 if (ip.equals(target.host)) triedHost = ip;
                 dial(ip, ip.equals(originalIp) ? originalPort : target.port, null);
-            } else if (originalDialer != null || "192.168.49.1".equals(originalIp)) {
+            } else if (originalDialer != null || discovery.directOwner(originalIp)) {
                 dial(originalIp, originalPort, originalDialer);
             } else failed();
         }
@@ -1391,13 +1391,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         startPosition = position;
         startAt = 0;
         long request = warming = System.nanoTime();
-        // Start both decoders at once. Opening a decoder can block for a large file.
-        host.prime(hostKey, position, request);
+        // Keep the guest playing if this phone cannot reopen the song for a jump.
         if (!player.syncStartAt(position, Long.MAX_VALUE)) {
             warming = 0;
             sendHostState();
             return false;
         }
+        host.prime(hostKey, position, request);
         // A network change can reset a listener's clock just before the first request.
         retryPrimeAt = request + 400_000_000L;
         releaseWhenReady(request);
@@ -1577,7 +1577,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (guest.internet()) return "Internet";
         if (guest.usingHotspot()) return lanUpgrade ? "Wi-Fi" : directUpgrade ? "Wi-Fi Direct" : "Local hotspot";
         if (guest.slow()) return "Bluetooth";
-        return lastDialer != null ? "Internet" : "192.168.49.1".equals(lastIp) ? "Wi-Fi Direct" : "Wi-Fi";
+        return lastDialer != null ? "Internet" : discovery.directOwner(lastIp) ? "Wi-Fi Direct" : "Wi-Fi";
     }
 
     boolean slowLink() {
@@ -1726,7 +1726,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         String rid = joinedRoom.rid;
         List<String> ips = new ArrayList<>(Arrays.asList(offer.str("lan").split(",", 9)));
         ips.removeAll(BleLink.localAddresses());
-        ips.removeIf(ip -> ip.isEmpty() || ip.startsWith("192.168.49."));
+        ips.removeIf(ip -> ip.isEmpty() || ip.startsWith("192.168.49.") || discovery.directOwner(ip));
         if (ips.isEmpty() || onlyDirect) { direct.run(); return; }
         int[] left = {ips.size()};
         Runnable next = () -> {
@@ -1876,7 +1876,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 finishRecovery();
                 session = guest.session();
                 if (joinedRoom != null && session.bluetoothPort > 0) joinedRoom.psm = session.bluetoothPort;
-                if (restored && !"192.168.49.1".equals(lastIp)) discovery.disconnectDirect();
+                if (restored && !discovery.directOwner(lastIp)) discovery.disconnectDirect();
                 waitCode = -1;
                 lastMessage = "";
                 room = r;
@@ -2384,8 +2384,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         if (role == HOSTING && "seek".equals(cmd) && waitingSong != null) { player.syncSeek(arg); return true; }
         if (role == HOSTING && "seek".equals(cmd) && player.isPlaying() && waitingSong == null
-                && hostKey != null && host.hasListeners())
-            return schedule(Math.max(0, Math.min(arg, player.getDuration() - 500)));
+                && hostKey != null && host.hasListeners()) {
+            schedule(Math.max(0, Math.min(arg, player.getDuration() - 500)));
+            return true;
+        }
         if (role != JOINED || guest == null) return false;
         guest.sendCmd(cmd, arg);
         return true;

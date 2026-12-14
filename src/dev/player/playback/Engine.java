@@ -143,10 +143,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         }
     }
 
-    void startAt(int position, long timeNs) {
-        if (pcm == null) return;
-        pcm.seekAt(position, timeNs);
+    boolean startAt(int position, long timeNs) {
+        if (pcm == null || !pcm.seekAt(position, timeNs)) return false;
         if (!pcm.isPlaying()) pcm.start(false);
+        return true;
     }
 
     int speakerLeadMs() { return pcm == null ? 0 : pcm.speakerLeadMs(); }

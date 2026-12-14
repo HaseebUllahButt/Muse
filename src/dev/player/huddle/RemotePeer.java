@@ -29,6 +29,8 @@ final class RemotePeer implements PeerConnection.Observer {
     private final Set<Channel> channels = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final CountDownLatch gathered = new CountDownLatch(1);
+    private final CountDownLatch addressReady = new CountDownLatch(1);
+    private volatile boolean sawCandidate;
     private volatile Channel control;
 
     RemotePeer(Context app, HostCore host, List<PeerConnection.IceServer> servers) throws IOException {
@@ -57,8 +59,12 @@ final class RemotePeer implements PeerConnection.Observer {
         } else pc.createAnswer(created, new MediaConstraints());
         pc.setLocalDescription(set, created.await());
         set.await();
-        // Send one complete description, without a round trip per interface.
+        // Android can report COMPLETE before the first network comes up.
+        // Our only offer or answer must also allow time for a public address.
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2500);
         gathered.await(1500, TimeUnit.MILLISECONDS);
+        addressReady.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+        if (closed.get()) throw new IOException("Closed");
         return pc.getLocalDescription().description;
     }
 
@@ -95,6 +101,8 @@ final class RemotePeer implements PeerConnection.Observer {
 
     void close() {
         if (!closed.compareAndSet(false, true)) return;
+        gathered.countDown();
+        addressReady.countDown();
         for (Channel c : channels) c.close();
         cleanup.execute(() -> { synchronized (this) { pc.dispose(); } });
     }
@@ -104,11 +112,17 @@ final class RemotePeer implements PeerConnection.Observer {
         if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) close();
     }
     @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {
-        if (s == PeerConnection.IceGatheringState.COMPLETE) gathered.countDown();
+        if (s == PeerConnection.IceGatheringState.COMPLETE) {
+            if (sawCandidate) addressReady.countDown();
+            gathered.countDown();
+        }
     }
     @Override public void onSignalingChange(PeerConnection.SignalingState s) {}
     @Override public void onIceConnectionReceivingChange(boolean b) {}
-    @Override public void onIceCandidate(IceCandidate c) {}
+    @Override public void onIceCandidate(IceCandidate c) {
+        sawCandidate = true;
+        if (c.sdp.contains(" typ srflx") || c.sdp.contains(" typ relay")) addressReady.countDown();
+    }
     @Override public void onIceCandidatesRemoved(IceCandidate[] c) {}
     @Override public void onAddStream(MediaStream s) {}
     @Override public void onRemoveStream(MediaStream s) {}

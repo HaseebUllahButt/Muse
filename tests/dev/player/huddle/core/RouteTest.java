@@ -17,6 +17,7 @@ import static dev.player.huddle.core.RouteRace.Path.*;
 public final class RouteTest implements HostCore.Events, GuestCore.Events {
     private final CountDownLatch joined = new CountDownLatch(1);
     private final LinkedBlockingQueue<Msg> offers = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<String> tracks = new LinkedBlockingQueue<>();
     private HostCore host;
     private HostCore.Member member;
 
@@ -77,7 +78,7 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
     public void onWaiting(int code) {}
     public void onJoined(String room) { joined.countDown(); }
     public void onLeft(String why) {}
-    public void onTrack(TrackInfo t) {}
+    public void onTrack(TrackInfo t) { if (t != null) tracks.add(t.key); }
     public void onNext(TrackInfo t) {}
     public void onState(String k, boolean playing, long pos, long at) {}
     public void onMembers(List<String> names, int self) {}
@@ -119,6 +120,35 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
             guest.requestRoutes(4);
             check(guest.upgrade(local, reply().str("ticket"), true), "Promote to shared Wi-Fi");
             check(host.members.size() == 1 && host.members.get(0) == member && member.lan, "Keep one listener");
+        } finally {
+            guest.leave();
+            host.close();
+        }
+    }
+
+    private void hostFallsBackFirst() throws Exception {
+        host = new HostCore("Host", "first", (k, w) -> null, this);
+        GuestCore guest = new GuestCore("Guest", 0, () -> pair(false), this);
+        try {
+            guest.connect("Guest", "listener", 0);
+            check(joined.await(3, TimeUnit.SECONDS), "Initial link");
+            member.offerInternet("test", "test", 1);
+            String ticket = reply().str("ticket");
+            Conn fresh = new Conn(pair(true), false);
+            try {
+                fresh.sendNow(new Msg("upgrade").put("ticket", ticket));
+                check("upgraded".equals(fresh.readOne().type), "Host accepted the new link");
+                // The host detects the drop first. A guest still on the new link
+                // ignores the song sent over the backup until it too switches.
+                check("track".equals(fresh.readOne().type), "Host switched to the new link");
+                member.conn.close();
+                host.setTrack(new TrackInfo("new", "Song", "", "", "opus", 1000, 123, false));
+                host.resync();
+                check(reply().type.equals("retry") && "new".equals(tracks.poll()), "Early backup update");
+                host.onMsg(member.conn, new Msg("fallback").put("ticket", ticket));
+                host.resync();
+                check(reply().type.equals("retry") && "new".equals(tracks.poll()), "Lost song during fallback");
+            } finally { fresh.close(); }
         } finally {
             guest.leave();
             host.close();
@@ -188,6 +218,7 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
     public static void main(String[] args) throws Exception {
         priority();
         new RouteTest().upgrades();
+        new RouteTest().hostFallsBackFirst();
         new RouteTest().moveSong();
         System.out.println("Bluetooth song cancellation, Wi-Fi retry and exact file comparison passed");
         System.out.println("Route order, reverse Direct negotiation, repeated upgrades and fallback passed");
