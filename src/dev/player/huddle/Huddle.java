@@ -2087,6 +2087,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (role != JOINED || !guest.clock.ready() || want == null || !want.key.equals(key)
                         || player.getCurrent() == null || ready.get(key) != player.getCurrent() || request == 0) return;
                 if (guestWarming == request) { acknowledged = false; follow(); return; }
+                selfWarm = 0;
                 if (player.syncStartAt(position, Long.MAX_VALUE)) {
                     guestWarming = request;
                     acknowledged = false;
@@ -2251,6 +2252,52 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private long nextSyncLog;
 
+    // A new speaker track reports where the speaker really is only after it has played a
+    // moment. Starting a song on a timer before then landed 0.1 to 0.4 s late on some phones,
+    // and the next check restarted it again. Play silence until the speaker reports its
+    // time, then release the first sample at the exact moment the host plays it.
+    private static final int WARM_MS = 1000;
+    private long selfWarm;
+    private String warmKey = "";
+    private int warmPos;
+
+    private void warmStart(String key, int targetMs, int leadMs) {
+        long now = System.nanoTime();
+        speed = 1f;
+        player.syncSpeed(1f);
+        int pos = Math.max(0, targetMs + leadMs);
+        errN = 0;
+        inSync = false;
+        verifyPosition = false;
+        scheduledAt = stAt;
+        if (!player.syncStartAt(pos, Long.MAX_VALUE)) { selfWarm = 0; return; }
+        selfWarm = now;
+        warmKey = key;
+        warmPos = pos;
+        long started = now;
+        main.post(new Runnable() {
+            @Override public void run() {
+                if (selfWarm != started || role != JOINED || guest == null) return;
+                long t = System.nanoTime();
+                if (!player.speakerReady() && t - started < 1_500_000_000L) { main.postDelayed(this, 16); return; }
+                // Host time when the content at warmPos plays there, then the same moment here.
+                long hostNs = stAt + ((warmPos - latency.extraMs()) * 1000L - stPos) * 1000L;
+                long when = guest.toLocal(hostNs);
+                if (when - t < 40_000_000L) {
+                    Diag.log("sync", "warm-up took " + (t - started) / 1_000_000 + " ms, start again with more lead");
+                    selfWarm = 0;
+                    if (leadMs < 3000) warmStart(warmKey, warmPos + (int) ((t - started) / 1_000_000), leadMs * 2);
+                    return;
+                }
+                selfWarm = 0;
+                player.startPrepared(when);
+                settleUntil = when + 250_000_000L;
+                Diag.log("sync", "start at " + warmPos + " ms after " + (t - started) / 1_000_000
+                        + " ms warm-up, speaker " + (player.speakerReady() ? "ready" : "not ready"));
+            }
+        });
+    }
+
     private void follow() {
         if (role != JOINED || guest == null) return;
         if (guestWarming != 0) {
@@ -2262,6 +2309,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         if (!haveState) return;
         long now = System.nanoTime();
+        if (selfWarm != 0) {
+            if (stPlay && stKey.equals(warmKey) && want != null && want.key.equals(stKey)) return;
+            selfWarm = 0;                                 // the host paused or changed song while we warmed up
+        }
         if (stKey.isEmpty() || want == null || !want.key.equals(stKey)) { if (player.isPlaying()) player.syncPlay(false); return; }
         Song s = ready.get(stKey);
         if (s == null) {                                   // still getting the file
@@ -2291,8 +2342,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (stPlay && !guest.clock.ready()) return;
         if (stPlay && (changed || !player.isPlaying() || (stAt > hostNow + 100_000_000L && scheduledAt != stAt))) {
             boolean planned = stAt > hostNow + 300_000_000L;
-            long when = planned ? guest.toLocal(stAt) - extra * 1_000_000L : now + LEAD_NS;
-            int pos = planned ? (int) (stPos / 1000) : targetMs + (int) (LEAD_NS / 1_000_000);
+            if (!planned) { warmStart(stKey, targetMs, WARM_MS); return; }
+            long when = guest.toLocal(stAt) - extra * 1_000_000L;
+            int pos = (int) (stPos / 1000);
             speed = 1f;
             if (player.syncStartAt(pos, when)) {
                 verifyPosition = false;
@@ -2333,12 +2385,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
             restart = a > Math.max(8, guest.clock.uncertaintyNs() / 1_000_000L);
         }
         if (restart || (a > 60 && errN >= 3)) {
+            Diag.log("sync", "restart at err " + err + " ms");
             player.syncSpeed(1f);
             speed = 1f;
-            player.syncStartAt(targetMs + (int) (LEAD_NS / 1_000_000), now + LEAD_NS);
-            settleUntil = now + LEAD_NS + 100_000_000L;
-            errN = 0;
-            inSync = false;
+            warmStart(stKey, targetMs, WARM_MS);
         } else {
             // Tiny stretches: 0.2 % moves the sound 2 ms per second and nobody hears it as a pitch change.
             float step = a <= 1 ? 0f : Math.min(0.02f, a * 0.0009f);

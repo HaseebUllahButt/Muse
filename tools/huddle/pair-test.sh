@@ -18,7 +18,7 @@ say "host $H" "Android API $HA"; say "guest $G" "Android API $GA"
 for d in "$H" "$G"; do
   adb -s "$d" install -r -g "$APK" >/dev/null 2>&1 || adb -s "$d" install -r "$APK" >/dev/null
   adb -s "$d" shell pm clear "$P" >/dev/null 2>&1          # clean start: no songs or settings from an earlier run
-  adb -s "$d" shell rm -rf /sdcard/Music/Huddle >/dev/null 2>&1
+  adb -s "$d" shell rm -rf /sdcard/Music/Huddle /sdcard/Music/Huddles /sdcard/Music/Alex /sdcard/Music/Sam >/dev/null 2>&1
   adb -s "$d" shell dumpsys deviceidle whitelist +"$P" >/dev/null 2>&1   # no battery prompt during tests
   for perm in READ_EXTERNAL_STORAGE READ_MEDIA_AUDIO POST_NOTIFICATIONS NEARBY_WIFI_DEVICES ACCESS_FINE_LOCATION \
               BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE; do
@@ -80,8 +80,8 @@ worst=$(for e in $errs; do echo ${e#-}; done | sort -n | tail -1)
 
 # Save the shared song on the guest.
 start "$G" --ez huddle_save true; sleep 6
-saved=$(adb -s "$G" shell content query --uri content://media/external/audio/media --projection _display_name:_size --where "relative_path=\'Music/Huddle/\'" 2>/dev/null | head -2 | tr '\n' ' ')
-[ -n "$saved" ] && [[ "$saved" != *"No result"* ]] && say "save song on guest" "PASS  $saved" || say "save song on guest" "FAIL"
+saved=$(adb -s "$G" shell "content query --uri content://media/external/audio/media --projection _display_name:_size --where \"relative_path LIKE 'Music/Huddles/%' OR relative_path LIKE 'Music/Alex/%'\"" 2>/dev/null | head -2 | tr '\n' ' ')
+[[ "$saved" == Row:* ]] && say "save song on guest" "PASS  $saved" || say "save song on guest" "FAIL"
 
 # Link drop on the guest: remove the route for 6 s, then back. The guest must rejoin.
 adb -s "$H" forward --remove tcp:47901 >/dev/null; adb -s "$G" shell svc wifi disable >/dev/null 2>&1; adb -s "$G" shell svc data disable >/dev/null 2>&1
