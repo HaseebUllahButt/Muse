@@ -46,7 +46,7 @@ public final class Discovery {
     static final String TYPE = "_huddle._tcp";
     private static final String TAG = "HuddleFind";
     static final int DIRECT_MS = 9000;
-    private String joinedSsid;
+    private String joinedSsid, joinedOwner;
     private boolean reverseClient;
 
     /** A session found nearby. host is null if only Wi-Fi Direct can reach it. */
@@ -890,6 +890,10 @@ public final class Discovery {
     private Joined waitingDirect;
     private String pendingSsid;
 
+    boolean directOwner(String ip) {
+        return "192.168.49.1".equals(ip) || ip != null && ip.equals(joinedOwner);
+    }
+
     // Keep a single deadline across the group lookup, Android callbacks and both scans.
     void connectDirect(Room room, Joined cb) {
         if (channel() == null || !directAllowed() || room.ssid == null || room.pass == null) {
@@ -904,6 +908,7 @@ public final class Discovery {
         }
         waitingDirect = cb;
         pendingSsid = room.ssid;
+        if (!room.ssid.equals(joinedSsid)) joinedOwner = null;
         Room r = new Room(room.rid);
         r.ssid = room.ssid;
         r.pass = room.pass;
@@ -913,8 +918,10 @@ public final class Discovery {
             if (attempt != directAttempt) return;
             Joined listener = waitingDirect;
             waitingDirect = null;
-            if (ok) directAttempt++;
-            else disconnectDirect();
+            if (ok) {
+                directAttempt++;
+                if (!reverseClient) joinedOwner = ip;
+            } else disconnectDirect();
             listener.done(ip, ok);
         };
         main.postDelayed(() -> finish.done(null, false), DIRECT_MS);
@@ -1105,6 +1112,7 @@ public final class Discovery {
     void disconnectDirect() {
         directAttempt++;
         waitingDirect = null;
+        joinedOwner = null;
         reverseGateway = null;
         if (!directJoined) return;
         directJoined = false;
