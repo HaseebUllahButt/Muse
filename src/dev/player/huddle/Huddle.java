@@ -1172,6 +1172,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (session == null || session != host) return;
                 if (!canTalk()) talk.reset(session);
                 hotspot.membersChanged(session);
+                discovery.membersChanged(session);
                 if (reversePeer != null) {
                     if (!session.members.contains(reversePeer) || reverseConnected && reversePeer.canImprove()) endReverse();
                     else if (reversePeer.hotspot && !reversePeer.conn.link.internet()) reverseConnected = true;
@@ -1201,7 +1202,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onRoutes(HostCore.Member m, int attempt) {
             main.post(() -> {
-                if (host != null) host.offerRoutes(m, String.join(",", BleLink.localAddresses()), attempt);
+                if (host == null || !host.members.contains(m) || !m.canImprove()) return;
+                discovery.needDirect("route request");
+                host.offerRoutes(m, String.join(",", BleLink.localAddresses()), attempt);
             });
         }
 
@@ -1257,7 +1260,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     m.offerHotspot(null, null, 0, false);
                     return;
                 }
-                if (preferDirect && discovery.wifiOn() && session.offerDirect(m)) return;
+                if (preferDirect && discovery.wifiOn()) {
+                    discovery.needDirect("Direct request");
+                    if (session.offerDirect(m)) return;
+                }
                 // A Direct retry must never replace a working internet route with a hotspot.
                 if (!m.slow) { m.offerHotspot(null, null, 0, false); return; }
                 Runnable offer = () -> {

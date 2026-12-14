@@ -1,6 +1,9 @@
 package dev.player.huddle;
 
 import dev.player.huddle.core.Diag;
+import dev.player.huddle.core.DirectChannel;
+import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.Link;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -155,6 +158,8 @@ public final class Discovery {
                         groupAttempt++;
                         startingGroup = false;
                         main.removeCallbacks(stayVisible);
+                        idleCheck++;
+                        paused = false;
                         groupSsid = groupPass = null;
                         groupFreq = 0;
                         p2pService = null;
@@ -602,8 +607,98 @@ public final class Discovery {
         refreshDirect();
     }
 
-    void refreshDirect() {
-        if (groupPass == null || ownRid == null || !wifiOn()) return;
+    private HostCore directHost;
+    private boolean paused;
+    private int idleCheck;
+    private long resumeAfter;
+
+    private List<Link> listeners;
+
+    private boolean sharedOnly() {
+        try {
+            var wifi = app.getSystemService(android.net.wifi.WifiManager.class);
+            return DirectChannel.sharedOnly(DirectChannel.listeners(directHost), wifi.getConnectionInfo().getIpAddress());
+        } catch (RuntimeException ignored) { return false; }
+    }
+
+    void membersChanged(HostCore session) {
+        List<Link> links = DirectChannel.listeners(session);
+        if (session == directHost && links.equals(listeners)) return;
+        directHost = session;
+        listeners = links;
+        if (paused && !sharedOnly()) needDirect("membership changed");
+        else checkIdleLater();
+    }
+
+    // Leave time for a guest that already fetched the password to finish joining.
+    private void checkIdleLater() {
+        int check = ++idleCheck;
+        if (paused || groupPass == null || reverseClient || startingGroup) return;
+        int wifi = wifiFrequency();
+        if (!DirectChannel.different(wifi, groupFreq)) {
+            Diag.log("direct", "keep group, same or unknown channel Wi-Fi=" + wifi + " Direct=" + groupFreq);
+            return;
+        }
+        if (!sharedOnly()) {
+            Diag.log("direct", "keep group, cannot confirm all listeners use shared Wi-Fi");
+            return;
+        }
+        Diag.log("direct", "different channels, check for idle group after join window");
+        main.postDelayed(() -> checkIdle(check), DIRECT_MS + 3000);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void checkIdle(int check) {
+        if (check != idleCheck || ch == null || !directAllowed() || startingGroup || reverseClient) return;
+        currentGroup(group -> {
+            if (check != idleCheck || ch == null || !directAllowed() || startingGroup || reverseClient) return;
+            if (group == null || !group.isGroupOwner() || groupSsid == null || !groupSsid.equals(group.getNetworkName())) {
+                Diag.log("direct", "skip pause, no matching group");
+                return;
+            }
+            int wifi = wifiFrequency(), actual = group.getFrequency();
+            boolean shared = sharedOnly(), empty = group.getClientList().isEmpty();
+            if (!DirectChannel.canPause(wifi, actual, shared, empty)) {
+                Diag.log("direct", "keep group Wi-Fi=" + wifi + " Direct=" + actual + " shared=" + shared + " empty=" + empty);
+                return;
+            }
+            // Keep discovery and the same private credentials. A Bluetooth read
+            // can now reopen this group while the guest tries the host addresses.
+            Diag.log("direct", "pause empty group Wi-Fi=" + wifi + " Direct=" + actual);
+            paused = true;
+            resumeAfter = android.os.SystemClock.elapsedRealtime() + 500;
+            String ssid = groupSsid;
+            groupFreq = 0;
+            directDetails.update(groupSsid, groupPass, 0);
+            p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
+                public void onSuccess() {
+                    Diag.log("direct", "empty group removed");
+                    if (!paused && ssid.equals(groupSsid)) refreshDirect();
+                }
+                public void onFailure(int error) {
+                    Diag.log("direct", "pause failed " + error);
+                    if (paused && ssid.equals(groupSsid)) needDirect("remove failed");
+                }
+            });
+        });
+    }
+
+    void needDirect(String reason) {
+        if (groupPass == null || reverseClient) return;
+        Diag.log("direct", "keep Direct available for " + reason);
+        if (paused) {
+            Diag.log("direct", "resume paused group");
+            paused = false;
+            String ssid = groupSsid;
+            main.postDelayed(() -> {
+                if (!paused && ssid.equals(groupSsid)) refreshDirect();
+            }, Math.max(0, resumeAfter - android.os.SystemClock.elapsedRealtime()));
+        }
+        checkIdleLater();
+    }
+
+    private void refreshDirect() {
+        if (paused || groupPass == null || ownRid == null || !wifiOn()) return;
         BleLink.Info info = new BleLink.Info();
         info.ssid = groupSsid;
         info.pass = groupPass;
@@ -614,6 +709,7 @@ public final class Discovery {
     void retryDirect() {
         if (ownRid == null || reverseClient) return;
         if (groupPass == null) startDirectGroup(ownRid, false);
+        else if (paused) needDirect("host retry");
         else refreshDirect();
     }
 
@@ -630,7 +726,12 @@ public final class Discovery {
                     i.ssid = groupSsid;
                     i.pass = groupPass;
                     i.freq = groupFreq;
-                    if (i.pass != null) main.post(() -> refreshGroup(rid, i));
+                    if (i.pass != null) main.post(() -> {
+                        if (!rid.equals(ownRid) || i.ssid == null || !i.ssid.equals(groupSsid)) return;
+                        boolean waking = paused;
+                        needDirect("Bluetooth request");
+                        if (!waking) refreshGroup(rid, i);
+                    });
                     i.psm = bluetoothPort();
                     java.util.function.Supplier<java.util.List<String>> u = udpMine;
                     if (u != null && udpSecret != null) { i.udp = u.get(); i.udpSecret = udpSecret; }
@@ -662,16 +763,17 @@ public final class Discovery {
     private void refreshGroup(String rid, BleLink.Info info) {
         if (!rid.equals(ownRid) || !directAllowed() || startingGroup || channel() == null) return;
         currentGroup(group -> {
-            if (!rid.equals(ownRid) || !info.ssid.equals(groupSsid) || ch == null || startingGroup) return;
+            if (paused || !rid.equals(ownRid) || !info.ssid.equals(groupSsid) || ch == null || startingGroup) return;
             if (group == null) {
                 // Keep the same credentials so guests with no Bluetooth can still reconnect.
-                createGroup(rid, info.ssid, info.pass, 0, true);
+                createGroup(rid, info.ssid, info.pass, wifiFrequency(), true);
             } else if (group.isGroupOwner() && groupSsid.equals(group.getNetworkName())) {
                 if (groupFreq != group.getFrequency()) {
                     groupFreq = group.getFrequency();
                     directDetails.update(groupSsid, groupPass, groupFreq);
                 }
                 advertiseDirect();
+                checkIdleLater();
             }
         });
     }
@@ -726,32 +828,40 @@ public final class Discovery {
         int attempt = ++groupAttempt;
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
                 .enablePersistentMode(false);
-        if (first && freq >= 2412 && freq <= 2472) b.setGroupOperatingFrequency(freq);
-        else b.setGroupOperatingBand(first ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ : WifiP2pConfig.GROUP_OWNER_BAND_AUTO);
+        int pin = first ? DirectChannel.preferred(freq) : 0;
+        String request = pin > 0 ? "requested MHz=" + pin : first ? "band=2.4 GHz" : "band=auto";
+        Diag.log("direct", "create " + request + " Wi-Fi MHz=" + wifiFrequency());
         Runnable retry = () -> {
             if (attempt != groupAttempt) return;
             int failed = ++groupAttempt;
             startingGroup = false;
-            if (first) main.postDelayed(() -> {
-                if (failed == groupAttempt) createGroup(rid, ssid, pass, 0, false);
+            if (!first) {
+                Diag.log("direct", "no more group attempts");
+                return;
+            }
+            boolean try24 = pin >= 5000;
+            Diag.log("direct", try24 ? "retry on 2.4 GHz" : "retry on automatic band");
+            main.postDelayed(() -> {
+                if (failed == groupAttempt) createGroup(rid, ssid, pass, 0, try24);
             }, 600);
         };
         // A lost Android callback must not leave every later retry blocked by startingGroup.
         // The normal eight group checks take 4.8 seconds.
         main.postDelayed(() -> {
             if (attempt != groupAttempt || !startingGroup) return;
+            Diag.log("direct", "create timed out " + request);
             if (ch != null && directAllowed()) p2p.cancelConnect(ch, null);
             retry.run();
         }, 6000);
-        p2p.createGroup(ch, b.build(), new WifiP2pManager.ActionListener() {
+        WifiP2pManager.ActionListener result = new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
-                Diag.log("direct", "create accepted requested MHz=" + freq);
+                Diag.log("direct", "create accepted " + request);
                 if (attempt != groupAttempt) return;
                 main.postDelayed(() -> checkGroup(attempt, ssid, pass, 0, retry), 600);
             }
             @Override public void onFailure(int reason) {
                 if (attempt != groupAttempt) return;
-                Diag.log("direct", "create failed " + reason + " requested MHz=" + freq);
+                Diag.log("direct", "create failed " + reason + " " + request);
                 if (reason == WifiP2pManager.BUSY) {
                     // Android can report BUSY even while the requested group is coming up.
                     checkGroup(attempt, ssid, pass, 5, retry);
@@ -759,7 +869,15 @@ public final class Discovery {
                 }
                 retry.run();
             }
-        });
+        };
+        try {
+            if (pin > 0) b.setGroupOperatingFrequency(pin);
+            else b.setGroupOperatingBand(first ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ : WifiP2pConfig.GROUP_OWNER_BAND_AUTO);
+            p2p.createGroup(ch, b.build(), result);
+        } catch (IllegalArgumentException | SecurityException e) {
+            Diag.log("direct", "create rejected " + request + " " + e.getClass().getSimpleName());
+            retry.run();
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -777,13 +895,17 @@ public final class Discovery {
                 return;
             }
             startingGroup = false;
-            if (!group.isGroupOwner() || !ssid.equals(group.getNetworkName())) return;
+            if (!group.isGroupOwner() || !ssid.equals(group.getNetworkName())) {
+                Diag.log("direct", "leave unrelated group alone");
+                return;
+            }
             groupSsid = ssid;
             groupPass = pass;
             groupFreq = group.getFrequency();
             directDetails.update(ssid, pass, groupFreq);
-            Diag.log("direct", "group ready on " + groupFreq + " MHz");
+            Diag.log("direct", "group ready on " + groupFreq + " MHz, Wi-Fi MHz=" + wifiFrequency());
             advertiseDirect();
+            checkIdleLater();
         });
     }
 
@@ -814,18 +936,21 @@ public final class Discovery {
     // reserving the radio. Never remove a group that has connected listeners.
     @SuppressLint("MissingPermission")
     void prepareHotspot(Runnable ready) {
+        idleCheck++;
+        if (paused) {
+            Diag.log("direct", "release paused group for hotspot or reverse Direct");
+            paused = false;
+            clearDirectDetails();
+            ready.run();
+            return;
+        }
         if (ch == null || groupSsid == null || !directAllowed()) { ready.run(); return; }
         String rid = ownRid;
         currentGroup(group -> {
             if (rid == null || !rid.equals(ownRid)) return;
             if (group == null || !group.isGroupOwner() || !group.getNetworkName().equals(groupSsid)
                     || !group.getClientList().isEmpty()) { ready.run(); return; }
-            main.removeCallbacks(stayVisible);
-            if (p2pService != null) p2p.removeLocalService(ch, p2pService, null);
-            p2pService = null;
-            groupSsid = groupPass = null;
-            groupFreq = 0;
-            directDetails.update(null, null, 0);
+            clearDirectDetails();
             p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                 @Override public void onSuccess() { main.postDelayed(ready, 450); }
                 @Override public void onFailure(int reason) { Diag.log("direct", "remove failed " + reason); ready.run(); }
@@ -833,12 +958,25 @@ public final class Discovery {
         });
     }
 
+    private void clearDirectDetails() {
+        main.removeCallbacks(stayVisible);
+        if (ch != null && p2pService != null) p2p.removeLocalService(ch, p2pService, null);
+        p2pService = null;
+        groupSsid = groupPass = null;
+        groupFreq = 0;
+        directDetails.update(null, null, 0);
+    }
+
     void stopAdvertise() {
         if (reverseClient) { reverseClient = false; disconnectDirect(); }
         groupAttempt++;
         if (startingGroup && ch != null) p2p.cancelConnect(ch, null);
         startingGroup = false;
-        boolean ownsGroup = groupSsid != null;
+        boolean ownsGroup = groupSsid != null && !paused;
+        idleCheck++;
+        paused = false;
+        directHost = null;
+        listeners = null;
         ownRid = null;
         directDetails = null;
         advOnBtLink = null;
