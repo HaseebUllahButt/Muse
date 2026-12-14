@@ -65,6 +65,7 @@ public final class Conn {
                 while (!closed) {
                     Msg m = Msg.read(in);
                     lastIn = System.nanoTime();
+                    if ("voice".equals(m.type)) lastVoice = lastIn;
                     handler.onMsg(this, m);
                 }
             } catch (IOException e) {
@@ -129,7 +130,16 @@ public final class Conn {
         return true;
     }
 
+    private volatile long lastVoice;
+    private volatile boolean sending;
+
+    boolean sendIdle(Msg piece) {
+        if (sending || !queue.isEmpty() || Files.busy() || System.nanoTime() - lastVoice < 350_000_000L) return false;
+        return send(piece);
+    }
+
     void voice(int speaker, String name, String audio) {
+        lastVoice = System.nanoTime();
         if (queue.size() >= 12) return;
         Msg m = new Msg("voice").put("speaker", speaker).put("name", name).put("audio", audio);
         m.expiresNs = System.nanoTime() + 100_000_000L;
@@ -160,10 +170,12 @@ public final class Conn {
                 Msg m = queue.take();
                 if (m == STOP) break;
                 if (m == CLOSE) { synchronized (out) { out.flush(); } close(); break; }
+                sending = true;
                 synchronized (out) {
                     if (m.expiresNs == 0 || System.nanoTime() < m.expiresNs) m.write(out);
                     if (queue.isEmpty() || m.expiresNs != 0) out.flush();
                 }
+                sending = false;
             }
         } catch (InterruptedException | IOException e) {
             close();

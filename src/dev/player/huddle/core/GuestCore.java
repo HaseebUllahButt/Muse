@@ -359,11 +359,20 @@ public final class GuestCore implements Conn.Handler {
         }
     }
 
+    private final LogExchange logs = new LogExchange();
+
+    public java.util.concurrent.CompletableFuture<LogExchange.Report> collectLogs() {
+        Conn c = conn;
+        return logs.collect(c == null || token.isEmpty() ? List.of() : List.of(c), true, false);
+    }
+
     @Override public void onMsg(Conn c, Msg m) {
         if (leaving || c != conn) return;
         if (token.isEmpty() && !"wait".equals(m.type) && !"welcome".equals(m.type)
                 && !"bye".equals(m.type) && !"pong".equals(m.type)) return;
         switch (m.type) {
+            case "logAsk": logs.answer(c, m, null); break;
+            case "logData": case "logDone": logs.receive(c, m); break;
             case "voice": {
                 if (!voice || m.str("name").length() > 40) return;
                 short[] pcm = Voice.decode(m.str("audio"));

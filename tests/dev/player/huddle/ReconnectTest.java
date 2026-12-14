@@ -1,6 +1,7 @@
 package dev.player.huddle;
 
 import dev.player.huddle.core.GuestCore;
+import dev.player.huddle.core.LogExchange;
 import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
@@ -101,6 +102,12 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             second.connect("Second", "second", 0);
             other.expect("joined");
             if (!host.canTalk() || !guest.canTalk() || !second.canTalk()) throw new AssertionError("Voice unavailable");
+            LogExchange.source = () -> new byte[] {1,2,3};
+            try {
+                LogExchange.Report report = guest.collectLogs().get(3, TimeUnit.SECONDS);
+                if (report.expected != 2 || report.phones.size() != 2) throw new AssertionError("Missing phone logs");
+                System.out.println("Guest collected logs over two encrypted links");
+            } finally { LogExchange.source = null; }
             guest.talk(packet);
             expect("Guest 14000");
             other.expect("Guest 14000");

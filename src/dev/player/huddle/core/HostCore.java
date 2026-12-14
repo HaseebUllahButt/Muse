@@ -504,6 +504,14 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 return thread;
             });
 
+    private final LogExchange logs = new LogExchange();
+
+    public java.util.concurrent.CompletableFuture<LogExchange.Report> collectLogs() {
+        java.util.ArrayList<Conn> peers = new java.util.ArrayList<>();
+        for (Member m : members) peers.add(m.conn);
+        return logs.collect(peers, false, false);
+    }
+
     @Override public void onMsg(Conn c, Msg m) {
         long got = System.nanoTime();
         Member who = (Member) c.tag;
@@ -534,6 +542,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("bye".equals(m.type)) { who.left = true; tickets.remove(who.id, who.token); c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
+            case "logAsk": logs.answer(c, m, members); break;
+            case "logData": case "logDone": logs.receive(c, m); break;
             case "voice": {
                 if (who.speaker == 0 || !who.voiceLimit.accept(got)) return;
                 String audio = m.str("audio");

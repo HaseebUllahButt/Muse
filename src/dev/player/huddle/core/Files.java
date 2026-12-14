@@ -26,6 +26,8 @@ public final class Files {
     public interface Progress { void on(long done, long total); }
 
     private Files() { }
+    private static final java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
+    static boolean busy() { return active.get() != 0; }
 
     private static final int BLOCK = 32768;
 
@@ -88,6 +90,7 @@ public final class Files {
 
     /** Answers one "get" request. Only songs in the session are ever sent. */
     static void serve(Conn c, Msg get, Source src) {
+        active.incrementAndGet();
         Stream stream = get.bool("chunks") && OpusFile.audio(get.str("what")) && src instanceof StreamingSource
                 ? new Stream(c) : null;
         try {
@@ -121,6 +124,7 @@ public final class Files {
         } catch (IOException e) {
             System.err.println("huddle serve: " + e);
         } finally {
+            active.decrementAndGet();
             if (stream != null) stream.finished.countDown();
             c.close();
         }
@@ -152,6 +156,7 @@ public final class Files {
 
     static boolean receiveOnce(Conn upload, Link.Dialer dialer, String token, String key, String what,
                                File dest, Progress p, BooleanSupplier cancelled) throws IOException {
+        active.incrementAndGet();
         File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
         final AtomicLong lastByte = new AtomicLong();
@@ -213,6 +218,7 @@ public final class Files {
             if (p != null) p.on(size, size);
             return true;
         } finally {
+            active.decrementAndGet();
             if (watch != null) watch.interrupt();
             if (l != null) l.close();
             part.delete();
