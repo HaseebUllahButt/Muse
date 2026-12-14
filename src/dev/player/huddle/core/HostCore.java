@@ -330,7 +330,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         else end(m, "removed");
     }
 
-    private void end(Member m, String why) {
+    // Closing standby calls onClosed. Take the host lock before the member lock there too.
+    private synchronized void end(Member m, String why) {
         Diag.log("member", why + " on " + m.conn.link.route());
         synchronized (m) {
             if (m.standby != null) m.standby.close();
