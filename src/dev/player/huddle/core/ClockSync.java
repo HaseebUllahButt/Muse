@@ -6,6 +6,7 @@ public final class ClockSync {
     private final long[] lower = new long[KEEP], upper = new long[KEEP], received = new long[KEEP];
     private int count, next;
     private long cutoff = Long.MIN_VALUE;
+    private long nextSummary;
     private long offset, uncertainty, best;
 
     /** Replies sent before the network change must not seed the new clock. */
@@ -47,6 +48,11 @@ public final class ClockSync {
         }
         uncertainty = (hi - lo) / 2;
         offset = lo + uncertainty;
+        if (ready() && t3 >= nextSummary) {
+            nextSummary = t3 + 10_000_000_000L;
+            Diag.log("clock", "host offset us=" + offset / 1000 + " uncertainty us=" + uncertainty / 1000
+                    + " best round trip us=" + best / 1000);
+        }
     }
 
     public synchronized int samples() { return count; }

@@ -21,6 +21,7 @@ public final class RouteRace {
     /** A null dial means this probe failed. The dial calls its argument only on failure. */
     public void result(Path path, Consumer<Runnable> dial) {
         if (closed || remaining == 0) return;
+        Diag.log("route", path + (dial == null ? " probe failed" : " reachable"));
         remaining--;
         if (dial != null) {
             switch (path) {
@@ -33,7 +34,11 @@ public final class RouteRace {
     }
 
     public void endGrace() { graceOver = true; select(); }
-    public void expire() { remaining = 0; select(); }
+    public void expire() {
+        if (!closed && remaining > 0) Diag.log("route", "probe timeout remaining=" + remaining);
+        remaining = 0;
+        select();
+    }
     public void close() { closed = true; }
 
     private void select() {

@@ -140,7 +140,10 @@ public final class GuestCore implements Conn.Handler {
             if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(3000);
             Conn fresh = new Conn(link, false);
             if (!fresh.sendNow(new Msg("upgrade").put("ticket", ticket).put("lan", lan))
-                    || !"upgraded".equals(fresh.readOne().type)) return false;
+                    || !"upgraded".equals(fresh.readOne().type)) {
+                Diag.log("route", link.route() + " upgrade refused");
+                return false;
+            }
             if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(0);
             synchronized (this) {
                 if (leaving || conn == null || conn.isClosed() || local != null && !internet()) return false;
@@ -148,6 +151,7 @@ public final class GuestCore implements Conn.Handler {
                 Conn retired = standby;
                 standbyPath = local;
                 standby = conn;
+                Diag.log("route", "upgraded " + conn.link.route() + " to " + fresh.link.route());
                 conn = fresh;
                 local = path;
                 route++;
@@ -159,8 +163,10 @@ public final class GuestCore implements Conn.Handler {
                 link = null;
                 return true;
             }
-        } catch (IOException e) { return false; }
-        finally { if (link != null) link.close(); }
+        } catch (IOException e) {
+            Diag.log("route", "upgrade failed " + e.getClass().getSimpleName());
+            return false;
+        } finally { if (link != null) link.close(); }
     }
 
     public void hotspotLost() {
@@ -249,6 +255,7 @@ public final class GuestCore implements Conn.Handler {
                 Files.serve(upload, request, source);
             } catch (IOException ignored) {
                 if (link != null) link.close();
+                Diag.log("transfer", "upload link failed " + ignored.getClass().getSimpleName());
             }
         }, "huddle-share").start();
     }
@@ -277,6 +284,7 @@ public final class GuestCore implements Conn.Handler {
         }
 
         private void cancel() {
+            if (!cancelled) Diag.log("transfer", "cancel on song or route change");
             cancelled = true;
             Link link = active;
             // A Bluetooth close can block. Never call the transport from the screen thread.
@@ -306,6 +314,7 @@ public final class GuestCore implements Conn.Handler {
             } catch (IOException e) {
                 if (cancelled()) return false;
                 if (!retry) { System.err.println("huddle fetch: " + e); return false; }
+                Diag.log("transfer", "retry on Wi-Fi " + e.getClass().getSimpleName());
                 retry = false;
                 System.err.println("huddle fetch: retrying on Wi-Fi after " + e.getClass().getSimpleName());
             } finally {
@@ -392,12 +401,13 @@ public final class GuestCore implements Conn.Handler {
             case "pong":
                 if (c == conn) clock.add(m.lng("t0"), m.lng("t1"), m.lng("t2"), System.nanoTime());
                 break;
-            case "wait": events.onWaiting(c.code); break;
+            case "wait": Diag.log("join", "waiting for approval"); events.onWaiting(c.code); break;
             case "direct":
                 if (!token.isEmpty()) events.onDirect(m.str("ssid"), m.str("pass"), m.integer("freq"));
                 break;
             case "welcome":
                 if (session != null && !session.matches(m)) { c.close(); return; }
+                Diag.log("join", "approved on " + c.link.route());
                 session = new Session(m);
                 // Wi-Fi peers answer every second. Detect a silent route loss before playback drifts.
                 if (c.link.internet()) c.setIdleLimit(3200);
@@ -436,6 +446,7 @@ public final class GuestCore implements Conn.Handler {
             standby.send(new Msg("fallback").put("ticket", activeUpgrade));
             activeUpgrade = null;
             conn = standby;
+            Diag.log("route", c.link.route() + " dropped, restored " + conn.link.route());
             standby = null;
             local = standbyPath;
             standbyPath = null;
@@ -445,6 +456,11 @@ public final class GuestCore implements Conn.Handler {
         }
         if (standby != null) standby.close();
         stopped = true;
+        String reason = switch (why) {
+            case "lost", "left", "ended", "removed", "hidden", "denied", "version", "full" -> why;
+            default -> "other";
+        };
+        Diag.log("join", c.link.route() + " closed " + (leaving ? "left" : reason));
         events.onLeft(leaving ? "left" : why);
     }
 }

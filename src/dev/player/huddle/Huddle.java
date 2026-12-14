@@ -377,7 +377,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             HuddleService.start(app);
             fire();
         } catch (Exception e) {
-            Log.w(TAG, "cannot host", e);
+            Diag.log("role", "cannot host " + e.getClass().getSimpleName());
             lastMessage = "Could not start. Check that Wi-Fi is on.";
             fire();
         }
@@ -463,10 +463,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
             discovery.setUdp(() -> hostCands, secret, theirs -> new Thread(() -> {
                 try {
                     InetSocketAddress ok = u.punch(addresses(theirs), 3000);
-                    Log.i(TAG, ok == null ? "no direct internet path to a guest" : "direct internet path open");
+                    Diag.log("route", ok == null ? "no direct internet path to a guest" : "direct internet path open");
                 } catch (InterruptedException ignored) { }
             }, "huddle-punch").start());
-        } catch (Exception e) { Log.w(TAG, "no internet link", e); }
+        } catch (Exception e) { Diag.log("route", "no internet link " + e.getClass().getSimpleName()); }
     }
 
     /** Guest: a port of our own, and our internet address, ready before the Bluetooth exchange ends. */
@@ -477,7 +477,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             guestUdp = u;
             publishAddresses(u, false);
             return u;
-        } catch (Exception e) { Log.w(TAG, "no internet link", e); return null; }
+        } catch (Exception e) { Diag.log("route", "no internet link " + e.getClass().getSimpleName()); return null; }
     }
 
     private static List<String> localCands(int port) {
@@ -543,6 +543,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         boolean direct = r.pass != null && discovery.directAllowed() && discovery.wifiOn();
         boolean internet = !onlyDirect && udp != null && r.udp != null && !r.udp.isEmpty() && r.udpSecret != null;
         int count = ips.size() + (direct ? 1 : 0) + (internet ? 1 : 0);
+        Diag.log("route", "probe shared Wi-Fi=" + ips.size() + " Direct=" + direct + " internet=" + internet);
         if (count == 0) { fallback.run(); return; }
         dialingLocal = false;
         RouteRace routes = race = new RouteRace(count, () -> {
@@ -647,7 +648,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         GuestCore g = new GuestCore(ip, port, dialer, events);
         events.source = g;
         GuestCore.Session previous = session;
-        Log.i(TAG, "trying " + (dialer != null ? ip + " channel " + port : ip + ":" + port));
+        String route = dialer == null ? ("192.168.49.1".equals(ip) ? "Wi-Fi Direct" : "shared Wi-Fi")
+                : "Bluetooth".equals(ip) ? "Bluetooth" : "internet";
+        Diag.log("route", "trying " + route + " reconnect=" + (previous != null));
         guest = g;
         pendingFail = onFail;
         lastDialer = dialer;
@@ -659,7 +662,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             try {
                 g.connect(myName(), deviceId(), 0, timeout, previous);
             } catch (Exception e) {
-                Log.w(TAG, "connect failed", e);
+                Diag.log("route", route + " connect failed " + e.getClass().getSimpleName());
                 main.post(() -> {
                     if (guest != g) return;
                     guest = null;
@@ -676,6 +679,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         waitCode = -1;
         boolean wasIn = reconnecting();
         if (wasIn) reportFailure = true;
+        Diag.log("join", wasIn ? "recovery failed" : "could not join");
         endGuest();
         if (wasIn) player.syncPlay(false);
         role = IDLE;
@@ -719,7 +723,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         lastStateNs = lastStatus = 0;
         if (speed != 1f) { player.syncSpeed(1f); speed = 1f; }
         sendStatus("checking");
-        Log.i(TAG, "refresh timing on " + connectionName());
+        Diag.log("clock", "refresh timing on " + connectionName());
         fire();
     }
 
@@ -773,6 +777,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 return;
             }
             attempts++;
+            Diag.log("reconnect", "attempt=" + attempts + " elapsed ms=" + (now - started));
             if (remoteInvite != null && remoteInvite.expired()) {
                 failJoin("The remote Huddle ended. Ask for a new invite.");
                 return;
@@ -1432,7 +1437,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         sendHostState();
         main.postDelayed(this::sendHostState, lead + 400);
         main.postDelayed(this::sendHostState, lead + 750);
-        Log.i(TAG, "group ready " + ready + ", lead " + lead + " ms after " + (System.nanoTime() - request) / 1_000_000 + " ms");
+        Diag.log("sync", "group ready " + ready + ", lead " + lead + " ms after " + (System.nanoTime() - request) / 1_000_000 + " ms");
     }
 
     private void checkStart() {
@@ -1496,9 +1501,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         var task = new java.util.concurrent.FutureTask<Boolean>(() -> {
             if (OpusFile.hasHeader(dest)) return true;
             long estimate = s.duration * (long) rate / 8000;
-            if (!Transcode.toOpus(src, dest, rate, cancelled, stream == null ? null :
-                    part -> stream.start(part, estimate, cancelled)) || !OpusFile.hasHeader(dest)) return false;
-            Log.i(TAG, "Opus ready: " + src.length() + " to " + dest.length() + " bytes at " + rate);
+            long start = System.nanoTime();
+            boolean ok = Transcode.toOpus(src, dest, rate, cancelled, stream == null ? null :
+                    part -> stream.start(part, estimate, cancelled)) && OpusFile.hasHeader(dest);
+            Diag.log("opus", (ok ? "ready" : cancelled.getAsBoolean() ? "cancelled" : "failed")
+                    + " prepare ms=" + (System.nanoTime() - start) / 1_000_000 + " rate=" + rate
+                    + " bytes=" + dest.length());
+            if (!ok) return false;
             trimCache();
             return true;
         });
@@ -1679,6 +1688,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         boolean reverse = !preferDirect && source.slow() && source.canOfferHotspot()
                 && (useGuestHotspot || "vivo".equalsIgnoreCase(Build.MANUFACTURER));
         guestHotspotTried = reverse;
+        Diag.log("route", "upgrade requested " + (preferDirect ? "Wi-Fi" : reverse ? "guest hotspot" : "host hotspot"));
         if (preferDirect && source.canRequestRoutes()) source.requestRoutes(attempt);
         else if (reverse) hotspot.offerAsGuest(source, () -> {
             if (guest != source || attempt != upgradeAttempt || !requestingHotspot) return;
@@ -1740,6 +1750,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private void switchLocal(GuestCore source, Link.Dialer dialer, Msg offer, boolean lan, Runnable fail) {
         int attempt = upgradeAttempt;
         connections.execute(() -> {
+            Diag.log("route", lan ? "trying shared Wi-Fi" : "trying Wi-Fi Direct");
             boolean success = source.upgrade(dialer, offer.str("ticket"), lan);
             main.post(() -> {
                 if (attempt != upgradeAttempt || guest != source || !upgrading) {
@@ -1819,7 +1830,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (want != null && !ready.containsKey(want.key)) clearFailure();
             refreshTiming();
         }
-        Log.i(TAG, connected ? "connected via " + connectionName() : "keeping original link");
+        Diag.log("route", connected ? "connected via " + connectionName() : "keeping original link");
         lastMessage = connected || checkingInternet ? "" : "Using " + connectionName() + ".";
         ensure(want, true);
         ensure(wantNext, false);
@@ -1861,6 +1872,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 talk.reset(source);
                 pendingFail = null;
                 boolean restored = reconnecting();
+                Diag.log("join", (restored ? "reconnected " : "joined ") + connectionName());
                 finishRecovery();
                 session = guest.session();
                 if (joinedRoom != null && session.bluetoothPort > 0) joinedRoom.psm = session.bluetoothPort;
@@ -1892,6 +1904,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> {
                 int attempt = offer.integer("attempt");
                 if (role != JOINED || !checkingInternet || attempt != upgradeAttempt || guestUdp == null) return;
+                Diag.log("route", "trying direct internet upgrade");
                 Udp u = guestUdp;
                 connections.execute(() -> {
                     boolean ok = false;
@@ -1904,6 +1917,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         }
                     } catch (IllegalArgumentException | InterruptedException ignored) { }
                     boolean connected = ok;
+                    Diag.log("route", connected ? "internet upgraded" : "internet probe or upgrade failed");
                     main.post(() -> {
                         if (guest == source && checkingInternet && attempt == upgradeAttempt)
                             finishInternet(source, connected);
@@ -2235,6 +2249,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.postDelayed(() -> checkSpeaker(request, remaining - 1), 16);
     }
 
+    private long nextSyncLog;
+
     private void follow() {
         if (role != JOINED || guest == null) return;
         if (guestWarming != 0) {
@@ -2307,6 +2323,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         errs[errN++ % errs.length] = (int) ((mediaPosUs(now) / 1000) - targetMs);   // positive = this phone is ahead
         int err = median(errs, Math.min(errN, errs.length));      // one odd reading must not start a correction
         errMs = err;
+        if (now >= nextSyncLog) {
+            nextSyncLog = now + 10_000_000_000L;
+            Diag.log("sync", "offset ms=" + err + " speed=" + speed + " route=" + connectionName());
+        }
         int a = Math.abs(err);
         // After a handover, compare three fresh positions. Correct a confirmed
         // gap promptly, but let an aligned speaker keep playing without a skip.

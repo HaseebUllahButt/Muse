@@ -22,6 +22,13 @@ public interface Link {
     /** True for slow links (Bluetooth): ask for small song copies. */
     default boolean slow() { return false; }
 
+    default String route() {
+        if (slow()) return "Bluetooth";
+        if (invited()) return "Relay".equals(peer()) ? "relay" : "WebRTC";
+        if (internet()) return "internet";
+        return "Wi-Fi";
+    }
+
     /** Opens a new link to the same place, for file transfers. */
     interface Dialer {
         Link dial() throws IOException;
@@ -31,6 +38,9 @@ public interface Link {
     /** A Wi-Fi (TCP) link. */
     final class Tcp implements Link {
         public final Socket socket;
+        @Override public String route() {
+            return socket.getInetAddress().getHostAddress().startsWith("192.168.49.") ? "Wi-Fi Direct" : "Wi-Fi";
+        }
         public Tcp(Socket s) throws IOException { socket = s; s.setTcpNoDelay(true); s.setKeepAlive(true); }
         @Override public InputStream input() throws IOException { return socket.getInputStream(); }
         @Override public OutputStream output() throws IOException { return socket.getOutputStream(); }

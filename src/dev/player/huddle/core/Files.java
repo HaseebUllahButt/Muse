@@ -38,6 +38,8 @@ public final class Files {
         private final CountDownLatch finished = new CountDownLatch(1);
         private FutureTask<Void> sender;
         private long size = -1;
+        private volatile long sent;
+        private volatile boolean cancelled;
 
         private Stream(Conn conn) { this.conn = conn; }
 
@@ -51,7 +53,6 @@ public final class Files {
                     if (!conn.sendNow(new Msg("chunks").put("estimate", estimate))) throw new IOException("Link closed");
                     DataOutputStream out = new DataOutputStream(conn.output());
                     byte[] buf = new byte[conn.link.slow() ? 8192 : BLOCK];
-                    long sent = 0;
                     while (!cancelled.getAsBoolean()) {
                         boolean done = finished.getCount() == 0;
                         int n = in.read(buf);
@@ -68,6 +69,7 @@ public final class Files {
                             return null;
                         } else finished.await(20, TimeUnit.MILLISECONDS);
                     }
+                    this.cancelled = true;
                     throw new IOException("Song cancelled");
                 } catch (Exception e) {
                     conn.close();
@@ -90,6 +92,10 @@ public final class Files {
 
     /** Answers one "get" request. Only songs in the session are ever sent. */
     static void serve(Conn c, Msg get, Source src) {
+        long start = System.nanoTime(), sent = 0;
+        String outcome = "missing";
+        String route = c.link.route();
+        Diag.log("transfer", "send start " + route);
         active.incrementAndGet();
         Stream stream = get.bool("chunks") && OpusFile.audio(get.str("what")) && src instanceof StreamingSource
                 ? new Stream(c) : null;
@@ -99,33 +105,38 @@ public final class Files {
             if (stream != null && stream.sender != null) {
                 stream.finish(f);
                 c.link.endOutput();
+                outcome = "done";
                 c.input().read();
                 return;
             }
             if (f == null || !f.isFile() || (OpusFile.audio(get.str("what")) && !OpusFile.hasHeader(f))) { c.sendNow(new Msg("nofile")); return; }
             long size = f.length();
             c.sendNow(new Msg("file").put("size", size));
-            if (c.link.slow()) System.err.println("huddle serve: head sent, " + size + " bytes to go");
             OutputStream out = c.output();
             byte[] buf = new byte[64 * 1024];
-            long sent = 0, told = 0;
             try (InputStream in = new FileInputStream(f)) {
                 int n;
                 while ((n = in.read(buf, 0, c.link.slow() ? 8192 : buf.length)) > 0) {
                     out.write(buf, 0, n);
                     if (c.link.slow()) out.flush();
                     sent += n;
-                    if (c.link.slow() && sent - told >= 512 * 1024) { System.err.println("huddle serve: " + sent / 1024 + " KB written"); told = sent; }
                 }
             }
             out.flush();
             c.link.endOutput();
+            outcome = "done";
             c.input().read();                   // wait for the other side to close
         } catch (IOException e) {
-            System.err.println("huddle serve: " + e);
+            outcome = "failed " + e.getClass().getSimpleName();
         } finally {
             active.decrementAndGet();
             if (stream != null) stream.finished.countDown();
+            if (stream != null && stream.sender != null) {
+                sent = stream.sent;
+                if (stream.cancelled) outcome = "cancelled";
+            }
+            Diag.log("transfer", "send " + outcome + " " + route + " bytes=" + sent
+                    + " ms=" + (System.nanoTime() - start) / 1_000_000);
             c.close();
         }
     }
@@ -159,10 +170,14 @@ public final class Files {
         active.incrementAndGet();
         File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
+        long start = System.nanoTime(), done = 0;
+        String route = "dial", outcome = "failed";
         final AtomicLong lastByte = new AtomicLong();
         Thread watch = null;
         try {
             l = upload == null ? dialer.dial() : upload.link;
+            route = l.route();
+            Diag.log("transfer", "receive start " + route);
             // Either phone may be encoding. Give it time before the first byte only.
             boolean audio = OpusFile.audio(what);
             lastByte.set(System.nanoTime() + (audio ? (OpusFile.PREPARE_MS - 30_000L) * 1_000_000L : 0));
@@ -181,14 +196,13 @@ public final class Files {
             if (cancelled.getAsBoolean()) return false;
             if (upload == null) c.sendNow(new Msg("get").put("chunks", audio).put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
-            if (l.slow()) System.err.println("huddle fetch: head " + head);
             boolean chunks = audio && "chunks".equals(head.type);
-            if (!chunks && !"file".equals(head.type)) return false;
+            if (!chunks && !"file".equals(head.type)) { outcome = "missing"; return false; }
             if (!chunks) {
                 lastByte.set(System.nanoTime());
                 if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
             }
-            long size = head.lng(chunks ? "estimate" : "size"), done = 0, lastTell = 0;
+            long size = head.lng(chunks ? "estimate" : "size"), lastTell = 0;
             DataInputStream in = new DataInputStream(c.input());
             byte[] buf = new byte[64 * 1024];
             try (OutputStream out = new FileOutputStream(part)) {
@@ -216,8 +230,15 @@ public final class Files {
             if (done != size || (audio && !OpusFile.hasHeader(part))) return false;
             if (cancelled.getAsBoolean() || !part.renameTo(dest)) return false;
             if (p != null) p.on(size, size);
+            outcome = "done";
             return true;
+        } catch (IOException e) {
+            outcome = "failed " + e.getClass().getSimpleName();
+            throw e;
         } finally {
+            if (!"done".equals(outcome) && cancelled.getAsBoolean()) outcome = "cancelled";
+            Diag.log("transfer", "receive " + outcome + " " + route + " bytes=" + done
+                    + " ms=" + (System.nanoTime() - start) / 1_000_000);
             active.decrementAndGet();
             if (watch != null) watch.interrupt();
             if (l != null) l.close();

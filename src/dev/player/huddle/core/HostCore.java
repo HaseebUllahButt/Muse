@@ -143,6 +143,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         for (Member m : missing.values()) {
             if (now - m.disconnectedAt >= 15_000_000_000L && missing.remove(m.id, m)) {
                 lost.add(m.id);
+                Diag.log("member", "rejoin timed out on " + m.conn.link.route());
                 changed = true;
             }
         }
@@ -296,6 +297,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public synchronized void allow(Member m) {
         if (!waiting.remove(m) || m.conn.isClosed()) return;
         members.add(m);
+        Diag.log("member", "approved on " + m.conn.link.route() + " listeners=" + members.size());
         missing.remove(m.id);
         lost.remove(m.id);
         if (hidden) tickets.put(m.id, m.token);
@@ -315,6 +317,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     /** Turns a waiting phone away. */
     public void deny(Member m) {
+        Diag.log("join", "denied");
         waiting.remove(m);
         m.conn.sendAndClose(new Msg("bye").put("why", "denied"));
         events.onMembersChanged();
@@ -328,6 +331,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     private void end(Member m, String why) {
+        Diag.log("member", why + " on " + m.conn.link.route());
         synchronized (m) {
             if (m.standby != null) m.standby.close();
             m.conn.sendAndClose(new Msg("bye").put("why", why));
@@ -350,6 +354,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 retired = m.standby;
                 m.standbyUpgrade = m.hotspot;
                 m.standby = m.conn;
+                Diag.log("route", "member upgraded " + m.conn.link.route() + " to " + c.link.route());
                 m.conn = c;
                 m.hotspot = true;
                 m.lan = upgrade.bool("lan");
@@ -423,6 +428,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 if (p != null) p.on(done, total);
             }, cancelled);
         } catch (Exception e) {
+            Diag.log("transfer", "upload request " + (cancelled.getAsBoolean() ? "cancelled" : e.getClass().getSimpleName()));
             return false;
         } finally {
             requests.remove(id);
@@ -455,6 +461,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     @Override public synchronized void onHello(Conn c, Msg hello) {
+        Diag.log("join", "request on " + c.link.route() + " rejoin=" + hello.has("resume"));
         // A router may have assigned this address to a different Huddle.
         if (hello.has("rid") && !roomId.equals(hello.str("rid"))) { c.close(); return; }
         if (hello.integer("v") != VERSION) {
@@ -613,6 +620,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     // Caller holds the member lock. Switch before closing the old link so its
     // close callback cannot remove a member who already has a working route.
     private void restore(Member m) {
+        Diag.log("route", m.conn.link.route() + " dropped, restored " + m.standby.link.route());
         m.conn = m.standby;
         m.standby = null;
         m.activeUpgrade = null;
@@ -640,6 +648,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             missing.put(m.id, m);
         }
         if (members.remove(m)) {
+            Diag.log("member", (m.left ? "left " : "lost ") + c.link.route() + " listeners=" + members.size());
             cancelTransfers(m);
             sendMembers();
         }

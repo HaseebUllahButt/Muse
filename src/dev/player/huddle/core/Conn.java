@@ -69,7 +69,7 @@ public final class Conn {
                     handler.onMsg(this, m);
                 }
             } catch (IOException e) {
-                // link ended
+                if (!closed) Diag.log("link", link.route() + " read stopped " + e.getClass().getSimpleName());
             } finally {
                 close();
             }
@@ -100,7 +100,7 @@ public final class Conn {
                     long now = System.nanoTime();
                     for (Conn c : watched) {
                         if (c.closed) watched.remove(c);
-                        else if (now - c.lastIn > c.idleNs) { watched.remove(c); c.link.abort(); c.close(); }
+                        else if (now - c.lastIn > c.idleNs) { watched.remove(c); Diag.log("link", c.link.route() + " idle timeout"); c.link.abort(); c.close(); }
                     }
                 }
             }, "huddle-idle");
@@ -178,6 +178,7 @@ public final class Conn {
                 sending = false;
             }
         } catch (InterruptedException | IOException e) {
+            if (!closed) Diag.log("link", link.route() + " write stopped " + e.getClass().getSimpleName());
             close();
         }
     }
