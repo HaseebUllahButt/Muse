@@ -47,7 +47,7 @@ public final class VoiceMix {
     }
     private final LinkedHashMap<Integer, Talker> active = new LinkedHashMap<>();
     private final int[] sum = new int[Voice.SAMPLES];
-    private int underruns, dropped, frames, longest;
+    private int underruns, dropped, frames, longest, slow;
 
     public synchronized void offer(int id, String name, short[] pcm, long nowMs) { offer(id, name, pcm, nowMs, false); }
 
@@ -60,6 +60,7 @@ public final class VoiceMix {
             t.gap = gaps.getOrDefault(id, 0);
         } else {
             long since = nowMs - t.last;
+            if (since > 100) slow++;
             t.run = since < FRAME_MS / 2 ? t.run + 1 : 1;
             // Forget an old long gap slowly: 1 ms per frame, so about 8 s of steady speech for 400 ms.
             // A burst of n frames at once means the link was quiet for about n frames before it,
@@ -118,8 +119,9 @@ public final class VoiceMix {
         return active.size() == 1 ? first : first + " +" + (active.size() - 1);
     }
 
-    /** Counts for the log: frames played, gaps waited for, frames dropped to cut delay, longest link gap. */
+    /** Counts for the log: frames played, gaps waited for, frames dropped to cut delay, longest link gap
+     * and how many waits between frames were over 100 ms. */
     public synchronized String stats() {
-        return "played=" + frames + " gaps=" + underruns + " dropped=" + dropped + " longestGap=" + longest + " ms";
+        return "played=" + frames + " gaps=" + underruns + " dropped=" + dropped + " longestGap=" + longest + " ms slowGaps=" + slow;
     }
 }
