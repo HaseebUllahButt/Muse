@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.huddle.core.Diag;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -58,6 +59,7 @@ public final class Discovery {
         byte[] udpSecret;
         public int port;
         long seen; // Bluetooth and Direct sightings only
+        boolean visible;
         private WifiListing wifi;
         /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
         android.bluetooth.BluetoothDevice dev;
@@ -247,9 +249,13 @@ public final class Discovery {
     public List<Room> rooms() {
         long now = System.currentTimeMillis();
         ArrayList<Room> out = new ArrayList<>();
-        for (Room r : rooms.values())
-            if ((r.host != null || now - r.seen < (r.dev == null ? 20_000 : 5500) || r.dev != null && ble.linkedTo(r.dev))
-                    && !r.rid.equals(ownRid)) out.add(r);
+        for (Room r : rooms.values()) {
+            boolean visible = (r.host != null || now - r.seen < (r.dev == null ? 20_000 : 5500)
+                    || r.dev != null && ble.linkedTo(r.dev)) && !r.rid.equals(ownRid);
+            if (r.visible != visible) Diag.log("discovery", visible ? "in range " + r.how() : "lost nearby Huddle");
+            r.visible = visible;
+            if (visible) out.add(r);
+        }
         return out;
     }
 
@@ -286,7 +292,7 @@ public final class Discovery {
         nsdFind = new NsdManager.DiscoveryListener() {
             @Override public void onDiscoveryStarted(String t) { }
             @Override public void onDiscoveryStopped(String t) { }
-            @Override public void onStartDiscoveryFailed(String t, int e) { Log.w(TAG, "nsd find failed " + e); }
+            @Override public void onStartDiscoveryFailed(String t, int e) { Diag.log("discovery", "Wi-Fi search failed " + e); }
             @Override public void onStopDiscoveryFailed(String t, int e) { }
             @Override public void onServiceFound(NsdServiceInfo s) { main.post(() -> { if (this == nsdFind) resolve(s); }); }
             @Override public void onServiceLost(NsdServiceInfo s) {
@@ -315,7 +321,7 @@ public final class Discovery {
             if (dev.equals(r.dev)) return; // room() already refreshed its last sighting
             if (!recovering) rooms.values().removeIf(old -> old != r && dev.equals(old.dev) && old.host == null);
             if (r.dev == null) {
-                Log.i(TAG, "found " + name + " over Bluetooth");
+                Diag.log("discovery", "found over Bluetooth");
                 if (!recovering && r.host == null) ble.prepare(dev);
             }
             if (r.name == null) r.name = name;
@@ -383,6 +389,7 @@ public final class Discovery {
         if (listing == null || recovering) return;
         Room r = rooms.get(listing.rid);
         if (r != null && r.wifi == listing) {
+            Diag.log("discovery", "lost shared Wi-Fi");
             r.wifi = null;
             r.host = null;
             changed.run();
@@ -404,6 +411,7 @@ public final class Discovery {
                 Room r = rooms.computeIfAbsent(listing.rid, Room::new);
                 String name = text(si.getAttributes().get("n"));
                 r.name = name.isEmpty() ? si.getServiceName() : name;
+                if (r.host == null) Diag.log("discovery", "verified shared Wi-Fi");
                 r.wifi = listing;
                 r.host = si.getHost().getHostAddress();
                 r.port = si.getPort();
@@ -475,7 +483,7 @@ public final class Discovery {
                     String rid = txt.get("rid");
                     if (!scanning || recovering || rid == null || !domain.contains("_huddle")) return;
                     Room r = room(rid);
-                    if (r.name == null) Log.i(TAG, "found " + txt.get("n") + " over Wi-Fi Direct");
+                    if (r.name == null) Diag.log("discovery", "found over Wi-Fi Direct");
                     if (r.name == null) r.name = txt.get("n");
                     try { r.port = r.host == null ? Integer.parseInt(txt.get("p")) : r.port; } catch (Exception ignored) { }
                     changed.run();
@@ -490,7 +498,7 @@ public final class Discovery {
             p2p.discoverPeers(ch, null);                 // some phones answer room searches only while searching for phones
             p2p.discoverServices(ch, new WifiP2pManager.ActionListener() {
                 @Override public void onSuccess() { }
-                @Override public void onFailure(int r) { Log.w(TAG, "direct search failed " + r); }
+                @Override public void onFailure(int r) { Diag.log("direct", "search failed " + r); }
             });
         } catch (Exception e) { Log.w(TAG, "p2p find", e); }
     }
@@ -687,7 +695,7 @@ public final class Discovery {
                     && group.getClientList().isEmpty()) {
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                     public void onSuccess() { createGroup(rid, ssid, pass, freq, true); }
-                    public void onFailure(int error) { Log.w(TAG, "old group still busy"); }
+                    public void onFailure(int error) { Diag.log("direct", "remove failed " + error); }
                 });
             } else if (starting && !group.isGroupOwner() && !directJoined && group.getNetworkName() != null
                     && group.getNetworkName().startsWith("DIRECT-hd-")) {
@@ -698,7 +706,7 @@ public final class Discovery {
                 Log.i(TAG, "leaving an old Huddle group to host");
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                     public void onSuccess() { main.postDelayed(() -> createGroup(rid, ssid, pass, freq, true), 400); }
-                    public void onFailure(int error) { Log.w(TAG, "old group still busy"); }
+                    public void onFailure(int error) { Diag.log("direct", "remove failed " + error); }
                 });
             }
         });
@@ -722,17 +730,18 @@ public final class Discovery {
         };
         p2p.createGroup(ch, b.build(), new WifiP2pManager.ActionListener() {
             @Override public void onSuccess() {
+                Diag.log("direct", "create accepted requested MHz=" + freq);
                 if (attempt != groupAttempt) return;
                 main.postDelayed(() -> checkGroup(attempt, ssid, pass, 0, retry), 600);
             }
             @Override public void onFailure(int reason) {
                 if (attempt != groupAttempt) return;
+                Diag.log("direct", "create failed " + reason + " requested MHz=" + freq);
                 if (reason == WifiP2pManager.BUSY) {
                     // Android can report BUSY even while the requested group is coming up.
                     checkGroup(attempt, ssid, pass, 5, retry);
                     return;
                 }
-                Log.w(TAG, "Direct group unavailable " + reason);
                 retry.run();
             }
         });
@@ -746,7 +755,7 @@ public final class Discovery {
             if (group == null) {
                 if (tries < 7) main.postDelayed(() -> checkGroup(attempt, ssid, pass, tries + 1, retry), 600);
                 else {
-                    Log.w(TAG, "Direct group did not form");
+                    Diag.log("direct", "group did not form");
                     p2p.cancelConnect(ch, null);
                     retry.run();
                 }
@@ -758,7 +767,7 @@ public final class Discovery {
             groupPass = pass;
             groupFreq = group.getFrequency();
             directDetails.update(ssid, pass, groupFreq);
-            Log.i(TAG, "Direct group ready on " + groupFreq + " MHz");
+            Diag.log("direct", "group ready on " + groupFreq + " MHz");
             advertiseDirect();
         });
     }
@@ -804,7 +813,7 @@ public final class Discovery {
             directDetails.update(null, null, 0);
             p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
                 @Override public void onSuccess() { main.postDelayed(ready, 450); }
-                @Override public void onFailure(int reason) { ready.run(); }
+                @Override public void onFailure(int reason) { Diag.log("direct", "remove failed " + reason); ready.run(); }
             });
         });
     }
@@ -900,6 +909,7 @@ public final class Discovery {
             waitingDirect = null;
             if (ok) directAttempt++;
             else disconnectDirect();
+            Diag.log("direct", ok ? "joined" : "join failed or timed out");
             listener.done(ip, ok);
         };
         main.postDelayed(() -> finish.done(null, false), DIRECT_MS);
@@ -917,7 +927,7 @@ public final class Discovery {
                     @Override public void onSuccess() {
                         main.postDelayed(() -> joinGroup(r, finish, attempt, true), 400);
                     }
-                    @Override public void onFailure(int reason) { finish.done(null, false); }
+                    @Override public void onFailure(int reason) { Diag.log("direct", "remove failed " + reason); finish.done(null, false); }
                 });
             } else finish.done(null, false);
         });
@@ -935,7 +945,7 @@ public final class Discovery {
             if (attempt != directAttempt || scan != scanAttempt) return;
             scanAttempt++;
             if (!first || ch == null) { cb.done(null, false); return; }
-            Log.i(TAG, "Retrying Direct on all channels");
+            Diag.log("direct", "retry all channels");
             p2p.cancelConnect(ch, null);
             main.postDelayed(() -> joinGroup(r, cb, attempt, false), 450);
         };
@@ -953,11 +963,12 @@ public final class Discovery {
         try {
             WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(r.ssid).setPassphrase(r.pass);
             if (pinned) b.setGroupOperatingFrequency(r.freq);
+            Diag.log("direct", "join requested MHz=" + (pinned ? r.freq : 0));
             p2p.connect(ch, b.build(), new WifiP2pManager.ActionListener() {
-                @Override public void onSuccess() { waitForLink(r, cb, attempt, scan); }
-                @Override public void onFailure(int reason) { failed.run(); }
+                @Override public void onSuccess() { Diag.log("direct", "join accepted"); waitForLink(r, cb, attempt, scan); }
+                @Override public void onFailure(int reason) { Diag.log("direct", "join failed " + reason); failed.run(); }
             });
-        } catch (IllegalArgumentException | SecurityException e) { failed.run(); }
+        } catch (IllegalArgumentException | SecurityException e) { Diag.log("direct", e.getClass().getSimpleName()); failed.run(); }
     }
 
     @SuppressLint("MissingPermission")
@@ -980,6 +991,7 @@ public final class Discovery {
                     main.post(() -> {
                         if (attempt != directAttempt || scan != scanAttempt) return;
                         if (local == null) { again.run(); return; }
+                        Diag.log("direct", "address ready MHz=" + group.getFrequency());
                         cb.done(reverseClient ? local : info.groupOwnerAddress.getHostAddress(), true);
                     });
                 });
@@ -1037,6 +1049,7 @@ public final class Discovery {
         if (pinned) config.setGroupOperatingFrequency(freq);
         p2p.createGroup(ch, config.build(), new WifiP2pManager.ActionListener() {
             @Override public void onFailure(int error) {
+                Diag.log("direct", "reverse group failed " + error + " requested MHz=" + freq);
                 if (pinned) main.postDelayed(() -> createReverseGroup(r, attempt, 0, finish), 400);
                 else finish.accept(null);
             }
@@ -1053,6 +1066,7 @@ public final class Discovery {
             if (attempt != directAttempt) return;
             if (group != null && ch != null && group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
                 r.freq = group.getFrequency();
+                Diag.log("direct", "reverse group ready MHz=" + r.freq);
                 p2p.requestConnectionInfo(ch, info -> {
                     if (attempt != directAttempt) return;
                     if (info == null || !info.isGroupOwner || info.groupOwnerAddress == null) {

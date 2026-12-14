@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.huddle.core.Diag;
 import android.content.Context;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.Link;
@@ -99,6 +100,7 @@ final class RemotePeer implements PeerConnection.Observer {
     }
 
     @Override public void onIceConnectionChange(PeerConnection.IceConnectionState s) {
+        Diag.log("WebRTC", "connection " + s);
         if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) close();
     }
     @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {

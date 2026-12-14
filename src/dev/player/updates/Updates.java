@@ -1,5 +1,6 @@
 package dev.player.updates;
 
+import dev.player.huddle.core.Diag;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Notification;
@@ -156,8 +157,10 @@ public final class Updates {
             try {
                 long elapsed = System.currentTimeMillis() - prefs.getLong(CHECKED, 0);
                 if (manual == null && (!prefs.getBoolean(AUTO, true) || (elapsed >= 0 && elapsed < DAY / 2))) return;
+                Diag.log("update", manual == null ? "scheduled check" : "manual check");
                 String tag = fetch();
                 boolean newer = Release.code(tag) > installed(c);
+                Diag.log("update", newer ? "available" : "current");
                 prefs.edit().putLong(CHECKED, System.currentTimeMillis()).putString(LATEST, tag).apply();
                 main.post(() -> {
                     if (manual != null && !manual.isFinishing() && !manual.isDestroyed()) {
@@ -168,7 +171,7 @@ public final class Updates {
                     }
                 });
             } catch (Exception e) {
-                android.util.Log.w("MuseUpdates", "Update check failed", e);
+                Diag.log("update", "failed " + e.getClass().getSimpleName());
                 if (manual != null) main.post(() -> {
                     if (manual.isFinishing() || manual.isDestroyed()) return;
                     new AlertDialog.Builder(manual, android.R.style.Theme_Material_Dialog_Alert)

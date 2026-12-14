@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.huddle.core.Diag;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.net.ConnectivityManager;
@@ -97,20 +98,21 @@ final class Hotspot {
         pending.add(result);
         if (starting != null) return;
         int id = ++generation;
+        Diag.log("hotspot", "start requested");
         starting = new WifiManager.LocalOnlyHotspotCallback() {
             @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
                 if (generation != id || starting != this) { WIFI.execute(r::close); return; }
                 reservation = r;
                 starting = null;
-                Log.i(TAG, "local hotspot ready");
+                Diag.log("hotspot", "local hotspot ready");
                 complete(r.getSoftApConfiguration());
             }
             @Override public void onStopped() {
-                if (generation == id) { reservation = null; starting = null; Log.i(TAG, "hotspot stopped"); }
+                if (generation == id) { reservation = null; starting = null; Diag.log("hotspot", "hotspot stopped"); }
             }
             @Override public void onFailed(int reason) {
                 if (generation != id || starting != this) return;
-                Log.w(TAG, "hotspot unavailable " + reason);
+                Diag.log("hotspot", "hotspot unavailable " + reason);
                 starting = null;
                 complete(null);
             }
@@ -120,7 +122,7 @@ final class Hotspot {
         WIFI.execute(() -> {
             try { wifi.startLocalOnlyHotspot(callback, main); }
             catch (RuntimeException e) {
-                Log.w(TAG, "Hotspot request rejected: " + e.getClass().getSimpleName());
+                Diag.log("hotspot", "Hotspot request rejected: " + e.getClass().getSimpleName());
                 main.post(() -> callback.onFailed(-2));
             }
         });
@@ -149,9 +151,10 @@ final class Hotspot {
                     return;
                 }
             }
-            @Override public void onLost(Network network) { onUnavailable(); }
+            @Override public void onLost(Network network) { Diag.log("hotspot", "network lost"); onUnavailable(); }
             @Override public void onUnavailable() {
                 if (joining != this) return;
+                Diag.log("hotspot", "network unavailable");
                 if (!connected) member.offerHotspot(null, null, 0, false);
                 releaseNetwork();
             }
@@ -226,6 +229,7 @@ final class Hotspot {
                 };
                 work.execute(() -> {
                     boolean ok = guest.upgrade(path, ticket);
+                    Diag.log("hotspot", ok ? "upgraded" : "upgrade failed");
                     main.post(() -> {
                         if (joining != this) { if (ok) guest.hotspotLost(); return; }
                         connected = attached = ok;
@@ -234,9 +238,10 @@ final class Hotspot {
                     });
                 });
             }
-            @Override public void onLost(Network network) { onUnavailable(); }
+            @Override public void onLost(Network network) { Diag.log("hotspot", "network lost"); onUnavailable(); }
             @Override public void onUnavailable() {
                 if (joining != this) return;
+                Diag.log("hotspot", "network unavailable");
                 releaseNetwork();
                 if (attached) guest.hotspotLost();
                 else result.accept(false);
@@ -247,6 +252,7 @@ final class Hotspot {
 
     @SuppressLint("MissingPermission")
     private void requestNetwork(Msg offer) {
+        Diag.log("hotspot", "join requested");
         ConnectivityManager.NetworkCallback callback = joining;
         try {
             WifiNetworkSpecifier.Builder spec = new WifiNetworkSpecifier.Builder().setSsid(offer.str("ssid"));

@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.huddle.core.Diag;
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
@@ -308,7 +309,7 @@ final class BleLink {
                 });
             }
             @Override public void onScanFailed(int code) {
-                Log.w(TAG, "scan failed " + code);
+                Diag.log("Bluetooth", "scan failed " + code);
                 main.post(() -> {
                     if (this != scanCb || code == SCAN_FAILED_ALREADY_STARTED) return;
                     scanCb = null;
@@ -575,7 +576,7 @@ final class BleLink {
                 main.post(() -> { if (advCb == this) { advFailures = 0; worked(); } });
             }
             @Override public void onStartFailure(int code) {
-                Log.w(TAG, "Bluetooth signal failed " + code);
+                Diag.log("Bluetooth", "signal failed " + code);
                 main.post(() -> {
                     if (advCb != this || code == ADVERTISE_FAILED_ALREADY_STARTED) return;
                     dropSignal();

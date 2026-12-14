@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.huddle.core.Diag;
 import android.content.Context;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.Link;
@@ -129,10 +130,11 @@ final class RemoteInvite implements Link.Dialer {
             if (closed) return;
             try { post("create", new JSONObject()); }
             catch (Exception e) {
-                android.util.Log.w("Huddle", "Invite creation failed: " + e.getClass().getSimpleName());
+                Diag.log("invite", "creation failed " + e.getClass().getSimpleName());
                 done.accept(null);
                 return;
             }
+            Diag.log("invite", "created");
             mailbox.set(true);
             if (closed) { removeMailbox(); return; }
             done.accept(PREFIX + key);
@@ -171,6 +173,7 @@ final class RemoteInvite implements Link.Dialer {
         if (closed || expired) throw new IOException("Invite closed");
         if (peer != null) { peer.close(); peer = null; }
         if (relay != null) relay.close();
+        Diag.log("route", "opening relay");
         RemoteRelay next = new RemoteRelay(host, bytes(key), base+"pipe", token, id);
         relay = next;
         if (closed) { next.close(); throw new IOException("Cancelled"); }
@@ -189,10 +192,12 @@ final class RemoteInvite implements Link.Dialer {
         if (closed || expired) throw new IOException("Expired");
         RemotePeer p = null;
         try {
+            Diag.log("route", "trying WebRTC");
             p = createPeer();
             p.remote(exchange(random(),p.local()));
             try { return p.control(); }
             catch (IOException blocked) {
+                Diag.log("route", "WebRTC unavailable, trying relay");
                 p.close();
                 if (closed || expired) throw blocked;
                 String id = random();
@@ -201,6 +206,7 @@ final class RemoteInvite implements Link.Dialer {
             }
         } catch (Exception | LinkageError e) {
             if (p != null) p.close();
+            Diag.log("route", "remote join failed " + e.getClass().getSimpleName());
             throw new IOException("Cannot reach this Huddle", e);
         }
     }
