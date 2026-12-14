@@ -2658,13 +2658,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
     }
 
-    /** Keep the same logcat format for the two-phone test scripts. */
+    /** Logcat gets sync numbers once a second for the two-phone test scripts. The log file gets one line per 10 s. */
     void logSync() {
-        long now = System.nanoTime();
-        if (role != JOINED || guest == null || now < nextSyncLog) return;
-        nextSyncLog = now + 10_000_000_000L;
+        if (role != JOINED || guest == null) return;
         String summary = "err " + errMs + " ms, speed " + speed + ", clock " + clockText() + ", inSync " + inSync;
         Log.i(TAG, summary);
+        long now = System.nanoTime();
+        if (now < nextSyncLog) return;
+        nextSyncLog = now + 10_000_000_000L;
         Diag.log("sync", summary + " route=" + connectionName());
     }
 }
