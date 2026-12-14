@@ -542,7 +542,7 @@ public final class Player implements Engine.Callback {
     /** Start on a common clock, with time to fill the speaker buffer. */
     public boolean syncStartAt(int position, long timeNs) {
         if (opening || !engine.exact() || !engine.hasSong() || (!playing && !requestFocus())) return false;
-        engine.startAt(Math.max(0, position), timeNs);
+        if (!engine.startAt(Math.max(0, position), timeNs)) return false;
         setPlaying(true);
         return true;
     }

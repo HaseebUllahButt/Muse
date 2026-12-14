@@ -155,19 +155,19 @@ final class PcmEngine {
     /** Exact jump: the feeder starts again at this sample. */
     void seekExact(int ms) { seekAt(ms, 0); }
 
-    void seekAt(int ms, long startNs) {
+    boolean seekAt(int ms, long startNs) {
         Feeder f = feeder;
-        if (f == null) return;
+        if (f == null) return false;
         // A newly loaded track already has an open decoder at zero. Start it
         // on the shared clock without opening the same file and decoder twice.
         if (ms == 0 && startNs > 0 && f.startUs == 0 && f.playNano == 0) {
             f.speed = 1f;
             f.startNs = startNs;
             if (f.written == 0) f.prefill();
-            return;
+            return true;
         }
         Feeder g = Feeder.open(this, cur, Math.max(0, ms) * 1000L);
-        if (g == null) return;
+        if (g == null) return false;
         g.next = nextSong;
         g.speed = startNs == 0 ? f.speed : 1f;
         g.startNs = startNs;
@@ -177,6 +177,7 @@ final class PcmEngine {
         applyVolume();
         g.start();
         if (wantPlay) g.play();
+        return true;
     }
 
     int speakerLeadMs() { return feeder == null ? 0 : feeder.leadMs; }

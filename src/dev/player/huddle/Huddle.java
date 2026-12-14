@@ -1371,13 +1371,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         startPosition = position;
         startAt = 0;
         long request = warming = System.nanoTime();
-        // Start both decoders at once. Opening a decoder can block for a large file.
-        host.prime(hostKey, position, request);
+        // Keep the guest playing if this phone cannot reopen the song for a jump.
         if (!player.syncStartAt(position, Long.MAX_VALUE)) {
             warming = 0;
             sendHostState();
             return false;
         }
+        host.prime(hostKey, position, request);
         // A network change can reset a listener's clock just before the first request.
         retryPrimeAt = request + 400_000_000L;
         releaseWhenReady(request);
@@ -2352,8 +2352,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         if (role == HOSTING && "seek".equals(cmd) && waitingSong != null) { player.syncSeek(arg); return true; }
         if (role == HOSTING && "seek".equals(cmd) && player.isPlaying() && waitingSong == null
-                && hostKey != null && host.hasListeners())
-            return schedule(Math.max(0, Math.min(arg, player.getDuration() - 500)));
+                && hostKey != null && host.hasListeners()) {
+            schedule(Math.max(0, Math.min(arg, player.getDuration() - 500)));
+            return true;
+        }
         if (role != JOINED || guest == null) return false;
         guest.sendCmd(cmd, arg);
         return true;
