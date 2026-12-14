@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
  * slowly, so delay stays bounded. Lost speakers expire even without a release message.
  */
 public final class VoiceMix {
-    private final int prebuffer, trim, capacity, timeout;
+    private final int prebuffer, trim, capacity, timeout, drain;
     public VoiceMix() { this(false); }
     public VoiceMix(boolean remote) {
         // Long-distance paths deliver frames in bursts. Do not ramp up the song between bursts.
@@ -18,6 +18,8 @@ public final class VoiceMix {
         trim = remote ? 15 : 6;
         capacity = remote ? 25 : 10;
         timeout = remote ? 700 : 350;
+        // No new frame for a few frame times: the speaker probably stopped. Play the rest now.
+        drain = remote ? 200 : 60;
     }
 
     private static final class Talker {
@@ -52,7 +54,8 @@ public final class VoiceMix {
         if (active.isEmpty()) return null;
         Arrays.fill(sum, 0);
         for (Talker t : active.values()) {
-            if (!t.flowing && t.frames.size() >= prebuffer) t.flowing = true;
+            if (!t.flowing && (t.frames.size() >= prebuffer
+                    || !t.frames.isEmpty() && nowMs - t.last > drain)) t.flowing = true;
             if (!t.flowing) continue;
             if (t.frames.size() > trim) { t.frames.removeFirst(); dropped++; }
             short[] frame = t.frames.pollFirst();

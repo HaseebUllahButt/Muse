@@ -2258,6 +2258,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // time, then release the first sample at the exact moment the host plays it.
     private static final int WARM_MS = 1000;
     private long selfWarm;
+    private boolean needStart;
     private String warmKey = "";
     private int warmPos;
 
@@ -2265,6 +2266,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         long now = System.nanoTime();
         speed = 1f;
         player.syncSpeed(1f);
+        needStart = false;
         int pos = Math.max(0, targetMs + leadMs);
         errN = 0;
         inSync = false;
@@ -2277,16 +2279,28 @@ public final class Huddle implements Player.Listener, Player.Remote {
         long started = now;
         main.post(new Runnable() {
             @Override public void run() {
-                if (selfWarm != started || role != JOINED || guest == null) return;
+                if (selfWarm != started) return;
+                if (role != JOINED || guest == null) { selfWarm = 0; return; }
                 long t = System.nanoTime();
-                if (!player.speakerReady() && t - started < 1_500_000_000L) { main.postDelayed(this, 16); return; }
+                // A network change resets the clock. Never schedule with an empty clock.
+                boolean clock = guest.clock.ready();
+                if ((!player.speakerReady() || !clock) && t - started < 1_500_000_000L) { main.postDelayed(this, 16); return; }
+                if (!clock) {
+                    Diag.log("sync", "clock not ready after warm-up, start again when it is");
+                    selfWarm = 0;
+                    needStart = true;
+                    return;
+                }
                 // Host time when the content at warmPos plays there, then the same moment here.
                 long hostNs = stAt + ((warmPos - latency.extraMs()) * 1000L - stPos) * 1000L;
                 long when = guest.toLocal(hostNs);
                 if (when - t < 40_000_000L) {
                     Diag.log("sync", "warm-up took " + (t - started) / 1_000_000 + " ms, start again with more lead");
                     selfWarm = 0;
-                    if (leadMs < 3000) warmStart(warmKey, warmPos + (int) ((t - started) / 1_000_000), leadMs * 2);
+                    long hostNow = t + guest.clock.offsetNs();
+                    int target = (int) ((stPos + (hostNow - stAt) / 1000) / 1000) + latency.extraMs();
+                    if (leadMs < 3000) warmStart(warmKey, target, leadMs * 2);
+                    else needStart = true;
                     return;
                 }
                 selfWarm = 0;
@@ -2310,8 +2324,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (!haveState) return;
         long now = System.nanoTime();
         if (selfWarm != 0) {
-            if (stPlay && stKey.equals(warmKey) && want != null && want.key.equals(stKey)) return;
+            if (now - selfWarm < 4_000_000_000L && stPlay && stKey.equals(warmKey)
+                    && want != null && want.key.equals(stKey)) return;
             selfWarm = 0;                                 // the host paused or changed song while we warmed up
+            needStart = true;
         }
         if (stKey.isEmpty() || want == null || !want.key.equals(stKey)) { if (player.isPlaying()) player.syncPlay(false); return; }
         Song s = ready.get(stKey);
@@ -2340,7 +2356,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         if (!stPlay) { scheduledAt = 0; verifyPosition = false; }
         if (stPlay && !guest.clock.ready()) return;
-        if (stPlay && (changed || !player.isPlaying() || (stAt > hostNow + 100_000_000L && scheduledAt != stAt))) {
+        if (stPlay && (changed || needStart || !player.isPlaying() || (stAt > hostNow + 100_000_000L && scheduledAt != stAt))) {
             boolean planned = stAt > hostNow + 300_000_000L;
             if (!planned) { warmStart(stKey, targetMs, WARM_MS); return; }
             long when = guest.toLocal(stAt) - extra * 1_000_000L;

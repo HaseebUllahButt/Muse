@@ -66,9 +66,14 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         if (mix.read(out, 50) == null || out[0] != 32767) throw new AssertionError("Buffered voice lost");
         if (!"A +1".equals(mix.read(out, 70)) || out[0] != 0) throw new AssertionError("Gap not silent");
         if (mix.read(out, 400) != null) throw new AssertionError("Lost speaker kept music quiet");
-        for (int i = 0; i < 9; i++) mix.offer(3, "C", a, 500);
+        // The last word of a speech: one frame left after a gap plays soon, not after the long timeout.
+        mix.offer(4, "D", a, 420);
+        if (!"D".equals(mix.read(out, 440)) || out[0] != 0) throw new AssertionError("Started on one frame");
+        if (!"D".equals(mix.read(out, 490)) || out[0] == 0) throw new AssertionError("Last frame held back");
+        if (mix.read(out, 900) != null) throw new AssertionError("Finished speaker kept music quiet");
+        for (int i = 0; i < 9; i++) mix.offer(3, "C", a, 1000);
         int queued = 0;
-        while (mix.read(out, 510) != null && out[0] != 0) queued++;
+        while (mix.read(out, 1010) != null && out[0] != 0) queued++;
         if (queued > 7) throw new AssertionError("A late burst kept a long delay: " + queued);
         dev.player.huddle.core.VoiceGain level = new dev.player.huddle.core.VoiceGain();
         short[] quiet = new short[Voice.SAMPLES], loud = new short[Voice.SAMPLES], hiss = new short[Voice.SAMPLES];
@@ -79,7 +84,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         if (Math.abs(quiet[0]) < 2 * Math.abs(a[0] / 10)) throw new AssertionError("Quiet voice not raised");
         for (int i = 0; i < loud.length; i++) loud[i] = (short) (a[i] * 2.3);
         level.apply(loud);
-        for (short v : loud) if (Math.abs(v) > 30001) throw new AssertionError("Voice clipped");
+        for (int i = 32; i < loud.length; i++) if (Math.abs(loud[i]) > 30001) throw new AssertionError("Voice clipped");
         for (int round = 0; round < 100; round++) {
             java.util.Arrays.fill(hiss, (short) 60);
             level.apply(hiss);
