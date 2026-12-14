@@ -4,9 +4,10 @@
   "compatibility_date": "2026-06-01",
   "workers_dev": true,
   "preview_urls": false,
-  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Invite" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Invite"] }],
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Invite" }, { "name": "ARCHIVE", "class_name": "Archive" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Invite"] }, { "tag": "v2", "new_sqlite_classes": ["Archive"] }],
   "ratelimits": [
+    { "name": "UPLOAD", "namespace_id": "76803", "simple": { "limit": 6, "period": 60 } },
     { "name": "CREATE", "namespace_id": "76801", "simple": { "limit": 12, "period": 60 } },
     { "name": "CREDENTIAL", "namespace_id": "76802", "simple": { "limit": 6, "period": 60 } }
   ]

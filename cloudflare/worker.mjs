@@ -17,6 +17,7 @@ else document.getElementById('openApp').textContent='Missing invite link'</scrip
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (path === "/logs" || path.startsWith("/logs/")) return logs(req, env, path);
     if (path === "/.well-known/assetlinks.json") return json([{
       relation:["delegate_permission/common.handle_all_urls"],
       target:{namespace:"android_app",package_name:"dev.player",
@@ -172,4 +173,67 @@ export class Invite extends DurableObject {
 }
 function validPayload(data) {
   return typeof data === "string" && /^[a-zA-Z0-9_-]{40,30000}$/.test(data);
+}
+
+// One private archive index. Keep each blob below the SQLite row size limit.
+const lifetime = 14 * 86400000;
+const maxBytes = 2 * 1024 * 1024;
+async function logs(req, env, path) {
+  if (!env.MUSE_LOGS_KEY) return fail(503);
+  if (req.method === "POST" && path === "/logs") {
+    const size = Number(req.headers.get("content-length"));
+    if (!(size > 0 && size <= maxBytes) || req.headers.has("content-encoding")) return fail(413);
+    if (!(await env.UPLOAD.limit({key:req.headers.get("cf-connecting-ip") || "local"})).success) return fail(429);
+  } else if (req.method === "GET" && /^\/logs(\/[A-F0-9]{10})?$/.test(path)) {
+    const bytes = new TextEncoder();
+    const key = bytes.encode("Bearer " + env.MUSE_LOGS_KEY);
+    const given = bytes.encode(req.headers.get("authorization") || "");
+    if (key.length !== given.length || !crypto.subtle.timingSafeEqual(key, given)) return fail(403);
+  } else return fail(404);
+  return env.ARCHIVE.getByName("logs").fetch(req);
+}
+
+export class Archive extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS uploads(code TEXT PRIMARY KEY, created INTEGER, size INTEGER)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS parts(code TEXT, n INTEGER, data BLOB, PRIMARY KEY(code,n))");
+  }
+
+  async alarm() {
+    const before = Date.now() - lifetime;
+    this.sql.exec("DELETE FROM parts WHERE code IN (SELECT code FROM uploads WHERE created <= ?)", before);
+    this.sql.exec("DELETE FROM uploads WHERE created <= ?", before);
+    const next = this.sql.exec("SELECT MIN(created) AS t FROM uploads").one().t;
+    if (next != null) await this.ctx.storage.setAlarm(next + lifetime);
+  }
+
+  async fetch(req) {
+    if (req.method === "POST") {
+      const data = await req.arrayBuffer();
+      if (!data.byteLength || data.byteLength > maxBytes) return fail(413);
+      const code = crypto.randomUUID().replaceAll("-","").slice(0,10).toUpperCase();
+      const created = Date.now();
+      // Schedule deletion before accepting a new batch, even after an idle period.
+      if (await this.ctx.storage.getAlarm() == null) await this.ctx.storage.setAlarm(created + lifetime);
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("INSERT INTO uploads VALUES (?,?,?)", code, created, data.byteLength);
+        for (let n = 0; n < data.byteLength; n += 524288)
+          this.sql.exec("INSERT INTO parts VALUES (?,?,?)", code, n, data.slice(n,n+524288));
+      });
+      return json({code});
+    }
+    const code = new URL(req.url).pathname.split("/")[2];
+    const before = Date.now() - lifetime;
+    if (!code) return json(this.sql.exec(
+      "SELECT code,datetime(created/1000,'unixepoch') AS utc,size FROM uploads WHERE created > ? ORDER BY created DESC LIMIT 100",
+      before).toArray());
+    if (!this.sql.exec("SELECT 1 FROM uploads WHERE created > ? AND code = ?", before, code).toArray().length)
+      return fail(404);
+    const parts = this.sql.exec("SELECT data FROM parts WHERE code = ? ORDER BY n", code).toArray();
+    return new Response(new Blob(parts.map(row => row.data)), {headers:{
+      "content-type":"application/zip","cache-control":"no-store","x-content-type-options":"nosniff",
+      "content-disposition":'attachment; filename="Muse-'+code+'.zip"'}});
+  }
 }
