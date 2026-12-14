@@ -134,11 +134,17 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
     public List<Member> reconnecting() { return new java.util.ArrayList<>(missing.values()); }
 
+    private final java.util.Set<String> lost = ConcurrentHashMap.newKeySet();
+    public boolean hasLostMember() { return !missing.isEmpty() || !lost.isEmpty(); }
+
     /** A lost guest can rejoin. Do not keep playback waiting for a crashed phone forever. */
     public void expireMissing(long now) {
         boolean changed = false;
         for (Member m : missing.values()) {
-            if (now - m.disconnectedAt >= 15_000_000_000L && missing.remove(m.id, m)) changed = true;
+            if (now - m.disconnectedAt >= 15_000_000_000L && missing.remove(m.id, m)) {
+                lost.add(m.id);
+                changed = true;
+            }
         }
         if (changed) sendMembers();
     }
@@ -291,6 +297,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if (!waiting.remove(m) || m.conn.isClosed()) return;
         members.add(m);
         missing.remove(m.id);
+        lost.remove(m.id);
         if (hidden) tickets.put(m.id, m.token);
         participants.putIfAbsent(RoomGroup.tag(m.id), m.name);
         group = new RoomGroup(event, started, participants);

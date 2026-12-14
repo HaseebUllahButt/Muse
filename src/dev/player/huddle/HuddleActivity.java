@@ -1214,6 +1214,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         timing = text("", 14, GREY, false);
         updateTiming();
         pane.addView(timing);
+        pane.addView(button("Send logs", false, () -> {
+            dialog.dismiss();
+            LogReports.send(this);
+        }), matchWrap(0, 16, 0, 0));
         Song song = huddle.sessionSong();
         if (song != null && huddle.canSaveCurrent()) {
             pane.addView(button("Save this song", false, () -> {

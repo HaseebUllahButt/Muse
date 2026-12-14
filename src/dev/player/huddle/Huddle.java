@@ -23,6 +23,8 @@ import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.huddle.core.OpusFile;
+import dev.player.huddle.core.Diag;
+import dev.player.huddle.core.LogExchange;
 import dev.player.huddle.opus.Transcode;
 import dev.player.library.Library;
 import dev.player.library.Song;
@@ -181,6 +183,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return instance;
     }
 
+    static java.util.concurrent.CompletableFuture<LogExchange.Report> collectLogs() {
+        Huddle h = instance;
+        if (h != null && h.role == HOSTING && h.host != null) return h.host.collectLogs();
+        if (h != null && h.role == JOINED && h.guest != null) return h.guest.collectLogs();
+        return java.util.concurrent.CompletableFuture.completedFuture(new LogExchange.Report());
+    }
+
     public void addListener(Listener l) { if (!listeners.contains(l)) listeners.add(l); }
 
     public void removeListener(Listener l) { listeners.remove(l); }
@@ -201,7 +210,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     String failedTitle() { return failedTitle; }
 
+    private boolean reportFailure;
+
     private void transferFailed(String title, Runnable retry) {
+        reportFailure = true;
         lastMessage = "";
         failedTitle = title;
         retryTransfer = retry;
@@ -663,6 +675,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         guest = null;
         waitCode = -1;
         boolean wasIn = reconnecting();
+        if (wasIn) reportFailure = true;
         endGuest();
         if (wasIn) player.syncPlay(false);
         role = IDLE;
@@ -850,6 +863,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Ends hosting or leaves the session. */
     public void leave() {
         talk.reset(null);
+        if (reconnecting()) reportFailure = true;
         if (role == HOSTING) {
             if (waitingSong != null) player.syncPlay(false);
             main.removeCallbacks(hostTick);
@@ -862,6 +876,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             discovery.setUdp(null, null, null);
             if (hostUdp != null) { hostUdp.close(); hostUdp = null; }
             internetSecret = null;
+            if (host.hasLostMember()) reportFailure = true;
             host.close();
             hostRetry = false;
             for (RemoteInvite invite : invites) invite.close();
@@ -1992,6 +2007,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     fire();
                     return;
                 }
+                if (reconnecting() || "lost".equals(why) && session != null) reportFailure = true;
                 endGuest();
                 player.syncPlay(false);
                 role = IDLE;
@@ -2499,6 +2515,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private String loggedMsg = "";
 
     void fire() {
+        if (role != loggedRole) {
+            if (loggedRole <= IDLE && role != IDLE) ((MuseApp) app).beginSession();
+            Diag.log("role", new String[]{"idle", "hosting", "joining", "joined"}[role]);
+            if (role == IDLE && reportFailure) {
+                reportFailure = false;
+                LogJob.failed((MuseApp) app, "Huddle failure");
+            }
+        }
         if (role != loggedRole || !lastMessage.equals(loggedMsg)) {      // one log line per state change (tests)
             loggedRole = role;
             loggedMsg = lastMessage;

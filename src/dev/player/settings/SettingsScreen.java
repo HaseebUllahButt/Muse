@@ -119,6 +119,14 @@ public class SettingsScreen extends PanelFrame {
         check.setOnClickListener(v -> Updates.manual((android.app.Activity) c));
         card.addView(check);
 
+        section(b, "Support");
+        card = card(b);
+        LinearLayout logs = row();
+        logs.setBackground(Ui.ripple(0, 0));
+        logs.addView(textBlock("Send logs", "Include connected Huddle phones"));
+        logs.setOnClickListener(v -> dev.player.huddle.LogReports.send((android.app.Activity) c));
+        card.addView(logs);
+
         LinearLayout about = new LinearLayout(c);
         about.setPadding(0, Ui.dpi(12), 0, 0);
         b.addView(about);

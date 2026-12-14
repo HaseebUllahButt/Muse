@@ -34,6 +34,7 @@ public final class MuseApp extends Application implements Diag.Sink {
         super.onCreate();
         writer.execute(this::start);
         Diag.setSink(this);
+        dev.player.huddle.core.LogExchange.source = () -> read(true);
         Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             try {
@@ -82,6 +83,7 @@ public final class MuseApp extends Application implements Diag.Sink {
                 }
             });
         } catch (RuntimeException e) { Diag.log("network", "monitor unavailable"); }
+        LogJob.restore(this);
     }
 
     private String radios() {
