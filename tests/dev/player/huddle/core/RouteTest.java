@@ -25,6 +25,19 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
         if (!ok) throw new AssertionError(reason);
     }
 
+    private static void directChannels() {
+        for (int wifi : new int[]{2412, 2437, 2472, 5180, 5240, 5745, 5825})
+            check(DirectChannel.preferred(wifi) == wifi, "Use shared channel " + wifi);
+        for (int wifi : new int[]{-1, 0, 2484, 5260, 5500, 5746, 5955})
+            check(DirectChannel.preferred(wifi) == 0, "Use fallback for " + wifi);
+        check(DirectChannel.canPause(5745, 2437, true, true), "Idle group on another channel");
+        check(!DirectChannel.canPause(5745, 5745, true, true), "Same channel");
+        check(!DirectChannel.canPause(5745, 2437, false, true), "Possible Direct listener");
+        check(!DirectChannel.canPause(5745, 2437, true, false), "Android reports a client");
+        check(!DirectChannel.canPause(0, 2437, true, true), "Unknown Wi-Fi channel");
+        check(!DirectChannel.canPause(5745, 0, true, true), "Unknown Direct channel");
+    }
+
     private static void priority() {
         List<String> order = new ArrayList<>();
         List<Runnable> fail = new ArrayList<>();
@@ -103,6 +116,8 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
         try {
             guest.connect("Guest", "listener", 0);
             check(joined.await(3, TimeUnit.SECONDS) && guest.slow() && guest.canRequestRoutes(), "Bluetooth control");
+            int loopback = 0x0100007f;
+            check(!DirectChannel.sharedOnly(DirectChannel.listeners(host), loopback), "Keep Direct for Bluetooth");
             member.offerInternet("test", "test", 1);
             check(guest.upgrade(() -> pair(true), reply().str("ticket")) && guest.internet(), "Internet upgrade");
             host.setDirect("DIRECT-hd-abcd", "abcdefghijkl", 2462);
@@ -120,6 +135,11 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
             guest.requestRoutes(4);
             check(guest.upgrade(local, reply().str("ticket"), true), "Promote to shared Wi-Fi");
             check(host.members.size() == 1 && host.members.get(0) == member && member.lan, "Keep one listener");
+            List<Link> links = DirectChannel.listeners(host);
+            check(DirectChannel.sharedOnly(links, loopback), "Match the local socket to Wi-Fi");
+            check(!DirectChannel.sharedOnly(links, 0x0101a8c0), "Keep Direct for a different local address");
+            check(!DirectChannel.sharedOnly(links, 0), "Unknown local address");
+            check(!DirectChannel.sharedOnly(List.of(), loopback), "Keep Direct for the first listener");
         } finally {
             guest.leave();
             host.close();
@@ -216,6 +236,7 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
     }
 
     public static void main(String[] args) throws Exception {
+        directChannels();
         priority();
         new RouteTest().upgrades();
         new RouteTest().hostFallsBackFirst();
