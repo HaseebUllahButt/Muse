@@ -35,15 +35,12 @@ fetch_jar okhttp3/okhttp/3.14.9/okhttp-3.14.9.jar 2570fab55515cbf881d7a4ceef49fc
 fetch_jar okio/okio/1.17.2/okio-1.17.2.jar f80ce42d2ffac47ad4c47e1d6f980d604d247ceb1a886705cf4581ab0c9fe2b8
 source tools/location-deps.sh
 RENAME=()
-MANIFEST=AndroidManifest.xml
 if [ -n "${APP_ID:-}" ]; then
   RENAME=(--rename-manifest-package "$APP_ID")
-  MANIFEST=build/AndroidManifest.xml
-  sed "s/android:authorities=\"dev.player.logs\"/android:authorities=\"$APP_ID.logs\"/" AndroidManifest.xml > "$MANIFEST"
 fi
 # DEBUGGABLE=1 ./build.sh -> debuggable build for method tracing (slower; do not use for timing numbers)
 [ -n "${DEBUGGABLE:-}" ] && RENAME+=(--debug-mode)
-"$BT/aapt2" link -I "$JAR" --manifest "$MANIFEST" --min-sdk-version 30 --target-sdk-version 35 "${RENAME[@]}" \
+"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 35 "${RENAME[@]}" \
   --extra-packages "$(IFS=:; echo "${LOCATION_PACKAGES[*]}")" \
   --java build/gen -o build/unsigned.apk "${LOCATION_RES[@]}" build/res.zip
 javac -nowarn --release 17 -cp "$JAR:build/*" -d build/classes $(find src build/gen -name '*.java')

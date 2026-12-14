@@ -43,6 +43,8 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
 
     public void onVoice(HostCore host, int id, String name, short[] pcm) { onVoice(id, name, pcm); }
     public void onVoice(int id, String name, short[] pcm) { messages.add(name + " " + pcm[0]); }
+    public void onVoiceEnd(HostCore host, int id) { messages.add("end " + id); }
+    public void onVoiceEnd(int id) { messages.add("end " + id); }
 
     private void checkTalk() throws Exception {
         short[] a = new short[Voice.SAMPLES], b = new short[Voice.SAMPLES];
@@ -75,6 +77,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         int queued = 0;
         while (mix.read(out, 1010) != null && out[0] != 0) queued++;
         if (queued > 7) throw new AssertionError("A late burst kept a long delay: " + queued);
+        checkBurstyTalk(a);
         dev.player.huddle.core.VoiceGain level = new dev.player.huddle.core.VoiceGain();
         short[] quiet = new short[Voice.SAMPLES], loud = new short[Voice.SAMPLES], hiss = new short[Voice.SAMPLES];
         for (int round = 0; round < 60; round++) {
@@ -116,6 +119,13 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             guest.talk(packet);
             expect("Guest 14000");
             other.expect("Guest 14000");
+            // Letting go reaches the host and the other guest right after the last frame.
+            guest.talkEnd();
+            expect("end 1");
+            other.expect("end 1");
+            host.talkEnd();
+            expect("end 0");
+            other.expect("end 0");
             host.talk(Voice.encode(b));
             expect("Host 20000");
             other.expect("Host 20000");
@@ -127,6 +137,52 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             expect("seek true 1234");
             System.out.println("Voice codec, overlap, timeout, encrypted relay, no self-echo and seek passed");
         } finally { host.close(); }
+    }
+
+    // A host that shares its radio between two channels delivers 20 frames at once every 400 ms.
+    // Measured on an Infinix X695: the listener ended the talk at every gap and showed it again.
+    private static void checkBurstyTalk(short[] a) {
+        java.util.Map<Integer, Integer> gaps = new java.util.HashMap<>();
+        short[] out = new short[Voice.SAMPLES];
+        VoiceMix first = new VoiceMix(false, gaps);
+        int changes = 0, silent = 0;
+        String shown = "";
+        long now = 0;
+        for (int burst = 0; burst < 8; burst++) {
+            for (int i = 0; i < 20; i++) first.offer(5, "S", a, now, true);
+            for (int i = 0; i < 20; i++, now += 20) {
+                String name = first.read(out, now);
+                if (name == null) name = "";
+                if (!name.equals(shown)) { changes++; shown = name; }
+                if (burst >= 3 && out[0] == 0) silent++;
+            }
+        }
+        if (changes != 1) throw new AssertionError("Talk label flickered on a bursty link: " + changes);
+        if (silent > 0) throw new AssertionError("Speech still cut after learning the link: " + silent + " frames");
+        // Letting go: the rest plays, then the talk ends at once, not after a timeout.
+        first.end(5);
+        int left = 0;
+        while (first.read(out, now += 20) != null) left++;
+        if (left == 0 || left > VoiceMix.MAX_WAIT + 1) throw new AssertionError("End did not finish the talk: " + left);
+        // The next talk already knows the link and plays smoothly from its second burst.
+        VoiceMix next = new VoiceMix(false, gaps);
+        silent = 0;
+        for (int burst = 0; burst < 4; burst++) {
+            for (int i = 0; i < 20; i++) next.offer(5, "S", a, now, true);
+            for (int i = 0; i < 20; i++, now += 20) {
+                next.read(out, now);
+                if (burst >= 1 && out[0] == 0) silent++;
+            }
+        }
+        if (silent > 0) throw new AssertionError("Learned gap lost between talks: " + silent + " frames");
+        // A speaker that never says it stopped still expires.
+        VoiceMix old = new VoiceMix(false, new java.util.HashMap<>());
+        old.offer(6, "O", a, 0);
+        old.offer(6, "O", a, 20);
+        int reads = 0;
+        while (old.read(out, 20 + 20 * ++reads) != null && reads < 100) { }
+        if (reads >= 100) throw new AssertionError("Speaker without an end never expired");
+        System.out.println("Bursty talk link: no flicker, smooth after learning, end finishes at once");
     }
 
     private static void checkTiming() {

@@ -861,8 +861,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     void holdToTalk() {
         if (!canTalk()) return;
-        if (role == HOSTING) talk.hold(host::talk);
-        else talk.hold(guest::talk);
+        if (role == HOSTING) talk.hold(host::talk, host::talkEnd);
+        else talk.hold(guest::talk, guest::talkEnd);
     }
 
     /** Ends hosting or leaves the session. */
@@ -1160,9 +1160,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private final java.util.concurrent.atomic.AtomicInteger offers = new java.util.concurrent.atomic.AtomicInteger();
     private final HostCore.Events hostEvents = new HostCore.Events() {
-        @Override public void onVoice(HostCore source, int speaker, String name, short[] pcm) {
-            talk.receive(source, speaker, name, pcm);
+        @Override public void onVoice(HostCore source, int speaker, String name, short[] pcm, boolean ends) {
+            talk.receive(source, speaker, name, pcm, ends);
         }
+
+        @Override public void onVoiceEnd(HostCore source, int speaker) { talk.end(source, speaker); }
 
         @Override public void onMembersChanged() {
             HostCore session = host;
@@ -1984,9 +1986,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             });
         }
 
-        @Override public void onVoice(int speaker, String name, short[] pcm) {
-            talk.receive(source, speaker, name, pcm);
+        @Override public void onVoice(int speaker, String name, short[] pcm, boolean ends) {
+            talk.receive(source, speaker, name, pcm, ends);
         }
+
+        @Override public void onVoiceEnd(int speaker) { talk.end(source, speaker); }
 
         @Override public void onLeft(String why) {
             post(() -> {

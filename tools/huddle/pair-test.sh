@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Huddle test on two Android devices (emulators from crewdroid, or a phone).
-# Usage: tools/huddle/pair-test.sh <host-serial> <guest-serial> <apk> <songs-dir> [package]
-# The host plays the songs; the guest joins through the laptop (adb port forwards).
+# Usage: [JOIN=ip:port] tools/huddle/pair-test.sh <host-serial> <guest-serial> <apk> <songs-dir> [package]
+# The host plays the songs. The guest joins through the laptop (adb port forwards),
+# or straight at JOIN when both phones share a Wi-Fi (JOIN=<host Wi-Fi ip>:47820).
 # Prints one PASS/FAIL line per check and keeps logs and screenshots in /tmp/hd-pair-<host>-<guest>/.
 set -uo pipefail
 H=$1 G=$2 APK=$3 SONGS=$4 P=${5:-dev.player.hdtest}
@@ -46,7 +47,7 @@ start "$H" --ez huddle_host true; sleep 2
 PATHS=$(for f in "$SONGS"/*; do printf '/sdcard/Music/hdtest/%s,' "$(basename "$f")"; done)
 start "$H" --es huddle_play_paths "${PATHS%,}"; sleep 2
 t0=$(date +%s)
-start "$G" --es huddle_join 10.0.2.2:47901
+start "$G" --es huddle_join "${JOIN:-10.0.2.2:47901}"
 sleep 30
 
 log "$G" > "$OUT/guest-1.log"; log "$H" > "$OUT/host-1.log"
@@ -84,9 +85,10 @@ saved=$(adb -s "$G" shell "content query --uri content://media/external/audio/me
 [[ "$saved" == Row:* ]] && say "save song on guest" "PASS  $saved" || say "save song on guest" "FAIL"
 
 # Link drop on the guest: remove the route for 6 s, then back. The guest must rejoin.
+DATA=$(adb -s "$G" shell settings get global mobile_data | tr -d '\r')   # turn data back on only if it was on
 adb -s "$H" forward --remove tcp:47901 >/dev/null; adb -s "$G" shell svc wifi disable >/dev/null 2>&1; adb -s "$G" shell svc data disable >/dev/null 2>&1
 sleep 2; adb -s "$H" forward tcp:47901 tcp:47820 >/dev/null; sleep 4
-adb -s "$G" shell svc wifi enable >/dev/null 2>&1; adb -s "$G" shell svc data enable >/dev/null 2>&1
+adb -s "$G" shell svc wifi enable >/dev/null 2>&1; [ "$DATA" = 1 ] && adb -s "$G" shell svc data enable >/dev/null 2>&1
 adb -s "$G" logcat -c; sleep 15
 log "$G" > "$OUT/guest-4.log"
 grep -q "err " "$OUT/guest-4.log" && say "rejoin after a drop" "PASS" || say "rejoin after a drop" "CHECK (no sync lines after drop)"

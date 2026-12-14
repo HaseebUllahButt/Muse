@@ -23,6 +23,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public interface Events {
         void onMembersChanged();
         default void onVoice(HostCore host, int speaker, String name, short[] pcm) {}
+        /** ends: this speaker sends voiceEnd on release, so the listener can wait through radio gaps. */
+        default void onVoice(HostCore host, int speaker, String name, short[] pcm, boolean ends) { onVoice(host, speaker, name, pcm); }
+        default void onVoiceEnd(HostCore host, int speaker) {}
         default void onInternetRequest(Member member, Msg request) {}
         default void onHotspotRequest(Member member) {}
         default void onHotspotRequest(Member member, boolean direct) { onHotspotRequest(member); }
@@ -45,6 +48,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public final String id, name;
         private final Voice.Limit voiceLimit = new Voice.Limit();
         private int speaker;
+        private boolean voiceEnd;
         public volatile Conn conn;
         private volatile Conn standby;
         private String upgradeKey, activeUpgrade;
@@ -116,10 +120,18 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public void talk(String audio) { relay(null, audio); }
+    /** The host let go of the talk button. */
+    public void talkEnd() { relayEnd(null); }
 
     private void relay(Member sender, String audio) {
         for (Member m : members) if (m != sender && m.speaker != 0)
-            m.conn.voice(sender == null ? 0 : sender.speaker, sender == null ? roomName : sender.name, audio);
+            m.conn.voice(sender == null ? 0 : sender.speaker, sender == null ? roomName : sender.name, audio,
+                    sender == null || sender.voiceEnd);
+    }
+
+    private void relayEnd(Member sender) {
+        for (Member m : members) if (m != sender && m.speaker != 0)
+            m.conn.send(new Msg("voiceEnd").put("speaker", sender == null ? 0 : sender.speaker));
     }
 
     public final String roomName, roomId;
@@ -505,6 +517,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         Member m = new Member(hello.str("id"), name, c, hello.integer("fport"));
         c.acceptsLogs = hello.bool("logs");
         if (hello.bool("voice")) m.speaker = ++nextSpeaker;
+        m.voiceEnd = hello.bool("voiceEnd");
         m.slow = !c.link.invited() && hello.bool("slow");
         c.tag = m;
         c.setIdleLimit(15_000);                            // guests ping every second
@@ -578,9 +591,14 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 if (pcm == null) return;
                 // Only the host assigns speaker IDs and names. Never echo back to the sender.
                 relay(who, audio);
-                events.onVoice(this, who.speaker, who.name, pcm);
+                events.onVoice(this, who.speaker, who.name, pcm, who.voiceEnd);
                 break;
             }
+            case "voiceEnd":
+                if (who.speaker == 0) return;
+                relayEnd(who);
+                events.onVoiceEnd(this, who.speaker);
+                break;
             case "internetRequest":
                 if (who.slow && !who.hotspot) events.onInternetRequest(who, m);
                 break;

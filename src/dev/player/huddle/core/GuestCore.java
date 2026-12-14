@@ -12,6 +12,8 @@ public final class GuestCore implements Conn.Handler {
         void onWaiting(int code);
         void onJoined(String room);
         default void onVoice(int speaker, String name, short[] pcm) {}
+        default void onVoice(int speaker, String name, short[] pcm, boolean ends) { onVoice(speaker, name, pcm); }
+        default void onVoiceEnd(int speaker) {}
         /** why: "ended", "removed", "denied", "version", "lost" or "left". */
         void onLeft(String why);
         default void onDirect(String ssid, String pass, int frequency) {}
@@ -38,7 +40,9 @@ public final class GuestCore implements Conn.Handler {
     private volatile Conn conn, standby;
     private volatile boolean voice;
     public boolean canTalk() { return voice && !leaving && !conn.isClosed(); }
-    public void talk(String audio) { if (canTalk()) conn.voice(0, "", audio); }
+    public void talk(String audio) { if (canTalk()) conn.voice(0, "", audio, true); }
+    /** This phone let go of the talk button. Sent after the last voice frame on the same link. */
+    public void talkEnd() { if (canTalk()) conn.send(new Msg("voiceEnd")); }
     private String activeUpgrade;
     private volatile Link.Dialer local;
     private volatile boolean leaving;
@@ -207,7 +211,7 @@ public final class GuestCore implements Conn.Handler {
             throw e;
         }
         finally { locked.set(true); guard.interrupt(); }
-        conn.send(new Msg("hello").put("logs", true).put("voice", true).put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
+        conn.send(new Msg("hello").put("logs", true).put("voice", true).put("voiceEnd", true).put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
                 .put("resume", previous == null ? null : conn.resumeProof(previous.ticket))
                 .put("slow", slow).put("rid", previous == null ? null : previous.roomId));
         conn.setIdleLimit(10_000);                         // the host answers every ping
@@ -386,9 +390,12 @@ public final class GuestCore implements Conn.Handler {
             case "voice": {
                 if (!voice || m.str("name").length() > 40) return;
                 short[] pcm = Voice.decode(m.str("audio"));
-                if (pcm != null) events.onVoice(m.integer("speaker"), m.str("name"), pcm);
+                if (pcm != null) events.onVoice(m.integer("speaker"), m.str("name"), pcm, m.bool("ends"));
                 break;
             }
+            case "voiceEnd":
+                if (voice) events.onVoiceEnd(m.integer("speaker"));
+                break;
             case "internet": events.onInternet(m); break;
             case "hotspot": events.onHotspot(this, m); break;
             case "sendFile":

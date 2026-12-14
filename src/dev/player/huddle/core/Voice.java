@@ -73,7 +73,9 @@ public final class Voice {
     static final class Limit {
         private long next;
         synchronized boolean accept(long now) {
-            if (next > now + 120_000_000L) return false;
+            // A radio gap delivers a few hundred ms of speech at once. Allow that, but not more
+            // than one frame per 18 ms over time.
+            if (next > now + 1_500_000_000L) return false;
             next = Math.max(now, next) + 18_000_000L;
             return true;
         }

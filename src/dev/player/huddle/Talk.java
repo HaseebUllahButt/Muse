@@ -22,6 +22,8 @@ import dev.player.huddle.core.VoiceGain;
 import dev.player.huddle.core.VoiceMix;
 import dev.player.playback.Player;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -39,6 +41,8 @@ final class Talk {
     private Object room;
     private volatile VoiceMix mix;
     private String remote = "";
+    // What each speaker's link looks like (longest gap between frames), kept from one talk to the next.
+    private final Map<Integer, Integer> gaps = new ConcurrentHashMap<>();
 
     Talk(Context app, Player player, Runnable changed) {
         this.app = app;
@@ -57,7 +61,7 @@ final class Talk {
     }
 
     /** A room change calls reset, which ends the press, so send never outlives its link. */
-    void hold(Consumer<String> send) {
+    void hold(Consumer<String> send, Runnable end) {
         if (held()) return;
         Object token = new Object();
         press = token;
@@ -65,7 +69,7 @@ final class Talk {
         Diag.log("talk", "press");
         update();
         long pressed = SystemClock.elapsedRealtime();
-        input.execute(() -> record(token, send, pressed));
+        input.execute(() -> record(token, send, end, pressed));
     }
 
     void release() {
@@ -82,10 +86,11 @@ final class Talk {
         live = false;
         mix = null;
         remote = "";
+        gaps.clear();
         player.dimForVoice(false);
     }
 
-    private void record(Object token, Consumer<String> send, long pressed) {
+    private void record(Object token, Consumer<String> send, Runnable end, long pressed) {
         if (press != token) return;
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         AudioRecord mic = null;
@@ -142,21 +147,30 @@ final class Talk {
             if (mic != null) mic.release();
             if (echo != null) echo.release();
             if (noise != null) noise.release();
+            // Tell the others right after the last frame, on the same link, so they stop showing
+            // this person as speaking at once and do not wait through a radio gap.
+            if (sent > 0) end.run();
             Diag.log("talk", "mic off after " + (SystemClock.elapsedRealtime() - pressed) + " ms, sent " + sent + " frames");
         }
     }
 
     // Accept frames directly from the connection, so a busy UI cannot build up a speech backlog.
-    synchronized void receive(Object source, int id, String name, short[] pcm) {
+    synchronized void receive(Object source, int id, String name, short[] pcm, boolean ends) {
         if (source != room || name.isEmpty()) return;
         if (mix == null) {
             boolean internet = source instanceof GuestCore guest ? guest.internet()
                     : ((HostCore) source).members.stream().anyMatch(m -> m.conn.link.internet());
-            VoiceMix session = new VoiceMix(internet);
+            VoiceMix session = new VoiceMix(internet, gaps);
             mix = session;
             output.execute(() -> play(session, internet));
         }
-        mix.offer(id, name, pcm, SystemClock.elapsedRealtime());
+        mix.offer(id, name, pcm, SystemClock.elapsedRealtime(), ends);
+    }
+
+    /** A speaker let go. Their last frames still play, then the label clears. */
+    synchronized void end(Object source, int id) {
+        VoiceMix session = mix;
+        if (source == room && session != null) session.end(id);
     }
 
     private synchronized String next(VoiceMix session, short[] frame) {
