@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.widget.TextView;
@@ -15,11 +16,15 @@ import android.widget.Toast;
 
 import dev.player.ui.Icons;
 
-/** A press belongs to this view only. Never resume it after a permission prompt or lost focus. */
+/**
+ * A press belongs to this view only. Never resume it after a permission prompt or lost focus.
+ * The press lasts until the finger lifts, even if it drifts off the button, like a walkie-talkie.
+ */
 public final class TalkButton extends TextView implements Huddle.Listener {
+    private static final String IDLE = "Hold to talk", WAIT = "Starting mic", LIVE = "Talking";
     private final Huddle huddle;
     private int pointer = -1;
-    private boolean holding, asked;
+    private boolean holding, asked, wasLive;
 
     public TalkButton(Context context) {
         super(context);
@@ -38,6 +43,17 @@ public final class TalkButton extends TextView implements Huddle.Listener {
     }
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    // Keep one width for every label, so the button never moves or shrinks under the finger.
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        super.onMeasure(widthSpec, heightSpec);
+        if (MeasureSpec.getMode(widthSpec) == MeasureSpec.EXACTLY) return;
+        float text = 0;
+        for (String s : new String[] {IDLE, WAIT, LIVE}) text = Math.max(text, getPaint().measureText(s));
+        int wide = Math.round(text) + dp(20) + getCompoundDrawablePadding() + getPaddingLeft() + getPaddingRight();
+        if (MeasureSpec.getMode(widthSpec) == MeasureSpec.AT_MOST) wide = Math.min(wide, MeasureSpec.getSize(widthSpec));
+        if (wide > getMeasuredWidth()) setMeasuredDimension(wide, getMeasuredHeight());
+    }
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -68,19 +84,27 @@ public final class TalkButton extends TextView implements Huddle.Listener {
             return;
         }
         setVisibility(VISIBLE);
+        // A room change can end the press while the finger is still down. Show that at once.
+        if (holding && !huddle.talk.held()) {
+            holding = false;
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+        }
         boolean live = huddle.talk.held();
+        boolean ready = huddle.talk.live();
+        if (ready && !wasLive) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        wasLive = ready;
         String speaker = huddle.talk.speaker();
-        String label = live ? "Release to stop" : speaker.isEmpty() ? "Hold to talk" : speaker + " speaking";
+        String label = live ? (ready ? LIVE : WAIT) : speaker.isEmpty() ? IDLE : speaker + " speaking";
         if (label.contentEquals(getText()) && live == isActivated()) return;
         setActivated(live);
         setText(label);
-        setContentDescription(!live && !speaker.isEmpty() ? label + ". Hold to talk" : label);
+        setContentDescription(live ? label + ". Lift your finger to stop" : !speaker.isEmpty() ? label + ". Hold to talk" : label);
         int ink = live ? 0xFF111111 : 0xFFFFFFFF;
         setTextColor(ink);
         setCompoundDrawablesRelativeWithIntrinsicBounds(Icons.make(getContext(), Icons.MIC, ink, 20), null, null, null);
         GradientDrawable pill = new GradientDrawable();
         pill.setCornerRadius(dp(24));
-        pill.setColor(live ? 0xFFFFFFFF : speaker.isEmpty() ? 0xD9272729 : 0xFF47474A);
+        pill.setColor(live ? (ready ? 0xFFFFFFFF : 0xFFBDBDBD) : speaker.isEmpty() ? 0xD9272729 : 0xFF47474A);
         pill.setStroke(dp(1), 0x27FFFFFF);
         setBackground(pill);
     }
@@ -98,7 +122,7 @@ public final class TalkButton extends TextView implements Huddle.Listener {
             return;
         }
         holding = true;
-        getParent().requestDisallowInterceptTouchEvent(true);
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
         huddle.holdToTalk();
     }
 
@@ -125,12 +149,8 @@ public final class TalkButton extends TextView implements Huddle.Listener {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 pointer = e.getPointerId(0);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 start();
-                break;
-            case MotionEvent.ACTION_MOVE:
-                int i = e.findPointerIndex(pointer);
-                if (i < 0 || e.getX(i) < 0 || e.getX(i) >= getWidth()
-                        || e.getY(i) < 0 || e.getY(i) >= getHeight()) stop();
                 break;
             case MotionEvent.ACTION_POINTER_UP:
                 if (e.getPointerId(e.getActionIndex()) == pointer) stop();

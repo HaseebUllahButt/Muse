@@ -56,10 +56,34 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         VoiceMix mix = new VoiceMix();
         short[] out = new short[Voice.SAMPLES];
         mix.offer(1, "A", a, 0);
-        mix.offer(2, "B", b, 10);
-        if (!"A +1".equals(mix.read(out, 15)) || out[0] != 17000) throw new AssertionError("Voice overlap");
-        if (!"B".equals(mix.read(out, 165)) || out[0] != 0 || mix.read(out, 200) != null)
-            throw new AssertionError("Lost speaker kept music quiet");
+        // One frame is not enough to start. Waiting for a second absorbs normal Wi-Fi jitter.
+        if (!"A".equals(mix.read(out, 5)) || out[0] != 0) throw new AssertionError("Voice started without a buffer");
+        mix.offer(1, "A", a, 20);
+        mix.offer(2, "B", b, 20);
+        mix.offer(2, "B", b, 25);
+        if (!"A +1".equals(mix.read(out, 30)) || out[0] != 32767) throw new AssertionError("Voice overlap");
+        if (mix.read(out, 50) == null || out[0] != 32767) throw new AssertionError("Buffered voice lost");
+        if (!"A +1".equals(mix.read(out, 70)) || out[0] != 0) throw new AssertionError("Gap not silent");
+        if (mix.read(out, 400) != null) throw new AssertionError("Lost speaker kept music quiet");
+        for (int i = 0; i < 9; i++) mix.offer(3, "C", a, 500);
+        int queued = 0;
+        while (mix.read(out, 510) != null && out[0] != 0) queued++;
+        if (queued > 7) throw new AssertionError("A late burst kept a long delay: " + queued);
+        dev.player.huddle.core.VoiceGain level = new dev.player.huddle.core.VoiceGain();
+        short[] quiet = new short[Voice.SAMPLES], loud = new short[Voice.SAMPLES], hiss = new short[Voice.SAMPLES];
+        for (int round = 0; round < 60; round++) {
+            for (int i = 0; i < quiet.length; i++) quiet[i] = (short) (a[i] / 10);
+            level.apply(quiet);
+        }
+        if (Math.abs(quiet[0]) < 2 * Math.abs(a[0] / 10)) throw new AssertionError("Quiet voice not raised");
+        for (int i = 0; i < loud.length; i++) loud[i] = (short) (a[i] * 2.3);
+        level.apply(loud);
+        for (short v : loud) if (Math.abs(v) > 30001) throw new AssertionError("Voice clipped");
+        for (int round = 0; round < 100; round++) {
+            java.util.Arrays.fill(hiss, (short) 60);
+            level.apply(hiss);
+        }
+        if (level.gain() > 1.51f) throw new AssertionError("Noise boosted");
 
         HostCore host = new HostCore("Host", "talk", (k, w) -> null, this);
         ReconnectTest other = new ReconnectTest();

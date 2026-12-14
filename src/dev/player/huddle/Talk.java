@@ -10,12 +10,15 @@ import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.NoiseSuppressor;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.widget.Toast;
 
-import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.Diag;
 import dev.player.huddle.core.GuestCore;
+import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.Voice;
+import dev.player.huddle.core.VoiceGain;
 import dev.player.huddle.core.VoiceMix;
 import dev.player.playback.Player;
 
@@ -29,9 +32,10 @@ final class Talk {
     private final Player player;
     private final Runnable changed;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService input = Executors.newSingleThreadExecutor();
-    private final ExecutorService output = Executors.newSingleThreadExecutor();
+    private final ExecutorService input = Executors.newSingleThreadExecutor(r -> new Thread(r, "huddle-mic"));
+    private final ExecutorService output = Executors.newSingleThreadExecutor(r -> new Thread(r, "huddle-voice"));
     private volatile Object press;
+    private volatile boolean live;
     private Object room;
     private volatile VoiceMix mix;
     private String remote = "";
@@ -43,6 +47,8 @@ final class Talk {
     }
 
     boolean held() { return press != null; }
+    /** True once the microphone really records, so the button can tell the person to speak. */
+    boolean live() { return live && press != null; }
     String speaker() { return remote; }
 
     private void update() {
@@ -50,38 +56,48 @@ final class Talk {
         changed.run();
     }
 
+    /** A room change calls reset, which ends the press, so send never outlives its link. */
     void hold(Consumer<String> send) {
         if (held()) return;
         Object token = new Object();
         press = token;
+        live = false;
+        Diag.log("talk", "press");
         update();
-        input.execute(() -> record(token, send));
+        long pressed = SystemClock.elapsedRealtime();
+        input.execute(() -> record(token, send, pressed));
     }
 
     void release() {
         if (!held()) return;
         press = null;
+        live = false;
         update();
     }
 
     synchronized void reset(Object source) {
+        if (press != null) Diag.log("talk", "press ended by a room change");
         room = source;
         press = null;
+        live = false;
         mix = null;
         remote = "";
         player.dimForVoice(false);
     }
 
-    private void record(Object token, Consumer<String> send) {
+    private void record(Object token, Consumer<String> send, long pressed) {
         if (press != token) return;
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         AudioRecord mic = null;
         AcousticEchoCanceler echo = null;
         NoiseSuppressor noise = null;
+        int sent = 0;
         try {
             int channel = AudioFormat.CHANNEL_IN_MONO, format = AudioFormat.ENCODING_PCM_16BIT;
             int min = AudioRecord.getMinBufferSize(Voice.RATE, channel, format);
             mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    Voice.RATE, channel, format, Math.max(min, 4 * Voice.SAMPLES));
+                    Voice.RATE, channel, format, Math.max(min, 4 * Voice.SAMPLES * 2));
+            if (mic.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("Microphone not ready");
             try {
                 int id = mic.getAudioSessionId();
                 if (AcousticEchoCanceler.isAvailable()) echo = AcousticEchoCanceler.create(id);
@@ -92,15 +108,31 @@ final class Talk {
             if (press != token) return;
             mic.startRecording();
             if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
-                throw new IllegalStateException("Microphone unavailable");
+                throw new IllegalStateException("Microphone in use by another app");
+            long open = SystemClock.elapsedRealtime() - pressed;
+            VoiceGain level = new VoiceGain();
             short[] frame = new short[Voice.SAMPLES];
             while (press == token) {
                 int n = mic.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
-                if (n != frame.length) throw new IllegalStateException("Microphone stopped");
+                if (n != frame.length) throw new IllegalStateException("Microphone stopped (" + n + ")");
+                if (sent == 0) {
+                    // Some phones open the mic at once but deliver sound much later. Tell the
+                    // person to speak only when real sound arrives, so no first word is lost.
+                    Diag.log("talk", "mic open after " + open + " ms, sound after "
+                            + (SystemClock.elapsedRealtime() - pressed) + " ms"
+                            + (echo != null ? ", echo cancel" : "") + (noise != null ? ", noise cut" : ""));
+                    main.post(() -> {
+                        if (press != token) return;
+                        live = true;
+                        changed.run();
+                    });
+                }
+                level.apply(frame);
                 String packet = Voice.encode(frame);
-                if (press == token) send.accept(packet);
+                if (press == token) { send.accept(packet); sent++; }
             }
         } catch (RuntimeException failure) {
+            Diag.log("talk", "mic failed", failure);
             main.post(() -> {
                 if (press != token) return;
                 release();
@@ -110,6 +142,7 @@ final class Talk {
             if (mic != null) mic.release();
             if (echo != null) echo.release();
             if (noise != null) noise.release();
+            Diag.log("talk", "mic off after " + (SystemClock.elapsedRealtime() - pressed) + " ms, sent " + sent + " frames");
         }
     }
 
@@ -134,7 +167,10 @@ final class Talk {
     }
 
     private void play(VoiceMix session, boolean internet) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         AudioTrack track = null;
+        long started = SystemClock.elapsedRealtime();
+        String previous = "";
         try {
             if (mix != session) return;
             int channel = AudioFormat.CHANNEL_OUT_MONO, format = AudioFormat.ENCODING_PCM_16BIT;
@@ -144,18 +180,18 @@ final class Talk {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setAudioFormat(new AudioFormat.Builder().setSampleRate(Voice.RATE)
                             .setEncoding(format).setChannelMask(channel).build())
-                    .setBufferSizeInBytes(Math.max(min, Voice.SAMPLES * 4))
+                    .setBufferSizeInBytes(Math.max(min, Voice.SAMPLES * 2 * 4))
                     .setTransferMode(AudioTrack.MODE_STREAM).build();
             if (player.isDebugMute()) track.setVolume(0f);
+            // Keep about three frames queued. The speaker's own clock then paces this loop,
+            // and a short stall of this thread no longer becomes a click.
+            track.setBufferSizeInFrames(Voice.SAMPLES * 3);
+            int lead = Math.max(1, track.getBufferSizeInFrames() / Voice.SAMPLES - 1);
             if (android.os.Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(Voice.SAMPLES);
-            track.play();
-            String previous = "";
             short[] frame = new short[Voice.SAMPLES];
-            // One frame of lead absorbs jitter. Do not fill a large hardware buffer
-            // with silence between the first two packets while the mic starts.
-            track.write(frame, 0, frame.length);
-            if (internet) SystemClock.sleep(80);
-            long due = SystemClock.elapsedRealtime();
+            for (int i = 0; i < lead; i++) track.write(frame, 0, frame.length);
+            track.play();
+            Diag.log("talk", "voice out ready, lead " + lead + " frames" + (internet ? ", internet" : ""));
             while (mix == session) {
                 String name = next(session, frame);
                 if (name == null) break;
@@ -167,19 +203,18 @@ final class Talk {
                         update();
                     });
                 }
-                if (track.write(frame, 0, frame.length) != frame.length) break;
-                due += Voice.SAMPLES * 1000L / Voice.RATE;
-                long now = SystemClock.elapsedRealtime();
-                if (due > now) SystemClock.sleep(due - now);
-                else due = now;
+                if (track.write(frame, 0, frame.length, AudioTrack.WRITE_BLOCKING) != frame.length) break;
             }
         } catch (RuntimeException failure) {
+            Diag.log("talk", "voice output failed", failure);
             android.util.Log.w("Huddle", "Voice output unavailable", failure);
         } finally {
             synchronized (this) {
                 if (mix == session) mix = null;
             }
             if (track != null) track.release();
+            Diag.log("talk", "heard " + previous + " for " + (SystemClock.elapsedRealtime() - started)
+                    + " ms, " + session.stats());
             main.post(() -> {
                 if (mix != null || remote.isEmpty()) return;
                 remote = "";
