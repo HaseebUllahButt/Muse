@@ -141,6 +141,21 @@ final class RemoteInvite implements Link.Dialer {
         });
     }
 
+    // Either phone can lack a working WebRTC library. Agree on the relay in
+    // the same exchange instead of leaving the other phone waiting for an answer.
+    private String description(String offer) throws Exception {
+        try {
+            RemotePeer p = createPeer();
+            if (offer != null) p.remote(offer);
+            return p.local();
+        } catch (InterruptedException e) { throw e; }
+        catch (Exception | LinkageError unavailable) {
+            if (closed || expired) throw new IOException("Invite closed", unavailable);
+            if (peer != null) peer.close();
+            return "relay";
+        }
+    }
+
     private void listen() {
         String last = "";
         while (!closed && !expired) {
@@ -149,15 +164,8 @@ final class RemoteInvite implements Link.Dialer {
                 if (!msg.has("id") || closed) continue;
                 last = msg.getString("id");
                 String offer = crypt(false, "offer"+last, msg.getString("data"));
-                String local;
-                if ("relay".equals(offer)) {
-                    openRelay(last);
-                    local = "relay";
-                } else {
-                    RemotePeer p = createPeer();
-                    p.remote(offer);
-                    local = p.local();
-                }
+                String local = "relay".equals(offer) ? "relay" : description(offer);
+                if ("relay".equals(local)) openRelay(last);
                 String answer = crypt(true, "answer"+last, local);
                 post("answer", new JSONObject().put("id",last).put("data",answer));
             } catch (Exception | LinkageError e) {
@@ -189,14 +197,20 @@ final class RemoteInvite implements Link.Dialer {
         if (closed || expired) throw new IOException("Expired");
         RemotePeer p = null;
         try {
-            p = createPeer();
-            p.remote(exchange(random(),p.local()));
-            try { return p.control(); }
-            catch (IOException blocked) {
+            String id = random(), local = description(null);
+            p = peer;
+            String answer = exchange(id, local);
+            if ("relay".equals(answer)) return openRelay(id).open();
+            if (p == null || "relay".equals(local)) throw new IOException("Relay unavailable");
+            try {
+                p.remote(answer);
+                return p.control();
+            } catch (InterruptedException e) { throw e; }
+            catch (Exception | LinkageError blocked) {
                 p.close();
                 if (closed || expired) throw blocked;
-                String id = random();
-                if (!"relay".equals(exchange(id,"relay"))) throw blocked;
+                id = random();
+                if (!"relay".equals(exchange(id, "relay"))) throw blocked;
                 return openRelay(id).open();
             }
         } catch (Exception | LinkageError e) {
