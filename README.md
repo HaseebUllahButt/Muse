@@ -15,6 +15,9 @@ Anyone in the group can choose the next song.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
 
+Muse asks for missing permissions when you open it. Microphone access lets you talk in Huddle and use the visualizer.
+When you start or join a nearby Huddle, Muse tries to turn on Bluetooth. If your phone asks, approve Bluetooth and turn on Wi-Fi.
+
 Change your name in **Settings → Profile**. Choose **Classic** or **Onyx** in **Settings → Color**.
 Both colors spread the album art across Now Playing. Muse shows the full cover in its original shape.
 Open **Library → Queue** to see the upcoming songs.

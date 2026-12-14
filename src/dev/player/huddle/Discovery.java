@@ -201,6 +201,9 @@ public final class Discovery {
     /** True if the phone has Bluetooth but it is switched off. */
     public boolean bluetoothOff() { return ble.off(); }
 
+    /** Switches Bluetooth on without a prompt where Android allows it. */
+    public boolean turnOnBluetooth() { return ble.turnOn(); }
+
     /** True if Bluetooth is on but the phone's Bluetooth service does not answer. Off and on again fixes it. */
     public boolean bluetoothStuck() { return ble.usable() && ble.stuck(); }
 
@@ -226,6 +229,13 @@ public final class Discovery {
     /** The permission needed for Wi-Fi Direct. */
     public static String directPermission() {
         return Build.VERSION.SDK_INT >= 33 ? "android.permission.NEARBY_WIFI_DEVICES" : Manifest.permission.ACCESS_FINE_LOCATION;
+    }
+
+    static String[] directPermissions() {
+        // Android 12 needs both choices in the same request, even for a precision upgrade.
+        if (Build.VERSION.SDK_INT == 31 || Build.VERSION.SDK_INT == 32)
+            return new String[] { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION };
+        return new String[] { directPermission() };
     }
 
     private WifiP2pManager.Channel channel() {

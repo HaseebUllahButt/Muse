@@ -241,6 +241,15 @@ final class BleLink {
     /** True if the phone has Bluetooth but it is switched off. */
     boolean off() { return adapter != null && !adapter.isEnabled(); }
 
+    /** Switches Bluetooth on without a prompt. Android 13 and later do not allow this: returns false. */
+    @SuppressLint("MissingPermission")
+    @SuppressWarnings("deprecation")
+    boolean turnOn() {
+        if (adapter == null || adapter.isEnabled() || Build.VERSION.SDK_INT >= 33) return false;
+        try { return adapter.enable(); }
+        catch (SecurityException e) { return false; }
+    }
+
     /** True if Bluetooth is on and the app may use it. */
     boolean usable() {
         if (adapter == null || !adapter.isEnabled()) return false;

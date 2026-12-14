@@ -979,10 +979,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         ArrayList<String> want = new ArrayList<>();
         want.add(Library.permission());
         if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
-        want.add(Discovery.directPermission());
         want.addAll(Arrays.asList(BleLink.permissions()));
+        // Huddle voice and the visualizer both use the microphone.
+        want.add(android.Manifest.permission.RECORD_AUDIO);
         ArrayList<String> out = new ArrayList<>();
         for (String p : want) if (a.checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) out.add(p);
+        if (a.checkSelfPermission(Discovery.directPermission()) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            out.addAll(Arrays.asList(Discovery.directPermissions()));
         return out.toArray(new String[0]);
     }
 
