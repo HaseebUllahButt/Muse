@@ -275,6 +275,8 @@ final class BleLink {
 
     @SuppressLint("MissingPermission")
     void startScan(boolean foreground, Found found) {
+        main.removeCallbacks(stopIdleScan);
+        if (scanCb != null && foreground != scanForeground) stopRadioScan();
         scanWanted = true;
         scanForeground = foreground;
         scanFound = found;
@@ -303,9 +305,9 @@ final class BleLink {
                 int port = (d[8] & 0xff) << 8 | (d[9] & 0xff);
                 String name = new String(d, 10, d.length - 10, StandardCharsets.UTF_8);
                 main.post(() -> {
-                    if (this != scanCb) return;
+                    if (this != scanCb || !scanWanted) return;
                     worked();
-                    found.on(rid, name, port, r.getDevice());
+                    if (scanFound != null) scanFound.on(rid, name, port, r.getDevice());
                 });
             }
             @Override public void onScanFailed(int code) {
@@ -334,10 +336,19 @@ final class BleLink {
                 () -> { if (scanCb == cb) { scanCb = null; call("stop scan", () -> sc.stopScan(cb), false); } });
     }
 
-    @SuppressLint("MissingPermission")
+    private final Runnable stopIdleScan = this::stopRadioScan;
+
     void stopScan() {
         scanWanted = false;
         scanFound = null;
+        // Drop results now. Reuse the radio across refreshes and brief screen changes.
+        // Six separate foreground starts then take more than Android's 30 second window.
+        main.removeCallbacks(stopIdleScan);
+        if (scanCb != null) main.postDelayed(stopIdleScan, scanForeground ? 6200 : 0);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void stopRadioScan() {
         ScanCallback cb = scanCb;
         if (cb == null) return;
         scanCb = null;
