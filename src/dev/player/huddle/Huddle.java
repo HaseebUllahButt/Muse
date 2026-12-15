@@ -446,8 +446,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Join join = new Join();
         discovery.prepare(r, () -> attempt == joinAttempt && gu != null ? guestCands : null, join::ready);
         if (shared) {
-            connectTimeoutMs = 1100;
-            connect(r.host, r.port, join::start);
+            // A retained address needs the race's room ID probe before we send a join.
+            if (r.retryAddress()) join.start();
+            else {
+                connectTimeoutMs = 1100;
+                connect(r.host, r.port, join::start);
+            }
         }
     }
 
@@ -922,6 +926,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void endGuest() {
+        if (role == JOINING && joinedRoom != null && session == null) discovery.keepNearby();
         if (remoteInvite != null) remoteInvite.close();
         remoteInvite = null;
         verifyPosition = reverseActive = lanUpgrade = false;
