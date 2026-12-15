@@ -63,6 +63,8 @@ public final class Discovery {
         public int port;
         long seen; // Bluetooth and Direct sightings only
         boolean visible;
+        long wifiSeen;
+        boolean retryAddress() { return host != null && wifi == null; }
         private WifiListing wifi;
         /** Found over Bluetooth: the host phone, and the addresses it shared in private. */
         android.bluetooth.BluetoothDevice dev;
@@ -101,6 +103,9 @@ public final class Discovery {
     private final ExecutorService checks = Executors.newFixedThreadPool(2);
     private boolean resolving, scanning, directJoined, scanRetried;
     private Runnable pendingSearch;
+    private boolean retryNearby;
+
+    void keepNearby() { retryNearby = true; }
     private int directAttempt;
     private NsdManager.DiscoveryListener nsdFind;
     private NsdManager.RegistrationListener nsdReg;
@@ -284,19 +289,57 @@ public final class Discovery {
         scanning = true;
         scanRetried = false;
         recovering = recovery;
-        // A new visit must not reuse a previous room's addresses or Bluetooth device.
-        if (!recovering) rooms.clear();
+        boolean retry = retryNearby && !recovering;
+        retryNearby = false;
+        if (retry) {
+            // Copy sightings only. Late private replies still belong to the old tap.
+            long now = System.currentTimeMillis();
+            rooms.replaceAll((id, old) -> {
+                Room r = new Room(id);
+                r.name = old.name;
+                r.port = old.port;
+                r.seen = old.seen;
+                r.dev = old.dev;
+                r.wifiSeen = old.wifiSeen;
+                if (now - old.wifiSeen < 20_000) r.host = old.host;
+                return r;
+            });
+            rooms.values().removeIf(r -> r.host == null && now - r.seen >= (r.dev == null ? 20_000 : 5500));
+        } else if (!recovering) rooms.clear();
         startBleScan();
-        scanWifi();
+        scanWifi(retry);
         // Searching for other Direct groups interferes with joining the one we already know.
         if (!recovering && wifiOn()) startDirectScan();
         main.post(rescan);
     }
 
-    void scanWifi() {
+    void scanWifi() { scanWifi(false); }
+
+    private void scanWifi(boolean retry) {
         if (!scanning) return;
         stopWifiScan();
-        if (!recovering) for (Room r : rooms.values()) { r.host = null; r.wifi = null; }
+        if (!recovering) for (Room r : rooms.values()) {
+            r.wifi = null;
+            if (!retry || !wifiOn()) r.host = null;
+            else if (r.host != null) {
+                String ip = r.host;
+                int port = r.port;
+                checks.execute(() -> {
+                    boolean ok = verifiedLocal(ip, port, r.rid);
+                    main.post(() -> {
+                        if (!scanning || rooms.get(r.rid) != r || !r.retryAddress()) return;
+                        if (!ok) { r.host = null; changed.run(); }
+                    });
+                });
+                // Only a new Wi-Fi listing can keep this address beyond the sighting window.
+                main.postDelayed(() -> {
+                    if (scanning && rooms.get(r.rid) == r && r.retryAddress()) {
+                        r.host = null;
+                        changed.run();
+                    }
+                }, Math.max(0, r.wifiSeen + 20_000 - System.currentTimeMillis()));
+            }
+        }
         if (!wifiOn()) { changed.run(); return; }
         nsdFind = new NsdManager.DiscoveryListener() {
             @Override public void onDiscoveryStarted(String t) { }
@@ -331,7 +374,7 @@ public final class Discovery {
             if (!recovering) rooms.values().removeIf(old -> old != r && dev.equals(old.dev) && old.host == null);
             if (r.dev == null) {
                 Diag.log("discovery", "found over Bluetooth");
-                if (!recovering && r.host == null) ble.prepare(dev);
+                if (!recovering) ble.prepare(dev, rid, port);
             }
             if (r.name == null) r.name = name;
             if (r.port == 0) r.port = port;
@@ -360,7 +403,7 @@ public final class Discovery {
             startBleScan(); // retry a failed scan after Bluetooth comes back or Android lifts a scan limit
             // Android's peer search shares the radio with Bluetooth and can delay
             // opening the private channel. Bluetooth already carries Direct details.
-            if (!recovering && (!ble.working() || rooms.isEmpty() && scanRetried)) discoverDirect();
+            if (!recovering && (!ble.working() || scanRetried && rooms().isEmpty())) discoverDirect();
             scanRetried = true;
             for (WifiListing listing : wifiListings.values()) verify(listing);
             changed.run();
@@ -422,6 +465,7 @@ public final class Discovery {
                 r.name = name.isEmpty() ? si.getServiceName() : name;
                 if (r.host == null) Diag.log("discovery", "verified shared Wi-Fi");
                 r.wifi = listing;
+                r.wifiSeen = System.currentTimeMillis();
                 r.host = si.getHost().getHostAddress();
                 r.port = si.getPort();
                 changed.run();
@@ -1018,7 +1062,7 @@ public final class Discovery {
     }
 
     void refreshBluetooth(Room r, BleLink.Mine mine, Runnable done) {
-        ble.fetch(r.dev, mine, info -> {
+        ble.fetch(r.dev, r.rid, r.port, mine, info -> {
             // Bluetooth can return a different instance of the same app on the host.
             if (info != null && (r.port == 0 || info.port == r.port)) {
                 r.lan = info.lan;

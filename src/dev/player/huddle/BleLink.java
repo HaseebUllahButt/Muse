@@ -275,6 +275,8 @@ final class BleLink {
 
     @SuppressLint("MissingPermission")
     void startScan(boolean foreground, Found found) {
+        main.removeCallbacks(stopIdleScan);
+        if (scanCb != null && foreground != scanForeground) stopRadioScan();
         scanWanted = true;
         scanForeground = foreground;
         scanFound = found;
@@ -303,9 +305,9 @@ final class BleLink {
                 int port = (d[8] & 0xff) << 8 | (d[9] & 0xff);
                 String name = new String(d, 10, d.length - 10, StandardCharsets.UTF_8);
                 main.post(() -> {
-                    if (this != scanCb) return;
+                    if (this != scanCb || !scanWanted) return;
                     worked();
-                    found.on(rid, name, port, r.getDevice());
+                    if (scanFound != null) scanFound.on(rid, name, port, r.getDevice());
                 });
             }
             @Override public void onScanFailed(int code) {
@@ -334,10 +336,19 @@ final class BleLink {
                 () -> { if (scanCb == cb) { scanCb = null; call("stop scan", () -> sc.stopScan(cb), false); } });
     }
 
-    @SuppressLint("MissingPermission")
+    private final Runnable stopIdleScan = this::stopRadioScan;
+
     void stopScan() {
         scanWanted = false;
         scanFound = null;
+        // Drop results now. Reuse the radio across refreshes and brief screen changes.
+        // Six separate foreground starts then take more than Android's 30 second window.
+        main.removeCallbacks(stopIdleScan);
+        if (scanCb != null) main.postDelayed(stopIdleScan, scanForeground ? 6200 : 0);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void stopRadioScan() {
         ScanCallback cb = scanCb;
         if (cb == null) return;
         scanCb = null;
@@ -345,13 +356,13 @@ final class BleLink {
         if (sc != null) call("stop scan", () -> sc.stopScan(cb), false);
     }
 
-    // Prepare at most one Bluetooth service while Nearby is visible. Do not
-    // exchange keys, IP addresses or join requests until the listener taps Join.
+    // One live exchange for one room and one tap. Never send guest addresses before the tap.
+    private static final long PREPARE_MS = 4000;
     private Contact nearby;
 
-    void prepare(BluetoothDevice dev) {
+    void prepare(BluetoothDevice dev, String rid, int port) {
         if (nearby != null || !usable()) return;
-        nearby = new Contact(dev);
+        nearby = new Contact(dev, rid, port);
         nearby.connect();
     }
 
@@ -368,15 +379,26 @@ final class BleLink {
         main.post(() -> { if (nearby == pending) pending.finish(null); });
     }
 
-    void fetch(BluetoothDevice dev, Mine mine, Got got) {
+    void fetch(BluetoothDevice dev, String rid, int port, Mine mine, Got got) {
         if (!usable()) { got.on(null); return; }
         Contact contact = nearby;
-        if (contact == null || !contact.dev.equals(dev)) {
-            if (contact != null) contact.finish(null);
-            contact = new Contact(dev);
-            contact.connect();
-        }
         nearby = null;
+        if (contact != null && contact.dev.equals(dev) && rid.equals(contact.rid)
+                && port == contact.port && now() - contact.started < PREPARE_MS) {
+            contact.request(mine, info -> {
+                if (info != null) got.on(info);
+                else fresh(dev, mine, got);
+            });
+            return;
+        }
+        if (contact != null) contact.finish(null);
+        fresh(dev, mine, got);
+    }
+
+    private void fresh(BluetoothDevice dev, Mine mine, Got got) {
+        if (!usable()) { got.on(null); return; }
+        Contact contact = new Contact(dev, null, 0);
+        contact.connect();
         contact.request(mine, got);
     }
 
@@ -392,10 +414,19 @@ final class BleLink {
         private boolean done;
         private final Runnable fail = () -> finish(null);
 
-        Contact(BluetoothDevice dev) { this.dev = dev; }
+        final long started = now();
+        final String rid;
+        final int port;
+        private byte[] sealedReply;
+
+        Contact(BluetoothDevice dev, String rid, int port) {
+            this.dev = dev;
+            this.rid = rid;
+            this.port = port;
+        }
 
         void connect() {
-            main.postDelayed(fail, 12000);
+            main.postDelayed(fail, PREPARE_MS);
             bt.post(() -> {
                 BluetoothGatt g = null;
                 try { g = dev.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE); }
@@ -424,11 +455,12 @@ final class BleLink {
             callback = got;
             main.removeCallbacks(fail);
             main.postDelayed(fail, 4500);
-            sendKey();
+            if (reply != null) deliver();
+            else sendKey();
         }
 
         private void sendKey() {
-            if (done || callback == null || key == null || pair != null || gatt == null) return;
+            if (done || key == null || pair != null || gatt == null) return;
             try { pair = newKeys(); } catch (Exception e) { finish(null); return; }
             BluetoothGatt g = gatt;
             BluetoothGattCharacteristic k = key;
@@ -480,23 +512,41 @@ final class BleLink {
             main.post(() -> {
                 if (done) return;
                 reply = status == BluetoothGatt.GATT_SUCCESS ? open(pair, value) : null;
-                BluetoothGattService service = link.getService(SERVICE);
-                BluetoothGattCharacteristic cand = service == null ? null : service.getCharacteristic(CAND_CHAR);
-                List<String> my = mine == null ? null : mine.udp();
-                if (reply != null && cand != null && my != null && !my.isEmpty()) {
-                    byte[] sealed = sealFor(pair, value, new JSONArray(my).toString());
-                    if (sealed != null) {
-                        Info got = reply;
-                        step(() -> {
-                            cand.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-                            cand.setValue(sealed);
-                            return link.writeCharacteristic(cand);
-                        }, got);
-                        return;
-                    }
-                }
-                finish(reply);
+                if (reply == null || port != 0 && reply.port != port) { finish(null); return; }
+                sealedReply = value;
+                if (callback != null) deliver();
             });
+        }
+
+        private void deliver() {
+            if (rid == null) { sendAddresses(); return; }
+            // A warm read can beat the guest's public address lookup. Let routes start
+            // now and send addresses on this same link while they run.
+            Got got = callback;
+            callback = null;
+            got.on(reply);
+            main.postDelayed(this::sendAddresses, 300);
+        }
+
+        private void sendAddresses() {
+            if (done) return;
+            BluetoothGatt link = gatt;
+            BluetoothGattService service = link.getService(SERVICE);
+            BluetoothGattCharacteristic cand = service == null ? null : service.getCharacteristic(CAND_CHAR);
+            List<String> my = mine == null ? null : mine.udp();
+            if (reply != null && cand != null && my != null && !my.isEmpty()) {
+                byte[] sealed = sealFor(pair, sealedReply, new JSONArray(my).toString());
+                if (sealed != null) {
+                    Info got = reply;
+                    step(() -> {
+                        cand.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                        cand.setValue(sealed);
+                        return link.writeCharacteristic(cand);
+                    }, got);
+                    return;
+                }
+            }
+            finish(reply);
         }
 
         void finish(Info info) {
