@@ -331,7 +331,7 @@ public final class Discovery {
             if (!recovering) rooms.values().removeIf(old -> old != r && dev.equals(old.dev) && old.host == null);
             if (r.dev == null) {
                 Diag.log("discovery", "found over Bluetooth");
-                if (!recovering && r.host == null) ble.prepare(dev);
+                if (!recovering) ble.prepare(dev, rid, port);
             }
             if (r.name == null) r.name = name;
             if (r.port == 0) r.port = port;
@@ -1018,7 +1018,7 @@ public final class Discovery {
     }
 
     void refreshBluetooth(Room r, BleLink.Mine mine, Runnable done) {
-        ble.fetch(r.dev, mine, info -> {
+        ble.fetch(r.dev, r.rid, r.port, mine, info -> {
             // Bluetooth can return a different instance of the same app on the host.
             if (info != null && (r.port == 0 || info.port == r.port)) {
                 r.lan = info.lan;

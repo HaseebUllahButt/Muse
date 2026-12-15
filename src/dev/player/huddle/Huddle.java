@@ -444,7 +444,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             }
         }
         Join join = new Join();
-        discovery.prepare(r, () -> guestCands, join::ready);
+        discovery.prepare(r, () -> attempt == joinAttempt && gu != null ? guestCands : null, join::ready);
         if (shared) {
             connectTimeoutMs = 1100;
             connect(r.host, r.port, join::start);
