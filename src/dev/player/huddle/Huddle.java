@@ -418,28 +418,37 @@ public final class Huddle implements Player.Listener, Player.Remote {
             connect("Bluetooth", r.psm, BtLink.to(app, r.dev, r.psm), () -> failJoin(fail));
         };
         Udp gu = startGuestUdp();
-        Runnable next = () -> {
-            if (role != JOINING || guestUdp != gu) return;
-            if (onlyBluetooth || testNoWifi) { bluetooth.run(); return; }
-            raceWifi(r, gu, bluetooth);
-        };
-        // Bluetooth gives the host's own addresses (also on its hotspot) and the Direct password, in private.
-        if (testNoWifi || onlyBluetooth || onlyDirect || r.host == null) {
-            discovery.prepare(r, () -> guestCands, next);
-            return;
+        boolean shared = !testNoWifi && !onlyBluetooth && !onlyDirect && r.host != null;
+        // Either the shared link or Bluetooth may finish first. Keep one race for this tap.
+        class Join {
+            boolean fetched;
+            RouteRace routes;
+            void start() {
+                if (attempt != joinAttempt || role != JOINING || guestUdp != gu) return;
+                if (onlyBluetooth || testNoWifi) { bluetooth.run(); return; }
+                wifiAttempt++;
+                dialingLocal = false;
+                boolean early = !fetched && !BleLink.localAddresses().contains(r.host);
+                routes = race = new RouteRace(early ? 2 : 1, () -> {
+                    dialingLocal = false;
+                    endRace();
+                    bluetooth.run();
+                });
+                if (fetched) raceWifi(r, gu, routes, null);
+                else if (early) probeLan(r, routes, r.host);
+            }
+            void ready() {
+                fetched = true;
+                if (!shared) start();
+                else if (routes != null && race == routes) raceWifi(r, gu, routes, r.host);
+            }
         }
-        // Same Wi-Fi first. Some networks (schools, offices) block phone-to-phone links, so ask
-        // Bluetooth for the details at the same time. Move on once the Wi-Fi try failed and both are done.
-        boolean[] fetched = {false}, wifiFailed = {false};
-        discovery.prepare(r, () -> guestCands, () -> {
-            fetched[0] = true;
-            if (wifiFailed[0]) next.run();
-        });
-        connectTimeoutMs = 1100;
-        connect(r.host, r.port, () -> {
-            wifiFailed[0] = true;
-            if (fetched[0]) next.run();
-        });
+        Join join = new Join();
+        discovery.prepare(r, () -> guestCands, join::ready);
+        if (shared) {
+            connectTimeoutMs = 1100;
+            connect(r.host, r.port, join::start);
+        }
     }
 
     // ---- Direct internet link ----
@@ -534,24 +543,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (dialingLocal && !discovery.directOwner(lastIp)) discovery.disconnectDirect();
     }
 
-    // Probe in parallel. Give local paths a short head start, never a full radio timeout.
-    private void raceWifi(Discovery.Room r, Udp udp, Runnable fallback) {
-        int attempt = ++wifiAttempt;
-        List<String> ips = onlyDirect || r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan);
-        if (!onlyDirect && r.host != null && !ips.contains(r.host)) ips.add(r.host);
-        ips.removeAll(BleLink.localAddresses());
-        boolean direct = r.pass != null && discovery.directAllowed() && discovery.wifiOn();
-        boolean internet = !onlyDirect && udp != null && r.udp != null && !r.udp.isEmpty() && r.udpSecret != null;
-        int count = ips.size() + (direct ? 1 : 0) + (internet ? 1 : 0);
-        Diag.log("route", "probe shared Wi-Fi=" + ips.size() + " Direct=" + direct + " internet=" + internet);
-        if (count == 0) { fallback.run(); return; }
-        dialingLocal = false;
-        RouteRace routes = race = new RouteRace(count, () -> {
-            dialingLocal = false;
-            endRace();
-            fallback.run();
-        });
-        for (String ip : ips) probes.execute(() -> {
+    private void probeLan(Discovery.Room r, RouteRace routes, String ip) {
+        probes.execute(() -> {
             boolean confirmed = false;
             try (java.net.Socket socket = new java.net.Socket()) {
                 socket.connect(new InetSocketAddress(ip, r.port), 700);
@@ -565,6 +558,23 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 connect(ip, r.port, failed);
             }));
         });
+    }
+
+    // Probe in parallel. Give local paths a short head start, never a full radio timeout.
+    private void raceWifi(Discovery.Room r, Udp udp, RouteRace routes, String alreadyProbed) {
+        int attempt = wifiAttempt;
+        List<String> ips = onlyDirect || r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan);
+        if (!onlyDirect && r.host != null && !ips.contains(r.host)) ips.add(r.host);
+        ips.removeAll(BleLink.localAddresses());
+        ips.remove(alreadyProbed);
+        boolean direct = r.pass != null && discovery.directAllowed() && discovery.wifiOn();
+        boolean internet = !onlyDirect && udp != null && r.udp != null && !r.udp.isEmpty() && r.udpSecret != null;
+        int count = ips.size() + (direct ? 1 : 0) + (internet ? 1 : 0);
+        Diag.log("route", "probe shared Wi-Fi=" + ips.size() + " Direct=" + direct + " internet=" + internet);
+        // Replace the pending Bluetooth result with the probes it unlocked.
+        routes.detailsReady(count);
+        if (race != routes) return;
+        for (String ip : ips) probeLan(r, routes, ip);
         if (internet) {
             udp.setSecret(r.udpSecret);
             new Thread(() -> {
@@ -589,7 +599,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     connect(ip, r.port, failed);
                 });
             });
-        }, ips.isEmpty() ? 0 : 180);
+        }, r.host != null || ips.isEmpty() ? 0 : 180);
         main.postDelayed(routes::endGrace, direct ? 450 : 180);
         // Bluetooth can carry the approval while Direct keeps connecting in the background.
         boolean control = !onlyDirect && r.dev != null && r.psm > 0 && discovery.bluetoothOn();

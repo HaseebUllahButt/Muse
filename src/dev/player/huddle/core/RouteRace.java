@@ -18,6 +18,13 @@ public final class RouteRace {
         this.fallback = fallback;
     }
 
+    /** Replace one pending lookup with the routes it found. */
+    public void detailsReady(int count) {
+        if (closed || remaining == 0) return;
+        remaining += count - 1;
+        select();
+    }
+
     /** A null dial means this probe failed. The dial calls its argument only on failure. */
     public void result(Path path, Consumer<Runnable> dial) {
         if (closed || remaining == 0) return;
