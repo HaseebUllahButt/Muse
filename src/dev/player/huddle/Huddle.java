@@ -386,6 +386,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Use Wi-Fi Direct first. An approved Bluetooth link can also arrange a local hotspot. */
     public void join(Discovery.Room r) {
         if (role != IDLE || myName().isEmpty()) return;
+        joinStarted = android.os.SystemClock.elapsedRealtime();
         role = JOINING;
         joinedRoom = r;
         failedGroup = null;
@@ -535,6 +536,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private int wifiAttempt;
     /** Each join and each end bumps this, so an old join time limit does nothing. */
     private int joinAttempt;
+    private long joinStarted;
 
     private RouteRace race;
     private boolean dialingLocal;
@@ -630,6 +632,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     void joinInvite(String key) {
         if (role != IDLE || myName().isEmpty()) return;
+        joinStarted = android.os.SystemClock.elapsedRealtime();
         discovery.stopScan();
         loadIndex();
         role = JOINING;
@@ -646,6 +649,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Joins by address, for tests: "192.168.1.5:47820". */
     public void joinAddress(String hostPort) {
         if (role != IDLE) return;
+        joinStarted = android.os.SystemClock.elapsedRealtime();
         String[] p = hostPort.split(":");
         role = JOINING;
         room = p[0];
@@ -1895,7 +1899,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 talk.reset(source);
                 pendingFail = null;
                 boolean restored = reconnecting();
-                Diag.log("join", (restored ? "reconnected " : "joined ") + connectionName());
+                Diag.log("join", restored ? "reconnected " + connectionName()
+                        : "joined " + connectionName() + " total ms=" + (android.os.SystemClock.elapsedRealtime() - joinStarted));
                 finishRecovery();
                 session = guest.session();
                 if (joinedRoom != null && session.bluetoothPort > 0) joinedRoom.psm = session.bluetoothPort;
