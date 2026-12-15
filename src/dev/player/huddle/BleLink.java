@@ -357,7 +357,9 @@ final class BleLink {
     }
 
     // One live exchange for one room and one tap. Never send guest addresses before the tap.
-    private static final long PREPARE_MS = 4000;
+    // The link stays warm for WARM_MS. A reply older than FRESH_MS is read again on the same link,
+    // because the host adds details (such as the Direct password) a few seconds after it starts.
+    private static final long WARM_MS = 12000, FRESH_MS = 4000;
     private Contact nearby;
 
     void prepare(BluetoothDevice dev, String rid, int port) {
@@ -384,7 +386,7 @@ final class BleLink {
         Contact contact = nearby;
         nearby = null;
         if (contact != null && contact.dev.equals(dev) && rid.equals(contact.rid)
-                && port == contact.port && now() - contact.started < PREPARE_MS) {
+                && port == contact.port && !contact.done) {
             contact.request(mine, info -> {
                 if (info != null) got.on(info);
                 else fresh(dev, mine, got);
@@ -414,10 +416,10 @@ final class BleLink {
         private boolean done;
         private final Runnable fail = () -> finish(null);
 
-        final long started = now();
         final String rid;
         final int port;
         private byte[] sealedReply;
+        private long repliedAt;
 
         Contact(BluetoothDevice dev, String rid, int port) {
             this.dev = dev;
@@ -426,7 +428,7 @@ final class BleLink {
         }
 
         void connect() {
-            main.postDelayed(fail, PREPARE_MS);
+            main.postDelayed(fail, WARM_MS);
             bt.post(() -> {
                 BluetoothGatt g = null;
                 try { g = dev.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE); }
@@ -455,6 +457,11 @@ final class BleLink {
             callback = got;
             main.removeCallbacks(fail);
             main.postDelayed(fail, 4500);
+            if (reply != null && now() - repliedAt >= FRESH_MS) {
+                reply = null;
+                sealedReply = null;
+                pair = null;
+            }
             if (reply != null) deliver();
             else sendKey();
         }
@@ -514,6 +521,7 @@ final class BleLink {
                 reply = status == BluetoothGatt.GATT_SUCCESS ? open(pair, value) : null;
                 if (reply == null || port != 0 && reply.port != port) { finish(null); return; }
                 sealedReply = value;
+                repliedAt = now();
                 if (callback != null) deliver();
             });
         }
