@@ -94,6 +94,9 @@ final class LocationPrompt {
         Toast.makeText(screen, "Turn on Location in your phone's quick settings.", Toast.LENGTH_LONG).show();
     }
 
+    /** True while the check runs or a Location box is open. */
+    boolean busy() { return checking || fallback != null; }
+
     void close() {
         checking = false;
         main.removeCallbacks(timeout);

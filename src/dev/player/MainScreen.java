@@ -731,7 +731,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         folderStep = false;
         showWelcome(Icons.SONG, "Let Muse find your music", blocked
                 ? "Muse needs to see the music on this phone. Tap below, open Permissions and allow Music and audio (or Files and media)."
-                : "To play your songs, Muse needs to see the music on this phone. It may also ask about nearby devices, used only to listen together with friends.",
+                : "To play your songs, Muse needs to see the music on this phone.",
                 blocked ? "Open app settings" : "Allow access to music", onAllow, null, null);
     }
 

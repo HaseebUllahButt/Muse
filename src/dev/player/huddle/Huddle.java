@@ -995,43 +995,41 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public void setAskFirst(boolean on) { prefs.edit().putBoolean("ask_first", on).apply(); fire(); }
 
     /** Every permission the app needs, missing ones only. Ask them all on first open. */
-    public static String[] missingPermissions(android.app.Activity a) {
-        ArrayList<String> want = new ArrayList<>();
-        want.add(Library.permission());
-        if (Build.VERSION.SDK_INT >= 33) want.add("android.permission.POST_NOTIFICATIONS");
-        want.addAll(Arrays.asList(BleLink.permissions()));
-        // Huddle voice and the visualizer both use the microphone.
-        want.add(android.Manifest.permission.RECORD_AUDIO);
+    /** Permissions Huddle needs to find phones that are not on this Wi-Fi. Empty when all are granted. */
+    static String[] findPermissions(android.app.Activity a) {
         ArrayList<String> out = new ArrayList<>();
-        for (String p : want) if (a.checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) out.add(p);
+        for (String p : BleLink.permissions())
+            if (a.checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) out.add(p);
         if (a.checkSelfPermission(Discovery.directPermission()) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             out.addAll(Arrays.asList(Discovery.directPermissions()));
         return out.toArray(new String[0]);
     }
 
     /**
-     * First-open setup: shows all permission prompts at once, then asks once not to limit the
-     * app's battery use (so a session is not cut when the screen is off). Safe to call every start.
+     * Everything Huddle asks for in one go: the find permissions and, on Android 13+, notifications
+     * (join requests and the Huddle notification). Music access and the microphone are asked where
+     * they are used.
      */
-    public static void setUp(android.app.Activity a, int requestCode) {
-        String[] miss = missingPermissions(a);
-        if (miss.length > 0) { a.requestPermissions(miss, requestCode); return; }
-        askBatteryOnce(a);
+    static String[] missingPermissions(android.app.Activity a) {
+        ArrayList<String> out = new ArrayList<>(Arrays.asList(findPermissions(a)));
+        String note = "android.permission.POST_NOTIFICATIONS";
+        if (Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(note) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            out.add(note);
+        return out.toArray(new String[0]);
     }
 
-    /** Call from onRequestPermissionsResult of the same request. */
-    public static void afterPermissions(android.app.Activity a) { askBatteryOnce(a); }
-
-    static void askBatteryOnce(android.app.Activity a) {
+    /** Asks once, when a Huddle starts, not to limit the app's battery use, so a session is not cut when the screen is off. */
+    static boolean askBatteryOnce(android.app.Activity a) {
         android.os.PowerManager pm = a.getSystemService(android.os.PowerManager.class);
-        if (pm == null || pm.isIgnoringBatteryOptimizations(a.getPackageName())) return;
+        if (pm == null || pm.isIgnoringBatteryOptimizations(a.getPackageName())) return false;
         SharedPreferences p = a.getSharedPreferences("huddle", Context.MODE_PRIVATE);
-        if (p.getBoolean("asked_battery", false)) return;
+        if (p.getBoolean("asked_battery", false)) return false;
         p.edit().putBoolean("asked_battery", true).apply();
         try {
             a.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     android.net.Uri.parse("package:" + a.getPackageName())));
-        } catch (Exception ignored) { }
+            return true;
+        } catch (Exception ignored) { return false; }
     }
 
     private java.util.Set<String> trusted() { return prefs.getStringSet("trusted", new HashSet<>()); }

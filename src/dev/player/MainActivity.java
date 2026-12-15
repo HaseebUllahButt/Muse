@@ -13,7 +13,7 @@ import dev.player.library.MusicFolders;
 import dev.player.playback.Player;
 
 public class MainActivity extends Activity {
-    private static final int REQ_PERMS = 1, REQ_STARTUP = 2;
+    private static final int REQ_PERMS = 1;
     private Player player;
     private MainScreen screen;
     private boolean asked;
@@ -52,8 +52,6 @@ public class MainActivity extends Activity {
         if (screen == null) return;
         selectTab(i);
         handleDebugIntent(i);
-        if (Intent.ACTION_MAIN.equals(i.getAction()) && Library.hasPermission(this))
-            dev.player.huddle.Huddle.setUp(this, REQ_STARTUP);
     }
 
     private void selectTab(Intent intent) {
@@ -77,7 +75,6 @@ public class MainActivity extends Activity {
         if (Library.hasPermission(this)) {
             Library.get().load(this, null);
             folderStepIfNeeded();
-            if (!getIntent().hasExtra("music_tab")) dev.player.huddle.Huddle.setUp(this, REQ_STARTUP);
             return;
         }
         screen.showPermissionScreen(false, this::askPermissions);
@@ -122,13 +119,12 @@ public class MainActivity extends Activity {
             return;
         }
         asked = true;
-        dev.player.huddle.Huddle.setUp(this, REQ_PERMS);
+        // Only music access here. Huddle asks for its own permissions when the user opens it.
+        requestPermissions(new String[] { Library.permission() }, REQ_PERMS);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-        if (code != REQ_PERMS && code != REQ_STARTUP) return;
-        dev.player.huddle.Huddle.afterPermissions(this);
-        if (code == REQ_STARTUP) return;
+        if (code != REQ_PERMS) return;
         if (Library.hasPermission(this)) {
             Library.get().load(this, null);
             folderStepIfNeeded();

@@ -55,7 +55,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private Huddle huddle;
     private LocationPrompt locationPrompt;
-    private boolean waitingForPermissions, nearbyBlocked;
+    private boolean nearbyBlocked;
     private float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout body, footer;
@@ -176,20 +176,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         if (dev.player.TestMode.allowed(this)) huddle.handleDebugIntent(getIntent());
         if (getIntent().getData() != null) openInvite(getIntent());
-        else {
-            waitingForPermissions = Huddle.missingPermissions(this).length != 0;
-            Huddle.setUp(this, REQ);
-        }
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused || locationPrompt == null || waitingForPermissions) return;
-        if (nearbyBlocked && huddle.discovery.nearbyAllowed()) {
+        if (!focused || locationPrompt == null) return;
+        if (nearbyBlocked && Huddle.findPermissions(this).length == 0) {
             nearbyBlocked = false;
             refreshNearby();
         }
-        locationPrompt.check(false);
+        if (walking) walkLater(300);
+        else maybeAskBattery();
     }
 
     @Override public void onBackPressed() { backToPlayer(); }
@@ -225,11 +222,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             huddle.loadIndex();
         }
         handler.post(tick);
+        walkLater(400);
         render(true);
     }
 
     @Override protected void onStop() {
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(walkNext);
         huddle.removeListener(this);
         if (!huddle.reconnecting()) huddle.discovery.stopScan();
         super.onStop();
@@ -245,7 +244,17 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     /** A room the user tapped before Bluetooth was on: join it once Bluetooth finds it. */
     private String pendingJoin;
 
+    /** The last join the user started, so a failed one can be tried again with one tap. */
+    private String retryRid, retryName, retryKey;
+    private boolean joinFailed;
+    private int lastRole = Huddle.IDLE;
+
     @Override public void onHuddleChanged() {
+        int role = huddle.role();
+        if (lastRole == Huddle.JOINING && role == Huddle.IDLE && !huddle.message().isEmpty()) joinFailed = true;
+        if (role != Huddle.IDLE) joinFailed = false;
+        lastRole = role;
+        if (role == Huddle.HOSTING || role == Huddle.JOINED) maybeAskBattery();
         if (huddle.role() == Huddle.IDLE && !huddle.discovery.isScanning()) huddle.discovery.startScan();
         if (pendingJoin != null && huddle.role() == Huddle.IDLE) {
             for (Discovery.Room r : huddle.discovery.rooms()) {
@@ -316,8 +325,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         StringBuilder b = new StringBuilder().append(huddle.role()).append('|').append(huddle.roomName());
         if (huddle.role() == Huddle.IDLE) {
             for (Discovery.Room r : huddle.discovery.rooms()) b.append('|').append(r.rid).append(r.name).append(r.how());
-            b.append(huddle.myName()).append(huddle.discovery.nearbyAllowed()).append(huddle.discovery.locationOff())
-                    .append(huddle.discovery.bluetoothOn()).append(huddle.discovery.bluetoothStuck());
+            b.append(huddle.myName()).append(needs()).append(nearbyBlocked)
+                    .append(huddle.discovery.bluetoothOn()).append(huddle.discovery.bluetoothStuck())
+                    .append(joinFailed).append(pendingJoin);
         } else {
             for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
@@ -341,7 +351,19 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             android.widget.Toast.makeText(this, "Leave your current Huddle first.", android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
-        joinDialog(link);
+        String key = RemoteInvite.parse(link);
+        if (key == null) {
+            android.widget.Toast.makeText(this, "Invalid invite link.", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        joinInvite(key);
+    }
+
+    private void joinInvite(String key) {
+        retryRid = null;
+        retryName = null;
+        retryKey = key;
+        huddle.joinInvite(key);
     }
 
     private void joinDialog(String link) {
@@ -368,7 +390,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 return;
             }
             prompt.dismiss();
-            huddle.joinInvite(key);
+            joinInvite(key);
         }));
         prompt.show();
     }
@@ -478,6 +500,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         tap(start, () -> { switchOn(); huddle.host(); });
         body.addView(start, matchWrap(0, 0, 0, 8, px(52)));
         body.addView(button("Join with link", false, () -> joinDialog(null)), matchWrap(0, 0, 0, 22));
+        // An expired invite cannot work again, so only offer a retry when it can help.
+        if (joinFailed && !(retryKey != null && huddle.message().contains("expired"))) retryCard();
+        if (!needs().isEmpty()) setUpCard();
 
         LinearLayout head = row();
         View dot = new View(this);
@@ -504,29 +529,162 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             words.addView(text(r.how(), 13, GREY, false));
             c.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             c.addView(pill("Join", WHITE, 0xFF000000));
-            tap(c, () -> {
-                // Not on the same Wi-Fi and Bluetooth is off: the private join details need Bluetooth.
-                if (r.host == null && r.dev == null && huddle.discovery.bluetoothOff()) {
-                    pendingJoin = r.rid;
-                    switchOn();
-                } else { switchOn(); huddle.join(r); }
-            });
+            tap(c, () -> joinRoom(r));
             body.addView(c, matchWrap(0, 0, 0, 10));
         }
 
         if (huddle.discovery.bluetoothStuck()) {
             hint("Bluetooth is not responding on this phone. Turn Bluetooth off and on again to find nearby phones.",
                     "Bluetooth settings", this::openBluetoothSettings);
-        } else if (!huddle.discovery.bluetoothOn() && rooms.isEmpty()) {
-            hint("Turn on Bluetooth to find phones that are not on your Wi‑Fi.", "Turn on", this::askBluetooth);
         }
-        if (!huddle.discovery.nearbyAllowed()) {
-            askNearby();
-        } else if (huddle.discovery.locationOff()) {
-            hint("Turn on Location to find phones that are not on your Wi‑Fi. Android needs it for this.",
-                    "Turn on Location", () -> locationPrompt.check(true));
-        }
+    }
 
+    private void joinRoom(Discovery.Room r) {
+        retryRid = r.rid;
+        retryName = r.name == null ? "the phone nearby" : r.name;
+        retryKey = null;
+        joinFailed = false;
+        // Not on the same Wi-Fi and Bluetooth is off: the private join details need Bluetooth.
+        if (r.host == null && r.dev == null && huddle.discovery.bluetoothOff()) {
+            pendingJoin = r.rid;
+            switchOn();
+        } else { switchOn(); huddle.join(r); }
+    }
+
+    private void retryCard() {
+        LinearLayout c = card(CARD2);
+        boolean looking = pendingJoin != null && pendingJoin.equals(retryRid);
+        String who = retryKey != null ? "the Huddle from your invite" : retryName;
+        c.addView(text(looking ? "Looking for " + who + "…" : "Could not join " + who + ".", 15, WHITE, true));
+        if (looking) {
+            c.addView(text("Muse joins as soon as it finds the phone.", 13, GREY, false), matchWrap(0, 4, 0, 0));
+        } else {
+            TextView again = pill("Try again", WHITE, 0xFF000000);
+            tap(again, this::retryJoin);
+            c.addView(again, wrap(0, 10, 0, 0));
+        }
+        body.addView(c, matchWrap(0, 0, 0, 16));
+    }
+
+    private void retryJoin() {
+        joinFailed = false;
+        if (retryKey != null) { huddle.joinInvite(retryKey); render(true); return; }
+        for (Discovery.Room r : huddle.discovery.rooms()) {
+            if (r.rid.equals(retryRid)) { joinRoom(r); render(true); return; }
+        }
+        // Not in the list yet: join it the moment it shows up.
+        joinFailed = true;
+        pendingJoin = retryRid;
+        switchOn();
+        render(true);
+    }
+
+    // ---- Getting the phone ready: one card, one tap ----
+
+    private enum Need { PERMISSION, LOCATION, BLUETOOTH, WIFI }
+
+    /** What this phone still needs to find and reach phones that are not on its Wi-Fi. */
+    private List<Need> needs() {
+        List<Need> out = new ArrayList<>();
+        if (Huddle.findPermissions(this).length > 0) out.add(Need.PERMISSION);
+        if (huddle.discovery.locationOff()) out.add(Need.LOCATION);
+        if (huddle.discovery.bluetoothOff()) out.add(Need.BLUETOOTH);
+        if (!huddle.discovery.wifiOn()) out.add(Need.WIFI);
+        return out;
+    }
+
+    private void setUpCard() {
+        List<Need> missing = needs();
+        LinearLayout c = card(CARD);
+        c.addView(text("Get ready to Huddle", 17, WHITE, true));
+        c.addView(text("Muse uses these to find your friend's phone and send songs fast. It never reads where you are.",
+                13, GREY, false), matchWrap(0, 4, 0, 8));
+        String permission = Build.VERSION.SDK_INT >= 33 ? "Nearby devices"
+                : Build.VERSION.SDK_INT >= 31 ? "Nearby devices and location" : "Location permission";
+        checkRow(c, permission, !missing.contains(Need.PERMISSION));
+        if (Build.VERSION.SDK_INT < 33) checkRow(c, "Location turned on", !missing.contains(Need.LOCATION));
+        android.bluetooth.BluetoothManager bt = getSystemService(android.bluetooth.BluetoothManager.class);
+        if (bt != null && bt.getAdapter() != null)
+            checkRow(c, "Bluetooth on", !missing.contains(Need.BLUETOOTH));
+        checkRow(c, "Wi-Fi on (no network needed)", !missing.contains(Need.WIFI));
+        boolean settings = nearbyBlocked && missing.contains(Need.PERMISSION);
+        TextView go = pill(settings ? "Open app settings" : "Set up", WHITE, 0xFF000000);
+        tap(go, () -> startSetUp(true));
+        c.addView(go, wrap(0, 12, 0, 0));
+        body.addView(c, matchWrap(0, 0, 0, 20));
+    }
+
+    private void checkRow(LinearLayout c, String label, boolean done) {
+        TextView t = text((done ? "\u2713  " : "\u25CB  ") + label, 14, done ? GREY : WHITE, !done);
+        t.setContentDescription(label + (done ? ", done" : ", not done"));
+        c.addView(t, matchWrap(0, 4, 0, 0));
+    }
+
+    /** Walks through each missing item, one system box at a time. */
+    private boolean walking;
+    private long walkWaitUntil;
+    private final java.util.EnumSet<Need> tried = java.util.EnumSet.noneOf(Need.class);
+    private final Runnable walkNext = this::walkStep;
+
+    private void startSetUp(boolean fromCard) {
+        if (fromCard && nearbyBlocked && Huddle.findPermissions(this).length > 0) { openAppSettings(); return; }
+        if (needs().isEmpty()) return;
+        walking = true;
+        tried.clear();
+        if (nearbyBlocked) tried.add(Need.PERMISSION);
+        walkWaitUntil = 0;
+        walkStep();
+    }
+
+    private void walkLater(long ms) {
+        handler.removeCallbacks(walkNext);
+        if (walking) handler.postDelayed(walkNext, ms);
+    }
+
+    private void walkStep() {
+        if (!walking || isFinishing() || isDestroyed()) return;
+        // A system box is open, or one is about to open: wait until this screen is in front again.
+        if (!hasWindowFocus() || locationPrompt.busy() || android.os.SystemClock.uptimeMillis() < walkWaitUntil) {
+            walkLater(400);
+            return;
+        }
+        for (Need n : needs()) {
+            if (n == Need.LOCATION && !huddle.discovery.nearbyAllowed()) continue;
+            if (!tried.add(n)) continue;
+            walkWaitUntil = android.os.SystemClock.uptimeMillis() + 1200;
+            switch (n) {
+                case PERMISSION -> requestPermissions(Huddle.missingPermissions(this), REQ);
+                case LOCATION -> locationPrompt.check(true);
+                case BLUETOOTH -> {
+                    if (!huddle.discovery.turnOnBluetooth()) {
+                        try { startActivityForResult(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BLUETOOTH); }
+                        catch (Exception ignored) { }
+                    }
+                }
+                case WIFI -> askWifi();
+            }
+            walkLater(400);
+            return;
+        }
+        walking = false;
+        render(true);
+        maybeAskBattery();
+    }
+
+    /** Once, when a Huddle is running and no other box is open. */
+    private void maybeAskBattery() {
+        int role = huddle.role();
+        if (walking || !hasWindowFocus() || (role != Huddle.HOSTING && role != Huddle.JOINED)) return;
+        if (Huddle.askBatteryOnce(this))
+            android.widget.Toast.makeText(this, "Allow this so the music keeps playing when the screen is off.",
+                    android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private void openAppSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + getPackageName())));
+        } catch (android.content.ActivityNotFoundException | SecurityException ignored) { }
     }
 
     private void buildJoining() {
@@ -534,11 +692,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         boolean restoring = huddle.reconnecting();
         c.addView(text(restoring ? huddle.syncText() : "Joining " + huddle.roomName() + "…", 20, WHITE, true));
         int code = huddle.waitCode();
-        String msg = code >= 0 ? "Waiting for the host to let you in."
-                : restoring ? "Muse will sync again when it finds the host." : "Connecting the phones. This takes a few seconds.";
-        TextView t = text(msg, 14, GREY, false);
-        t.setPadding(0, px(4), 0, 0);
-        c.addView(t);
+        if (restoring) {
+            TextView t = text("Muse will sync again when it finds the host.", 14, GREY, false);
+            t.setPadding(0, px(4), 0, 0);
+            c.addView(t);
+        } else {
+            boolean invite = retryKey != null && retryRid == null;
+            String name = huddle.roomName();
+            step(c, invite ? "Invite opened" : "Found " + (name.isEmpty() ? "the phone" : name), 2);
+            step(c, code >= 0 ? "Waiting for the host to let you in" : "Connecting the phones", 1);
+            step(c, "Getting the song", 0);
+            step(c, "Playing in sync", 0);
+        }
         if (code >= 0) {
             TextView k = text(String.format("%04d", code), 30, WHITE, true);
             k.setLetterSpacing(0.3f);
@@ -548,6 +713,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
         body.addView(c, matchWrap(0, 0, 0, 16));
         footer.addView(button(restoring ? "Leave" : "Cancel", false, huddle::leave));
+    }
+
+    /** One line of the join steps: 2 done, 1 now, 0 next. */
+    private void step(LinearLayout c, String label, int state) {
+        String mark = state == 2 ? "\u2713  " : state == 1 ? "\u25CF  " : "\u25CB  ";
+        TextView t = text(mark + label, 14, state == 1 ? WHITE : state == 2 ? GREY : DIM, state == 1);
+        c.addView(t, matchWrap(0, 6, 0, 0));
     }
 
     private static boolean playingTogether(String status) {
@@ -747,7 +919,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private void pickSong() {
         if (!Library.hasPermission(this)) {
             if (!huddle.sharedSongs().isEmpty()) showSongs();
-            else Huddle.setUp(this, REQ);
+            else requestPermissions(new String[] { Library.permission() }, REQ);
             return;
         }
         Library.get().load(this, () -> {
@@ -758,7 +930,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == REQ_BLUETOOTH) { askWifi(); return; }
+        if (request == REQ_BLUETOOTH) { walkLater(300); return; }
         if (request == MusicFolders.REQ_PICK && result == RESULT_OK && data != null
                 && MusicFolders.handleResult(this, data)) {
             Library.get().load(this, () -> {
@@ -1254,14 +1426,13 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         if (code != REQ) return;
-        waitingForPermissions = false;
-        Huddle.afterPermissions(this);
-        String nearby = Discovery.directPermission();
-        if (java.util.Arrays.asList(perms).contains(nearby))
-            nearbyBlocked = !huddle.discovery.nearbyAllowed() && !shouldShowRequestPermissionRationale(nearby);
-        handler.post(() -> locationPrompt.check(false));
-        if (huddle.discovery.nearbyAllowed()) refreshNearby();
+        // Denied with "Don't ask again": Android will not show the box, so the card sends the user to settings.
+        boolean blocked = false;
+        for (String p : Huddle.findPermissions(this)) if (!shouldShowRequestPermissionRationale(p)) blocked = true;
+        if (java.util.Arrays.asList(perms).contains(Discovery.directPermission())) nearbyBlocked = blocked;
+        if (Huddle.findPermissions(this).length == 0) refreshNearby();
         render(true);
+        walkLater(300);
     }
 
     private void refreshNearby() {
@@ -1291,16 +1462,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                     return;
                 } catch (android.content.ActivityNotFoundException | SecurityException ignored) { }
             }
-            waitingForPermissions = true;
-            requestPermissions(Discovery.directPermissions(), REQ);
+            requestPermissions(Huddle.missingPermissions(this), REQ);
         });
     }
 
-    private void switchOn() {
-        if (!huddle.discovery.bluetoothOff() || huddle.discovery.turnOnBluetooth()) { askWifi(); return; }
-        try { startActivityForResult(new Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BLUETOOTH); }
-        catch (Exception e) { askWifi(); }
-    }
+    /** Before starting or joining: ask for whatever is still missing, one box at a time. */
+    private void switchOn() { startSetUp(false); }
 
     /** Android's small Wi-Fi panel. Apps cannot switch Wi-Fi on by themselves on Android 10 and later. */
     private void askWifi() {
@@ -1391,6 +1558,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private LinearLayout.LayoutParams matchWrap(int l, int t, int r, int b, int h) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h);
+        lp.setMargins(px(l), px(t), px(r), px(b));
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams wrap(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMargins(px(l), px(t), px(r), px(b));
         return lp;
     }
