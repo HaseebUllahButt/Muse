@@ -285,7 +285,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
 
     private void applyInsets(WindowInsets in) {
         if (in == null) return;
-        Insets bars = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        Insets bars = dev.player.Compat.insets(in, dev.player.Compat.BARS | dev.player.Compat.CUTOUT);
         applyPadding(bars.top, bars.bottom);
     }
 

@@ -92,27 +92,27 @@ public final class LibSheet extends Dialog {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            w.setDecorFitsSystemWindows(false);
+            dev.player.Compat.edgeToEdge(w);
             w.setStatusBarColor(0);
             w.setNavigationBarColor(0);
             w.setNavigationBarContrastEnforced(false);
             w.setStatusBarContrastEnforced(false);
-            android.view.WindowInsetsController ic = w.getInsetsController();
-            if (ic != null) ic.setSystemBarsAppearance(0, android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+            dev.player.Compat.lightBarIcons(w);
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setDimAmount(0.6f);
             w.setWindowAnimations(0);
-            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+            // Android 10 reports the keyboard only when the window may resize.
+            w.setSoftInputMode(dev.player.Compat.R ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                    : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
         root.setOnApplyWindowInsetsListener((v, in) -> {
-            int nav = in.getInsets(WindowInsets.Type.navigationBars()).bottom;
-            int ime = in.getInsets(WindowInsets.Type.ime()).bottom;
-            int top = in.getInsets(WindowInsets.Type.statusBars()).top;
+            int nav = dev.player.Compat.insets(in, dev.player.Compat.NAV).bottom;
+            int ime = dev.player.Compat.ime(in);
+            int top = dev.player.Compat.insets(in, dev.player.Compat.STATUS).top;
             box.setPadding(0, 0, 0, Math.max(nav, ime));
             int maxH = v.getHeight() > 0 ? (int) ((v.getHeight() - top) * 0.85f) : 0;
             if (maxH > 0) limitHeight(maxH);
-            return WindowInsets.CONSUMED;
+            return dev.player.Compat.consumed(in);
         });
         setOnShowListener(d -> enter());
     }

@@ -1,6 +1,6 @@
 ![Muse, an offline music player for Android, showing Now Playing](docs/muse.jpg)
 
-**[Download Muse.apk](https://github.com/HaseebUllahButt/Muse/releases/latest/download/Muse.apk)** · Android 11 or later · [Release notes](https://github.com/HaseebUllahButt/Muse/releases/latest)
+**[Download Muse.apk](https://github.com/HaseebUllahButt/Muse/releases/latest/download/Muse.apk)** · Android 10 or later · [Release notes](https://github.com/HaseebUllahButt/Muse/releases/latest)
 
 Muse plays music stored on your phone. Browse your folders, search by song or artist,
 and save your own equalizer presets. Use **Huddle** to listen together on nearby phones.
@@ -10,7 +10,7 @@ Anyone in the group can choose the next song.
 
 ## Play music
 
-1. Open Muse on a phone with Android 11 or later.
+1. Open Muse on a phone with Android 10 or later.
 2. Enter your name and tap **Continue**. Friends see this name in Huddle.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
@@ -102,7 +102,7 @@ Muse can then offer a local hotspot for missing songs. Android can ask you to jo
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 
 If Huddle stays on Bluetooth, tap **Use faster Wi-Fi** on either phone.
-On Android 11 and 12, tap **OK** when Huddle asks to turn on Location.
+On Android 10, 11 and 12, tap **OK** when Huddle asks to turn on Location.
 If you skip the prompt, tap **Turn on Location** in Huddle to try again.
 If the phone cannot show the prompt, tap **Open settings**. Muse does not request your coordinates.
 Let Muse set up the connection. Starting the phone's mobile hotspot can disconnect Wi-Fi Direct.

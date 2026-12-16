@@ -66,8 +66,8 @@ public class PanelFrame extends FrameLayout {
         col.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
         setOnApplyWindowInsetsListener((v, in) -> {
-            int top = in.getInsets(WindowInsets.Type.statusBars()).top;
-            bottomInset = in.getInsets(WindowInsets.Type.navigationBars()).bottom;
+            int top = dev.player.Compat.insets(in, dev.player.Compat.STATUS).top;
+            bottomInset = dev.player.Compat.insets(in, dev.player.Compat.NAV).bottom;
             col.setPadding(0, top, 0, 0);
             scroll.setPadding(0, 0, 0, bottomInset);
             return in;

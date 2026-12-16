@@ -11,7 +11,6 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.Editable;
 import android.view.KeyEvent;
-import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
@@ -63,8 +62,7 @@ public final class PlayerProfile {
         Ui.init(activity);
         ScrollView page = (ScrollView) activity.getLayoutInflater().inflate(R.layout.welcome, null);
         page.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            android.graphics.Insets bars = Compat.insets(insets, Compat.BARS | Compat.CUTOUT | Compat.IME);
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
@@ -85,7 +83,7 @@ public final class PlayerProfile {
         });
         next.setOnClickListener(v -> {
             if (!save(activity, input.getText().toString())) return;
-            activity.getWindow().getInsetsController().hide(WindowInsets.Type.ime());
+            Compat.hideKeyboard(activity.getWindow());
             done.run();
         });
         input.setOnEditorActionListener((v, action, key) -> {
@@ -96,7 +94,7 @@ public final class PlayerProfile {
         activity.setContentView(page);
         input.requestFocus();
         input.post(() -> {
-            if (input.hasFocus() && input.isAttachedToWindow()) input.getWindowInsetsController().show(WindowInsets.Type.ime());
+            if (input.hasFocus() && input.isAttachedToWindow()) Compat.showKeyboard(input);
         });
     }
 

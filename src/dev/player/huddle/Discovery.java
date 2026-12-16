@@ -10,7 +10,6 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.location.LocationManager;
 import android.net.ConnectivityManager;
-import android.net.IpPrefix;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.nsd.NsdManager;
@@ -491,7 +490,7 @@ public final class Discovery {
                 var link = cm.getLinkProperties(network);
                 if (link == null || link.getLinkAddresses().stream().noneMatch(local ->
                         !address.equals(local.getAddress())
-                        && new IpPrefix(local.getAddress(), local.getPrefixLength()).contains(address))) continue;
+                        && Net.samePrefix(local.getAddress(), address, local.getPrefixLength()))) continue;
                 tried = true;
                 try (Socket socket = network.getSocketFactory().createSocket()) {
                     socket.connect(new InetSocketAddress(address, port), 900);
@@ -521,7 +520,7 @@ public final class Discovery {
                 for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
                     InetAddress local = ia.getAddress();
                     if (local instanceof java.net.Inet4Address && !local.equals(address)
-                            && new IpPrefix(local, ia.getNetworkPrefixLength()).contains(address)) return true;
+                            && Net.samePrefix(local, address, ia.getNetworkPrefixLength())) return true;
                 }
             }
         } catch (Exception ignored) { }
@@ -1212,7 +1211,7 @@ public final class Discovery {
                 var ip = address.getAddress();
                 int prefix = address.getNetworkPrefixLength();
                 if (ip instanceof java.net.Inet4Address && ip.isSiteLocalAddress() && !owner.equals(ip)
-                        && prefix > 0 && prefix <= 32 && new IpPrefix(ip, prefix).contains(owner))
+                        && prefix > 0 && prefix <= 32 && Net.samePrefix(ip, owner, prefix))
                     return ip.getHostAddress();
             }
         } catch (java.net.SocketException | SecurityException ignored) { }

@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Window;
-import android.view.WindowInsetsController;
 
 import dev.player.library.Library;
 import dev.player.library.MusicFolders;
@@ -21,7 +20,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         Window w = getWindow();
-        w.setDecorFitsSystemWindows(false);
+        Compat.edgeToEdge(w);
         w.setStatusBarColor(0);
         w.setNavigationBarColor(0);
         if (TestMode.allowed(this) && getIntent().hasExtra("debug_name"))
@@ -31,9 +30,7 @@ public class MainActivity extends Activity {
             openPlayer();
             dev.player.updates.Updates.opened(this);
         });
-        WindowInsetsController c = w.getInsetsController();
-        if (c != null) c.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        Compat.lightBarIcons(w);
     }
 
     private void openPlayer() {
@@ -120,7 +117,7 @@ public class MainActivity extends Activity {
         }
         asked = true;
         // Only music access here. Huddle asks for its own permissions when the user opens it.
-        requestPermissions(new String[] { Library.permission() }, REQ_PERMS);
+        requestPermissions(Library.permissions(), REQ_PERMS);
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {

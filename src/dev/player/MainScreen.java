@@ -18,8 +18,6 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -278,8 +276,8 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         addView(panelHost, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         setOnApplyWindowInsetsListener((v, in) -> {
-            statusTop = in.getInsets(WindowInsets.Type.statusBars()).top;
-            navBottom = in.getInsets(WindowInsets.Type.navigationBars()).bottom;
+            statusTop = Compat.insets(in, Compat.STATUS).top;
+            navBottom = Compat.insets(in, Compat.NAV).bottom;
             applyInsets();
             return in; // panels read the insets too
         });
@@ -1269,11 +1267,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     private void updateWindowState() {
         boolean onPlayer = scene < 0.5f && panels.isEmpty() && permissionView == null;
         setKeepScreenOn(onPlayer && prefs.getBoolean(Prefs.KEEP_SCREEN_ON, false));
-        WindowInsetsController wic = getWindowInsetsController();
-        if (wic == null) return;
-        int want = 0;
-        if ((wic.getSystemBarsAppearance() & WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != want)
-            wic.setSystemBarsAppearance(want, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+        Compat.lightStatusIcons(this);
     }
 
     /** Data for the cover pager and the mini player: the current queue. */

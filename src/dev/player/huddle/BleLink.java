@@ -264,7 +264,7 @@ final class BleLink {
         return app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** Bluetooth permissions this Android version needs (empty on Android 11: location covers it). */
+    /** Bluetooth permissions this Android version needs (empty on Android 10 and 11: location covers it). */
     static String[] permissions() {
         if (Build.VERSION.SDK_INT < 31) return new String[0];
         return new String[] { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT",

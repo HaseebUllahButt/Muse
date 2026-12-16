@@ -175,7 +175,13 @@ final class LibraryActions {
     void delete(List<Song> songs) {
         List<Song> list = library(songs);
         if (list.isEmpty()) { toast("This song can't be deleted here"); return; }
-        if (!Environment.isExternalStorageManager()) {
+        if (!Compat.allFiles(c)) {
+            if (!Compat.R) {
+                Activity a = activity();
+                toast("Allow storage access once, then deleting is instant");
+                if (a != null) a.requestPermissions(new String[] {android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 73);
+                return;
+            }
             toast("Allow “All files access” once, then deleting is instant");
             try {
                 c.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -279,7 +285,7 @@ final class LibraryActions {
         if (leftoversChecked) return;
         leftoversChecked = true;
         Set<String> set = prefs().getStringSet("trash", null);
-        if (set == null || set.isEmpty() || !Environment.isExternalStorageManager()) return;
+        if (set == null || set.isEmpty() || !Compat.allFiles(c)) return;
         ArrayList<String[]> moved = new ArrayList<>();
         HashSet<Long> ids = new HashSet<>();
         for (String e : set) {
@@ -372,7 +378,7 @@ final class LibraryActions {
             return;
         }
         prefs().edit().putBoolean("perm_asked", true).apply();
-        a.requestPermissions(new String[] {Library.permission()}, REQ_PERMS);
+        a.requestPermissions(Library.permissions(), REQ_PERMS);
     }
 
     // ---------------- activity results ----------------

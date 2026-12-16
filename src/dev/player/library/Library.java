@@ -77,6 +77,12 @@ public final class Library {
                 : Manifest.permission.READ_EXTERNAL_STORAGE;
     }
 
+    /** Permissions to ask for with music access. Android 10 also needs write access to delete songs. */
+    public static String[] permissions() {
+        return Build.VERSION.SDK_INT >= 30 ? new String[] {permission()}
+                : new String[] {permission(), Manifest.permission.WRITE_EXTERNAL_STORAGE};
+    }
+
     /** True if the app may read music files. */
     public static boolean hasPermission(Context c) {
         return c.checkSelfPermission(permission()) == PackageManager.PERMISSION_GRANTED;
@@ -303,11 +309,14 @@ public final class Library {
         return c != 0 ? c : Text.compareKeys(a.key, b.key);
     };
 
+    /** Android 10 has no album artist, genre, bit rate or change count in its song list. Those columns hold the ID. */
+    private static final boolean NEW = Build.VERSION.SDK_INT >= 30;
+
     private static Song readSong(Cursor q, String path) {
         return new Song(q.getLong(0), q.getString(1), q.getString(2), q.getString(3),
-                q.getString(4), q.getString(5), q.getInt(6), q.getInt(7), q.getInt(8),
+                NEW ? q.getString(4) : null, NEW ? q.getString(5) : null, q.getInt(6), q.getInt(7), q.getInt(8),
                 q.getLong(9), path, q.getLong(11), q.getLong(12),
-                q.getLong(13), q.getInt(14), q.getString(15), q.getLong(17), q.getLong(18));
+                q.getLong(13), NEW ? q.getInt(14) : 0, q.getString(15), q.getLong(17), NEW ? q.getLong(18) : 0);
     }
 
     private static Scan scan(Context c) {
@@ -323,13 +332,16 @@ public final class Library {
             Set<Long> queued = renameSince == Long.MAX_VALUE ? Collections.emptySet() : SongRename.queued(c);
             String[] cols = {
                 MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.ALBUM_ARTIST, MediaStore.Audio.Media.GENRE,
+                MediaStore.Audio.Media.ALBUM, NEW ? MediaStore.Audio.Media.ALBUM_ARTIST : MediaStore.Audio.Media._ID,
+                NEW ? MediaStore.Audio.Media.GENRE : MediaStore.Audio.Media._ID,
                 MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.TRACK, MediaStore.Audio.Media.YEAR,
                 MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.DATA,
                 MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ARTIST_ID,
-                MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.BITRATE, MediaStore.Audio.Media.MIME_TYPE,
+                MediaStore.Audio.Media.SIZE, NEW ? MediaStore.Audio.Media.BITRATE : MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.MIME_TYPE,
                 MediaStore.Audio.Media.OWNER_PACKAGE_NAME, MediaStore.Audio.Media.DATE_MODIFIED,
-                MediaStore.Audio.Media.GENERATION_MODIFIED, MediaStore.Audio.Media.VOLUME_NAME,
+                NEW ? MediaStore.Audio.Media.GENERATION_MODIFIED : MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.VOLUME_NAME,
             };
             try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
                     MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)) {

@@ -19,7 +19,8 @@ final class SongRename {
     private SongRename() {}
 
     static long since(Context c) {
-        if (!Environment.isExternalStorageManager()) return Long.MAX_VALUE;
+        // Android 10 cannot rename through the media list, so new songs keep their names there.
+        if (!dev.player.Compat.R || !Environment.isExternalStorageManager()) return Long.MAX_VALUE;
         try {
             return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).firstInstallTime / 1000;
         } catch (PackageManager.NameNotFoundException e) {
@@ -67,7 +68,7 @@ final class SongRename {
                 Files.move(oldLyrics.toPath(), newLyrics.toPath());
                 movedLyrics = true;
             }
-            Uri uri = MediaStore.Audio.Media.getContentUri(volume, song.id);
+            Uri uri = android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.getContentUri(volume), song.id);
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
             renamed = c.getContentResolver().update(uri, values, MediaStore.MediaColumns.DATA + " = ?",

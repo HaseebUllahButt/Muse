@@ -11,6 +11,7 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.RouteInfo;
 import android.net.wifi.SoftApConfiguration;
+import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Handler;
@@ -41,7 +42,7 @@ final class Hotspot {
     });
     private final WifiManager wifi;
     private final ConnectivityManager cm;
-    private final ArrayList<Consumer<SoftApConfiguration>> pending = new ArrayList<>();
+    private final ArrayList<Consumer<Ap>> pending = new ArrayList<>();
     private HostCore.Member peer;
     private boolean upgraded;
     private WifiManager.LocalOnlyHotspotReservation reservation;
@@ -67,32 +68,47 @@ final class Hotspot {
         start(cfg -> {
             if (!session.members.contains(member)) return;
             if (!valid(cfg)) member.offerHotspot(null, null, 0, false);
-            else member.offerHotspot(cfg.getSsid(), cfg.getPassphrase(), session.port(),
-                    cfg.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
+            else member.offerHotspot(cfg.ssid(), cfg.pass(), session.port(), cfg.wpa3());
         });
     }
 
     void offerAsGuest(GuestCore guest, Runnable unavailable) {
         start(cfg -> {
             if (!valid(cfg)) { close(); unavailable.run(); return; }
-            guest.offerHotspot(cfg.getSsid(), cfg.getPassphrase(),
-                    cfg.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
+            guest.offerHotspot(cfg.ssid(), cfg.pass(), cfg.wpa3());
         });
     }
 
-    private boolean valid(SoftApConfiguration cfg) {
-        return cfg != null && cfg.getSsid() != null && cfg.getPassphrase() != null;
+    /** Hotspot name, password and WPA3 use. */
+    private record Ap(String ssid, String pass, boolean wpa3) {}
+
+    @SuppressWarnings("deprecation")
+    private static Ap ap(WifiManager.LocalOnlyHotspotReservation r) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            SoftApConfiguration c = r.getSoftApConfiguration();
+            return new Ap(c.getSsid(), c.getPassphrase(), c.getSecurityType() == SoftApConfiguration.SECURITY_TYPE_WPA3_SAE);
+        }
+        WifiConfiguration c = r.getWifiConfiguration();
+        return c == null ? null : new Ap(unquote(c.SSID), unquote(c.preSharedKey), false);
     }
 
-    private void complete(SoftApConfiguration cfg) {
+    private static String unquote(String s) {
+        return s != null && s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"") ? s.substring(1, s.length() - 1) : s;
+    }
+
+    private boolean valid(Ap cfg) {
+        return cfg != null && cfg.ssid() != null && cfg.pass() != null;
+    }
+
+    private void complete(Ap cfg) {
         var callbacks = new ArrayList<>(pending);
         pending.clear();
         for (var callback : callbacks) callback.accept(cfg);
     }
 
     @SuppressLint("MissingPermission")
-    private void start(Consumer<SoftApConfiguration> result) {
-        if (reservation != null) { result.accept(reservation.getSoftApConfiguration()); return; }
+    private void start(Consumer<Ap> result) {
+        if (reservation != null) { result.accept(ap(reservation)); return; }
         pending.add(result);
         if (starting != null) return;
         int id = ++generation;
@@ -103,7 +119,7 @@ final class Hotspot {
                 reservation = r;
                 starting = null;
                 Diag.log("hotspot", "local hotspot ready");
-                complete(r.getSoftApConfiguration());
+                complete(ap(r));
             }
             @Override public void onStopped() {
                 if (generation == id) { reservation = null; starting = null; Diag.log("hotspot", "hotspot stopped"); }
@@ -176,7 +192,7 @@ final class Hotspot {
                 || !(InetAddresses.parseNumericAddress(gateway) instanceof Inet4Address local)
                 || !local.isSiteLocalAddress() || host.equals(local)
                 || NetworkInterface.getByInetAddress(local) == null
-                || !new android.net.IpPrefix(local, 24).contains(host))
+                || !Net.samePrefix(local, host, 24))
             throw new IOException("Invalid hotspot address");
         Socket socket = new Socket();
         try {
@@ -189,7 +205,7 @@ final class Hotspot {
 
     // Android assigns the address. Never assume the hotspot is 192.168.43.1.
     private static Inet4Address gateway(LinkProperties props) {
-        if (props.getDhcpServerAddress() != null) return props.getDhcpServerAddress();
+        if (android.os.Build.VERSION.SDK_INT >= 30 && props.getDhcpServerAddress() != null) return props.getDhcpServerAddress();
         for (RouteInfo r : props.getRoutes())
             if (r.isDefaultRoute() && r.getGateway() instanceof Inet4Address ip) return ip;
         return null;

@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 OUT=$(mktemp -d)
 javac -nowarn --release 17 -d "$OUT" \
   src/dev/player/huddle/core/*.java tests/dev/player/huddle/ReconnectTest.java \
+  src/dev/player/huddle/Net.java tests/dev/player/huddle/NetTest.java \
   tests/dev/player/huddle/core/RouteTest.java \
   tests/dev/player/huddle/core/JoinRaceTest.java \
   tests/dev/player/huddle/core/LogTest.java \
@@ -17,6 +18,7 @@ javac -nowarn --release 17 -d "$OUT" \
   src/dev/player/library/SharedSender.java tests/dev/player/library/SharedSenderTest.java \
   tests/dev/player/tags/TagParserTest.java tests/dev/player/lyrics/LrcParserTest.java
 java -cp "$OUT" dev.player.huddle.ReconnectTest
+java -cp "$OUT" dev.player.huddle.NetTest
 java -cp "$OUT" dev.player.huddle.core.RouteTest
 java -cp "$OUT" dev.player.huddle.core.JoinRaceTest
 java -cp "$OUT" dev.player.huddle.core.LogTest

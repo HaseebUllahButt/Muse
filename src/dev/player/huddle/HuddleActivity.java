@@ -82,7 +82,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         huddle = Huddle.get(this);
         locationPrompt = new LocationPrompt(this, huddle);
         waves = new WaveformExtractor(this);
-        getWindow().setDecorFitsSystemWindows(false);
+        dev.player.Compat.edgeToEdge(getWindow());
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
         screen.setBackgroundColor(background);
@@ -99,8 +99,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         scroll.addView(root);
         // Android 15+ draws apps under the status and button bars: keep the content clear of them.
         screen.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
-                    | android.view.WindowInsets.Type.displayCutout());
+            android.graphics.Insets bars = dev.player.Compat.insets(insets, dev.player.Compat.BARS | dev.player.Compat.CUTOUT);
             screen.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             root.setPadding(px(20), px(6), px(20), px(8));
             return insets;
@@ -1081,8 +1080,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             pane.setOnApplyWindowInsetsListener((v, insets) -> {
-                android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
-                        | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
+                android.graphics.Insets bars = dev.player.Compat.insets(insets, dev.player.Compat.BARS | dev.player.Compat.CUTOUT | dev.player.Compat.IME);
                 v.setPadding(px(18) + bars.left, px(12) + bars.top, px(18) + bars.right, bars.bottom);
                 return insets;
             });

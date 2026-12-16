@@ -377,7 +377,7 @@ public class LibraryListView extends FrameLayout {
     // ---------------- insets, scrim ----------------
 
     @Override public WindowInsets onApplyWindowInsets(WindowInsets in) {
-        Insets s = in.getInsets(WindowInsets.Type.systemBars());
+        Insets s = dev.player.Compat.insets(in, dev.player.Compat.BARS);
         topInset = s.top;
         bottomInset = s.bottom;
         applyPadding();

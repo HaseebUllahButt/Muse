@@ -196,8 +196,8 @@ public class LyricsScreen extends FrameLayout {
     }
 
     private void applyInsets(WindowInsets in) {
-        int top = in.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
-        int bottom = in.getInsets(WindowInsets.Type.navigationBars()).bottom;
+        int top = dev.player.Compat.insets(in, dev.player.Compat.STATUS | dev.player.Compat.CUTOUT).top;
+        int bottom = dev.player.Compat.insets(in, dev.player.Compat.NAV).bottom;
         if (top == statusTop && bottom == navBottom) return;
         statusTop = top;
         navBottom = bottom;

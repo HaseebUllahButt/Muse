@@ -56,7 +56,7 @@ public final class MuseApp extends Application implements Diag.Sink {
             for (String name : p.requestedPermissions)
                 details.append(" ").append(name.substring(name.lastIndexOf('.') + 1))
                         .append(checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED ? "+" : "-");
-            details.append(" allFiles=").append(android.os.Environment.isExternalStorageManager());
+            details.append(" allFiles=").append(dev.player.Compat.allFiles(this));
         } catch (Exception ignored) { details.append(" permissions unavailable"); }
         header = details + " " + radios();
         append(System.currentTimeMillis(), "start", "muse-log", header);

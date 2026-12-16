@@ -40,11 +40,11 @@ if [ -n "${APP_ID:-}" ]; then
 fi
 # DEBUGGABLE=1 ./build.sh -> debuggable build for method tracing (slower; do not use for timing numbers)
 [ -n "${DEBUGGABLE:-}" ] && RENAME+=(--debug-mode)
-"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 35 "${RENAME[@]}" \
+"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 29 --target-sdk-version 35 "${RENAME[@]}" \
   --extra-packages "$(IFS=:; echo "${LOCATION_PACKAGES[*]}")" \
   --java build/gen -o build/unsigned.apk "${LOCATION_RES[@]}" build/res.zip
 javac -nowarn --release 17 -cp "$JAR:build/*" -d build/classes $(find src build/gen -name '*.java')
-"$BT/d8" --lib "$JAR" --min-api 30 --output build/dex build/*.jar $(find build/classes -name '*.class')
+"$BT/d8" --lib "$JAR" --min-api 29 --output build/dex build/*.jar $(find build/classes -name '*.class')
 (cd build/dex && zip -qj ../unsigned.apk classes*.dex)
 (cd build && zip -qr unsigned.apk lib)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
