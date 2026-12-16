@@ -963,6 +963,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         private Song current;
         private final ArrayList<Folder> people = new ArrayList<>();
         private final TextView up = text("", 16, WHITE, true);
+        // Songs ticked in select mode, in the order they were picked.
+        private final java.util.LinkedHashSet<Song> picked = new java.util.LinkedHashSet<>();
+        private final LinearLayout pickBar = row();
+        private final TextView pickCount = text("", 15, WHITE, true);
         private String folder;
         private String parentFolder;
         private void upFolder() {
@@ -1001,7 +1005,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             close.setContentDescription("Close song picker");
             close.setBackground(round(background, 22));
             tap(close, () -> {
-                if (inSaved && folder != null) upFolder();
+                if (!picked.isEmpty()) clearPicks();
+                else if (inSaved && folder != null) upFolder();
                 else dismiss();
             });
             header.addView(close, new LinearLayout.LayoutParams(px(44), px(44)));
@@ -1035,7 +1040,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             up.setOnClickListener(v -> upFolder());
             pane.addView(up, matchWrap(0, 0, 0, 6, px(44)));
             dialog.setOnKeyListener((d, key, event) -> {
-                if (key != android.view.KeyEvent.KEYCODE_BACK || !inSaved || folder == null) return false;
+                if (key != android.view.KeyEvent.KEYCODE_BACK) return false;
+                if (!picked.isEmpty()) {
+                    if (event.getAction() == android.view.KeyEvent.ACTION_UP) clearPicks();
+                    return true;
+                }
+                if (!inSaved || folder == null) return false;
                 if (event.getAction() == android.view.KeyEvent.ACTION_UP) upFolder();
                 return true;
             });
@@ -1062,11 +1072,36 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 }
                 index -= people.size();
                 if (!huddle.canControl() || index >= shown.size()) return;
+                if (!picked.isEmpty()) { togglePick(shown.get(index)); return; }
                 Player.get().play(new ArrayList<>(shown), index);
                 dismiss();
                 render(true);
             });
+            // Long-press a song to select several and play them one after another.
+            list.setOnItemLongClickListener((parent, view, index, id) -> {
+                index -= people.size();
+                if (index < 0 || index >= shown.size() || !huddle.canControl()) return false;
+                togglePick(shown.get(index));
+                return true;
+            });
             pane.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+
+            pickBar.setPadding(0, px(10), 0, px(14));
+            pickCount.setPadding(px(4), 0, px(10), 0);
+            pickBar.addView(pickCount, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView later = button("Add to queue", false, () -> sendPicks(false));
+            later.setPadding(px(14), px(12), px(14), px(12));
+            pickBar.addView(later);
+            TextView now = text("Play now", 16, background, true);
+            now.setGravity(Gravity.CENTER);
+            now.setPadding(px(16), px(12), px(16), px(12));
+            now.setBackground(round(WHITE, 16));
+            tap(now, () -> sendPicks(true));
+            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+            gap.leftMargin = px(8);
+            pickBar.addView(now, gap);
+            pickBar.setVisibility(View.GONE);
+            pane.addView(pickBar, matchWrap(0, 0, 0, 0));
             search.addTextChangedListener(new android.text.TextWatcher() {
                 public void beforeTextChanged(CharSequence s, int a, int count, int after) {}
                 public void afterTextChanged(android.text.Editable e) { filter(); }
@@ -1091,6 +1126,34 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
 
         void dismiss() { dialog.dismiss(); }
+
+        private void togglePick(Song song) {
+            if (!picked.remove(song)) picked.add(song);
+            showPicks();
+        }
+
+        private void clearPicks() {
+            picked.clear();
+            showPicks();
+        }
+
+        private void showPicks() {
+            int n = picked.size();
+            pickBar.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
+            pickCount.setText(n == 1 ? "1 song" : n + " songs");
+            notifyDataSetChanged();
+        }
+
+        private void sendPicks(boolean now) {
+            if (picked.isEmpty() || !huddle.canControl()) return;
+            int n = picked.size();
+            huddle.playMany(new ArrayList<>(picked), now);
+            if (!now) android.widget.Toast.makeText(HuddleActivity.this,
+                    n == 1 ? "Added 1 song to the queue." : "Added " + n + " songs to the queue.",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            dismiss();
+            render(true);
+        }
 
         void refresh() {
             List<Song> updated = huddle.sharedSongs();
@@ -1225,11 +1288,15 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             TextView title = (TextView) words.getChildAt(0);
             title.setText(song.label());
             title.setTextColor(WHITE);
-            item.setBackground(round(active ? CARD : background, 12));
+            boolean ticked = picked.contains(song);
+            item.setBackground(round(ticked ? CARD2 : active ? CARD : background, 12));
             TextView sender = (TextView) words.getChildAt(1);
             sender.setVisibility(inRoom ? View.VISIBLE : View.GONE);
             sender.setText(inRoom ? huddle.sharedBy(song) : "");
-            ((TextView) item.getChildAt(2)).setText(time(song.duration));
+            TextView length = (TextView) item.getChildAt(2);
+            length.setText(ticked ? "" : time(song.duration));
+            length.setCompoundDrawablesWithIntrinsicBounds(null, null,
+                    ticked ? Icons.make(HuddleActivity.this, Icons.CHECK, WHITE, 22) : null, null);
             return item;
         }
     }

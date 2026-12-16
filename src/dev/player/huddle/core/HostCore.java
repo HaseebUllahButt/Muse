@@ -38,6 +38,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         void onCommand(Member m, String cmd, int arg);
         /** A guest wants to play one of its songs for everyone. */
         void onOffer(Member m, TrackInfo t);
+        /** A guest wants a song played after the current one and earlier queued songs. */
+        default void onQueueOffer(Member m, TrackInfo t) { onOffer(m, t); }
     }
 
     private static boolean playbackReport(String status) {
@@ -644,7 +646,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 break;
             case "offer":
                 TrackInfo t = TrackInfo.from(m);
-                if (t != null) events.onOffer(who, t);
+                if (t != null && m.bool("queue")) events.onQueueOffer(who, t);
+                else if (t != null) events.onOffer(who, t);
                 break;
         }
     }

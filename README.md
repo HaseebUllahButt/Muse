@@ -63,6 +63,8 @@ only on Wi-Fi, never on mobile data.
    on the host phone if the codes match.
 5. Tap **Choose a song** and select a track. Muse shares the audio with the
    group and keeps playback in sync.
+   To pick several songs, press and hold a song, then tap the others.
+   Tap **Play now** or **Add to queue**. The songs play for everyone, one after another.
 6. Tap **Leave** to disconnect. The host can tap **End Huddle** for everyone.
 
 ### Invite a friend over the internet

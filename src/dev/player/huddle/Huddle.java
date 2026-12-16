@@ -207,6 +207,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private String failedTitle;
     private Runnable retryTransfer;
     private volatile Song offeredSong;
+    // Guest songs sent as queued offers. The host may ask for them later.
+    private final java.util.Set<Song> queuedOffers = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // Host: songs added with "Add to queue". They wait right after the current song, in order.
+    private final java.util.Set<Song> upNext = new HashSet<>();
+    private final ExecutorService queueFetch = Executors.newSingleThreadExecutor();
 
     String failedTitle() { return failedTitle; }
 
@@ -913,6 +918,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             saved.clear();
             unsaved.clear();
             sharers.clear();
+            upNext.clear();
             lookup++;
             offers.incrementAndGet();
             served.clear();
@@ -936,6 +942,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         verifyPosition = reverseActive = lanUpgrade = false;
         clearFailure();
         offeredSong = null;
+        queuedOffers.clear();
         hotspot.close();
         checkingInternet = requestingHotspot = upgrading = directUpgrade = false;
         upgradeAttempt++;
@@ -1324,6 +1331,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             session.cancelSuperseded();
             main.post(() -> {
                 if (host == session && offers.get() == selection) {
+                    upNext.clear();
                     clearFailure();
                     if (!served.containsKey(t.key)) {
                         lastMessage = "Getting " + t.title + " from " + m.name + "…";
@@ -1373,7 +1381,83 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 });
             });
         }
+
+        // Queued songs never replace the current song. Fetch them one by one, in the order they came.
+        @Override public void onQueueOffer(HostCore.Member m, TrackInfo t) {
+            HostCore session = host;
+            if (session == null) return;
+            java.util.function.BooleanSupplier gone = () -> host != session || !session.members.contains(m);
+            queueFetch.execute(() -> {
+                if (gone.getAsBoolean()) return;
+                SongIndex index = libraryByKey;
+                Song local = index == null ? null : index.find(t);
+                Song known = local != null ? local : served.get(t.key);
+                File f = cacheFile(t, "opus");
+                boolean cached = known != null || OpusFile.hasHeader(f);
+                boolean ok = cached || session.fetchFrom(m, t.key, m.slow ? OpusFile.COMPACT : OpusFile.NORMAL, f, null, gone);
+                if (!cached && ok && t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null, gone);
+                main.post(() -> {
+                    if (role != HOSTING || session != host) return;
+                    if (!ok) {
+                        if (!gone.getAsBoolean()) {
+                            lastMessage = "Could not get " + t.title + " from " + m.name + ".";
+                            fire();
+                        }
+                        return;
+                    }
+                    Song s = known != null ? known : external(t, f);
+                    served.put(t.key, s);
+                    sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
+                    addUpNext(s);
+                    fire();
+                });
+            });
+        }
     };
+
+    /** Host: puts a song after the current one and after songs added the same way. */
+    private void addUpNext(Song s) {
+        if (player.getCurrent() == null) {
+            player.play(new ArrayList<>(List.of(s)), 0);
+            return;
+        }
+        List<Song> q = player.getQueue();
+        int spot = player.getIndex() + 1;
+        while (spot < q.size() && upNext.contains(q.get(spot))) spot++;
+        player.playNext(s);
+        player.moveQueueItem(player.getIndex() + 1, spot);
+        upNext.add(s);
+    }
+
+    /**
+     * Plays several songs for everyone, one after another. With now, the first song
+     * starts at once. Otherwise all of them wait after the current song.
+     */
+    public void playMany(List<Song> songs, boolean now) {
+        if (songs.isEmpty() || !canControl()) return;
+        if (role == HOSTING) {
+            if (now || player.getCurrent() == null) player.play(new ArrayList<>(songs), 0);
+            else for (Song s : songs) addUpNext(s);
+        } else {
+            boolean first = now;
+            for (Song s : songs) {
+                if (s.isExternal() && !recent.containsValue(s)) continue;
+                if (first) offer(s);
+                else queueOffer(s);
+                first = false;
+            }
+        }
+    }
+
+    private void queueOffer(Song s) {
+        TrackInfo t = info(s);
+        GuestCore g = guest;
+        if (t == null || g == null) return;
+        queuedOffers.add(s);
+        ready.put(t.key, s);
+        g.offer(t, (Files.StreamingSource) (key, what, stream) ->
+                shareFile(s, what, stream, () -> offeredSong != s && !queuedOffers.contains(s)), true);
+    }
 
     private final Runnable hostTick = new Runnable() {
         private int lastCount;
@@ -2492,6 +2576,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (role == HOSTING) {
             offers.incrementAndGet();
             host.cancelSuperseded();
+            upNext.clear();
             if (!s.isExternal()) sharers.remove(s);
             lastMessage = "";
             return false;
@@ -2514,7 +2599,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         ready.put(t.key, s);
         GuestCore g = guest;
         g.offer(t, (Files.StreamingSource) (key, what, stream) ->
-                shareFile(s, what, stream, () -> offeredSong != s));
+                shareFile(s, what, stream, () -> offeredSong != s && !queuedOffers.contains(s)));
         lastMessage = "Sharing " + s.title + "…";
         fire();
     }

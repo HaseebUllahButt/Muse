@@ -241,9 +241,14 @@ public final class GuestCore implements Conn.Handler {
     private final java.util.concurrent.ConcurrentHashMap<String, Files.Source> offered = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Offer metadata first. Only encode if the host actually requests the audio. */
-    public void offer(TrackInfo t, Files.Source source) {
+    public void offer(TrackInfo t, Files.Source source) { offer(t, source, false); }
+
+    /** A queued offer plays after the host's current song instead of replacing it. */
+    public void offer(TrackInfo t, Files.Source source, boolean queued) {
         offered.put(t.key, source);
-        send(t.into(new Msg("offer")));
+        Msg m = t.into(new Msg("offer"));
+        if (queued) m.put("queue", true);
+        send(m);
     }
 
     // Open a second link in the same direction as the original join. This also
