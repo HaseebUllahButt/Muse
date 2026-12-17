@@ -558,10 +558,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         probes.execute(() -> {
             boolean confirmed = false;
             try (java.net.Socket socket = new java.net.Socket()) {
-                socket.connect(new InetSocketAddress(ip, r.port), 700);
+                socket.connect(new InetSocketAddress(ip, r.port), Discovery.LAN_CONNECT_MS);
                 socket.setSoTimeout(900);
                 confirmed = dev.player.huddle.core.Server.probe(socket, r.rid);
-            } catch (java.io.IOException ignored) { }
+                if (!confirmed) Diag.log("route", "shared Wi-Fi host did not confirm this room");
+            } catch (java.io.IOException e) {
+                Diag.log("route", "shared Wi-Fi connect failed " + e.getClass().getSimpleName());
+            }
             boolean ok = confirmed;
             main.post(() -> routes.result(RouteRace.Path.LAN, !ok ? null : failed -> {
                 dialingLocal = true;
@@ -571,7 +574,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         });
     }
 
-    // Probe in parallel. Give local paths a short head start, never a full radio timeout.
+    // Let a likely shared network answer before Android starts changing Wi-Fi channels.
     private void raceWifi(Discovery.Room r, Udp udp, RouteRace routes, String alreadyProbed) {
         int attempt = wifiAttempt;
         List<String> ips = onlyDirect || r.lan == null ? new ArrayList<>() : new ArrayList<>(r.lan);
@@ -581,9 +584,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
         boolean direct = r.pass != null && discovery.directAllowed() && discovery.wifiOn();
         boolean internet = !onlyDirect && udp != null && r.udp != null && !r.udp.isEmpty() && r.udpSecret != null;
         int count = ips.size() + (direct ? 1 : 0) + (internet ? 1 : 0);
-        Diag.log("route", "probe shared Wi-Fi=" + ips.size() + " Direct=" + direct + " internet=" + internet);
+        boolean local = Discovery.onLocalLink(alreadyProbed) || ips.stream().anyMatch(Discovery::onLocalLink);
+        Diag.log("route", "probe shared Wi-Fi=" + ips.size() + " local subnet=" + local
+                + " Direct=" + direct + " internet=" + internet);
         // Replace the pending Bluetooth result with the probes it unlocked.
-        routes.detailsReady(count);
+        routes.detailsReady(count, direct);
         if (race != routes) return;
         for (String ip : ips) probeLan(r, routes, ip);
         if (internet) {
@@ -610,11 +615,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     connect(ip, r.port, failed);
                 });
             });
-        }, r.host != null || ips.isEmpty() ? 0 : 180);
-        main.postDelayed(routes::endGrace, direct ? 450 : 180);
-        // Bluetooth can carry the approval while Direct keeps connecting in the background.
-        boolean control = !onlyDirect && r.dev != null && r.psm > 0 && discovery.bluetoothOn();
-        main.postDelayed(routes::expire, direct && !control ? Discovery.DIRECT_MS + 300 : 1850);
+        }, local ? Discovery.LAN_CONNECT_MS : 0);
+        main.postDelayed(routes::endGrace, local ? Discovery.LAN_CONNECT_MS : direct ? 450 : 180);
+        main.postDelayed(routes::expire, local ? Discovery.LAN_CONNECT_MS + 1000 : 1850);
     }
 
     RemoteInvite invite(java.util.function.Consumer<String> ready) {
@@ -814,24 +817,29 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 discovery.scanWifi();
                 nextScan = now + 20000;
             }
-            // Keep listening for the LAN while Direct forms. Neither should block the other.
-            if (attempts > 1 && !joiningDirect && target.pass != null && discovery.directAllowed() && now >= nextDirect) {
+            // Retry a lost Wi-Fi address once first. Start Direct alongside a long internet retry.
+            boolean wasBluetooth = "Bluetooth".equals(originalIp);
+            boolean retryInternet = "Internet".equals(originalIp) && originalDialer != null;
+            boolean canDirect = discovery.wifiOn() && discovery.directAllowed();
+            if ((attempts > 1 || wasBluetooth || retryInternet) && !joiningDirect && directIp == null
+                    && target.pass != null && canDirect && now >= nextDirect) {
                 joiningDirect = true;
                 nextDirect = now + 14000;
                 discovery.connectDirect(target, (ip, ok) -> {
                     if (recovery != this) return;
                     joiningDirect = false;
-                    if (ok) { directIp = ip; wake(); }
+                    if (ok) directIp = ip;
+                    wake();
                 });
             }
             if (!fetching && target.dev != null && discovery.bluetoothOn() && now >= nextBluetooth
-                    && (target.psm == 0 || nextFallback > 0)) {
+                    && (target.psm == 0 || nextFallback > 0 || canDirect && target.pass == null)) {
                 fetching = true;
                 nextBluetooth = now + 20000;
                 discovery.refreshBluetooth(target, () -> guestCands, () -> {
                     if (recovery != this) return;
                     fetching = false;
-                    if (target.psm > 0) wake();
+                    wake();
                 });
             }
             // The address that won the last Wi-Fi race can differ from the discovery listing.
@@ -844,14 +852,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 dial(ip, target.port, null);
                 return;
             }
-            boolean retryInternet = "Internet".equals(originalIp) && originalDialer != null;
             if (!fresh && retryInternet && attempts == 1) {
                 dial(originalIp, originalPort, originalDialer);
                 return;
             }
-            if (!fresh && !(retryLocal && attempts == 1) && target.dev != null && target.psm > 0
-                    && discovery.bluetoothOn() && now >= nextFallback) {
-                nextFallback = now + 15000;
+            boolean waitingWifi = joiningDirect || (fetching && canDirect && target.pass == null);
+            if (!onlyDirect && !waitingWifi && !fresh && !(retryLocal && attempts == 1)
+                    && target.dev != null && target.psm > 0 && discovery.bluetoothOn() && now >= nextFallback) {
+                nextFallback = now + (wasBluetooth ? 3000 : 15000);
                 dial("Bluetooth", target.psm, BtLink.to(app, target.dev, target.psm));
                 return;
             }
@@ -866,7 +874,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         : ips.get(fresh ? 0 : (attempts - 1) % ips.size());
                 if (ip.equals(target.host)) triedHost = ip;
                 dial(ip, ip.equals(originalIp) ? originalPort : target.port, null);
-            } else if (originalDialer != null || discovery.directOwner(originalIp)) {
+            } else if (waitingWifi) {
+                // The radio callback or a fresh Wi-Fi listing wakes this search.
+                return;
+            } else if (retryInternet || discovery.directOwner(originalIp)) {
                 dial(originalIp, originalPort, originalDialer);
             } else failed();
         }
@@ -1844,7 +1855,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 direct.run();
             }
         };
-        main.postDelayed(next, 400);
+        main.postDelayed(next, Discovery.LAN_CONNECT_MS + 1200);
         for (String ip : ips) probes.execute(() -> {
             boolean ok = discovery.verifiedLocal(ip, port, rid);
             main.post(() -> {
@@ -1960,9 +1971,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (joinedRoom == null || role != JOINED) return;
                 if (ssid.isEmpty()) { joinedRoom.ssid = joinedRoom.pass = null; return; }
                 if (!ssid.matches("DIRECT-hd-[a-z0-9]{4}") || !pass.matches("[a-z0-9]{12}")) return;
+                boolean changed = !ssid.equals(joinedRoom.ssid) || !pass.equals(joinedRoom.pass) || freq != joinedRoom.freq;
                 joinedRoom.ssid = ssid;
                 joinedRoom.pass = pass;
                 joinedRoom.freq = freq;
+                if (changed && guest.slow() && !findingWifi()) {
+                    failedGroup = null;
+                    triedFastLink = false;
+                }
                 if ((guest.slow() || guest.internet() && discovery.directAllowed())
                         && !triedFastLink && !findingWifi()) fasterWifi();
             });
@@ -1986,7 +2002,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 finishRecovery();
                 session = guest.session();
                 if (joinedRoom != null && session.bluetoothPort > 0) joinedRoom.psm = session.bluetoothPort;
-                if (restored && !discovery.directOwner(lastIp)) discovery.disconnectDirect();
+                if (restored && !discovery.directOwner(lastIp) && !(source.internet() && source.canRequestRoutes()))
+                    discovery.disconnectDirect();
                 waitCode = -1;
                 lastMessage = "";
                 room = r;

@@ -10,7 +10,7 @@ public final class RouteRace {
     private final ArrayDeque<Consumer<Runnable>> local = new ArrayDeque<>();
     private Consumer<Runnable> direct, internet;
     private int remaining;
-    private boolean dialing, closed, graceOver;
+    private boolean dialing, closed, graceOver, waitingDirect, expired;
     private final Runnable fallback;
 
     public RouteRace(int probes, Runnable fallback) {
@@ -18,9 +18,10 @@ public final class RouteRace {
         this.fallback = fallback;
     }
 
-    /** Replace one pending lookup with the routes it found. */
-    public void detailsReady(int count) {
+    /** Direct has its own radio timeout. Only expire the short network checks here. */
+    public void detailsReady(int count, boolean includesDirect) {
         if (closed || remaining == 0) return;
+        waitingDirect = includesDirect;
         remaining += count - 1;
         select();
     }
@@ -28,6 +29,8 @@ public final class RouteRace {
     /** A null dial means this probe failed. The dial calls its argument only on failure. */
     public void result(Path path, Consumer<Runnable> dial) {
         if (closed || remaining == 0) return;
+        if (expired && path != Path.DIRECT) return;
+        if (path == Path.DIRECT) waitingDirect = false;
         Diag.log("route", path + (dial == null ? " probe failed" : " reachable"));
         remaining--;
         if (dial != null) {
@@ -42,8 +45,10 @@ public final class RouteRace {
 
     public void endGrace() { graceOver = true; select(); }
     public void expire() {
-        if (!closed && remaining > 0) Diag.log("route", "probe timeout remaining=" + remaining);
-        remaining = 0;
+        expired = true;
+        int pending = waitingDirect ? 1 : 0;
+        if (!closed && remaining > pending) Diag.log("route", "probe timeout remaining=" + (remaining - pending));
+        remaining = pending;
         select();
     }
     public void close() { closed = true; }

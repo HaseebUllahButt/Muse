@@ -98,8 +98,10 @@ and allow nearby device access. Some Android versions also ask for location acce
 
 Leave Wi-Fi on for fast local transfers, even when you use mobile data.
 Muse checks that the host can answer on your Wi-Fi before it shows **Same Wi-Fi**.
-On different networks, Muse tries a direct internet connection and Wi-Fi Direct.
-If neither works, Bluetooth can keep the Huddle connected.
+Muse can use Bluetooth to find the host while music plays over Wi-Fi.
+If shared Wi-Fi fails, Muse tries Wi-Fi Direct and a direct internet connection.
+When joining or reconnecting, Muse waits for Wi-Fi Direct to finish trying
+before it uses Bluetooth for music. This can take up to nine seconds.
 Muse can then offer a local hotspot for missing songs. Android can ask you to join it.
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 

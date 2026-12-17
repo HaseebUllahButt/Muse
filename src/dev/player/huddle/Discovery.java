@@ -49,6 +49,8 @@ public final class Discovery {
     static final String TYPE = "_huddle._tcp";
     private static final String TAG = "HuddleFind";
     static final int DIRECT_MS = 9000;
+    // Allow time for a second connection request if the first packet is lost.
+    static final int LAN_CONNECT_MS = 1500;
     private String joinedSsid, joinedOwner;
     private boolean reverseClient;
 
@@ -493,7 +495,7 @@ public final class Discovery {
                         && Net.samePrefix(local.getAddress(), address, local.getPrefixLength()))) continue;
                 tried = true;
                 try (Socket socket = network.getSocketFactory().createSocket()) {
-                    socket.connect(new InetSocketAddress(address, port), 900);
+                    socket.connect(new InetSocketAddress(address, port), LAN_CONNECT_MS);
                     socket.setSoTimeout(1200);
                     if (Server.probe(socket, rid)) return true;
                 } catch (IOException ignored) { }
@@ -503,10 +505,15 @@ public final class Discovery {
         // Android routes them without a network, and the Huddle ID check still applies.
         if (tried || !onLocalLink(address)) return false;
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address, port), 900);
+            socket.connect(new InetSocketAddress(address, port), LAN_CONNECT_MS);
             socket.setSoTimeout(1200);
             return Server.probe(socket, rid);
         } catch (IOException | RuntimeException e) { return false; }
+    }
+
+    static boolean onLocalLink(String ip) {
+        return ip != null && android.net.InetAddresses.isNumericAddress(ip)
+                && onLocalLink(android.net.InetAddresses.parseNumericAddress(ip));
     }
 
     /** True if address is on a link of this phone that is not mobile data or VPN, and is not this phone. */
