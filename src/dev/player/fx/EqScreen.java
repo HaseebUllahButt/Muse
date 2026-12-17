@@ -5,7 +5,6 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Insets;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -81,7 +80,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
         title.setText("Equalizer");
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         title.setLetterSpacing(-.025f);
-        title.setAccessibilityHeading(true);
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         title.setPadding(Ui.dpi(6), 0, Ui.dpi(6), 0);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         deviceIcon = new ImageView(c);
@@ -285,7 +284,7 @@ public class EqScreen extends FrameLayout implements Eq.Listener {
 
     private void applyInsets(WindowInsets in) {
         if (in == null) return;
-        Insets bars = dev.player.Compat.insets(in, dev.player.Compat.BARS | dev.player.Compat.CUTOUT);
+        android.graphics.Rect bars = dev.player.Compat.insets(in, dev.player.Compat.BARS | dev.player.Compat.CUTOUT);
         applyPadding(bars.top, bars.bottom);
     }
 

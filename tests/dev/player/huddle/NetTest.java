@@ -15,6 +15,10 @@ public final class NetTest {
         check(!Net.samePrefix(a, ip("fe80::1"), 24));
         check(!Net.samePrefix(a, b, 33));
         check(!Net.samePrefix(a, null, 24));
+        check(a.equals(Net.numeric("192.168.43.1")));
+        check(ip("fe80::1").equals(Net.numeric("fe80::1")));
+        for (String bad : new String[]{null, "", "localhost", "192.168.1", "999.0.0.1", "127.0.0.1.invalid", "192.168.00.2"})
+            check(Net.numeric(bad) == null);
         System.out.println("NetTest ok");
     }
 

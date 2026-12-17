@@ -3,7 +3,6 @@ package dev.player.huddle;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.media.MediaTimestamp;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -197,6 +196,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // ---- What the screen shows ----
 
     public int role() { return role; }
+
+    public static boolean active() { return instance != null && instance.role != IDLE; }
 
     public String roomName() { return room; }
 
@@ -1382,7 +1383,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     Song s = known != null ? known : external(t, f);
                     served.put(t.key, s);
                     sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
-                    if (player.getCurrent() == null) player.play(List.of(s), 0);
+                    if (player.getCurrent() == null) player.play(java.util.Collections.singletonList(s), 0);
                     else {
                         player.playNext(s);
                         player.playAt(player.getIndex() + 1);
@@ -1429,7 +1430,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Host: puts a song after the current one and after songs added the same way. */
     private void addUpNext(Song s) {
         if (player.getCurrent() == null) {
-            player.play(new ArrayList<>(List.of(s)), 0);
+            player.play(new ArrayList<>(java.util.Collections.singletonList(s)), 0);
             return;
         }
         List<Song> q = player.getQueue();
@@ -2001,7 +2002,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         : "joined " + connectionName() + " total ms=" + (android.os.SystemClock.elapsedRealtime() - joinStarted));
                 finishRecovery();
                 session = guest.session();
-                if (joinedRoom != null && session.bluetoothPort > 0) joinedRoom.psm = session.bluetoothPort;
+                if (Build.VERSION.SDK_INT >= 29 && joinedRoom != null && session.bluetoothPort > 0) joinedRoom.psm = session.bluetoothPort;
                 if (restored && !discovery.directOwner(lastIp) && !(source.internet() && source.canRequestRoutes()))
                     discovery.disconnectDirect();
                 waitCode = -1;
@@ -2633,7 +2634,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Library library = Library.get();
         if (!Library.hasPermission(app)) {
             indexing = null;
-            useIndex(new SongIndex(List.of(), java.util.Map.of()));
+            useIndex(new SongIndex(java.util.Collections.emptyList(), java.util.Collections.emptyMap()));
             return;
         }
         if (library.isLoaded() && !library.songs().isEmpty()) {
@@ -2641,7 +2642,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             return;
         }
         main.postDelayed(() -> {
-            if (lookup == request && libraryByKey == null) useIndex(new SongIndex(List.of(), java.util.Map.of()));
+            if (lookup == request && libraryByKey == null) useIndex(new SongIndex(java.util.Collections.emptyList(), java.util.Collections.emptyMap()));
         }, 1800);
         library.load(app, () -> {
             if (lookup == request) indexSongs(library.songs());
@@ -2673,9 +2674,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Playback position at time now (System.nanoTime) in µs, from the exact playback clock. */
     private long mediaPosUs(long now) {
-        MediaTimestamp ts = player.isPlaying() ? player.getTimestamp() : null;
-        if (ts == null || ts.getMediaClockRate() <= 0f) return player.getPosition() * 1000L;
-        return ts.getAnchorMediaTimeUs() + (long) ((now - ts.getAnchorSystemNanoTime()) / 1000 * ts.getMediaClockRate());
+        long time = player.isPlaying() ? player.mediaTimeUs(now) : -1;
+        return time >= 0 ? time : player.getPosition() * 1000L;
     }
 
     private TrackInfo info(Song s) {

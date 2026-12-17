@@ -339,9 +339,9 @@ public final class Library {
                 MediaStore.Audio.Media.ALBUM_ID, MediaStore.Audio.Media.ARTIST_ID,
                 MediaStore.Audio.Media.SIZE, NEW ? MediaStore.Audio.Media.BITRATE : MediaStore.Audio.Media._ID,
                 MediaStore.Audio.Media.MIME_TYPE,
-                MediaStore.Audio.Media.OWNER_PACKAGE_NAME, MediaStore.Audio.Media.DATE_MODIFIED,
+                Build.VERSION.SDK_INT >= 29 ? MediaStore.Audio.Media.OWNER_PACKAGE_NAME : MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATE_MODIFIED,
                 NEW ? MediaStore.Audio.Media.GENERATION_MODIFIED : MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.VOLUME_NAME,
+                Build.VERSION.SDK_INT >= 29 ? MediaStore.Audio.Media.VOLUME_NAME : MediaStore.Audio.Media._ID,
             };
             try (Cursor q = c.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols,
                     MediaStore.Audio.Media.IS_MUSIC + " != 0", null, null)) {
@@ -354,13 +354,13 @@ public final class Library {
                         Song s = readSong(q, path);
                         if (pendingDelete.contains(s.id)) continue;
                         if (hiddenBy(s, minMs, excluded)) { hidden++; continue; }
-                        if (s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))
+                        if (NEW && s.dateAdded >= renameSince && !c.getPackageName().equals(q.getString(16))
                                 && SongRename.allowed(s, q.getString(1), q.getString(2), queued)) {
                             String renamed = SongRename.apply(c, s, q.getString(19));
                             if (!path.equals(renamed)) s = readSong(q, renamed);
                         }
                         all.add(s);
-                        if (c.getPackageName().equals(q.getString(16)) && MusicFolders.receivedFolder(c, s.folder))
+                        if ((Build.VERSION.SDK_INT < 29 || c.getPackageName().equals(q.getString(16))) && MusicFolders.receivedFolder(c, s.folder))
                             received.computeIfAbsent(s.folder, k -> new ArrayList<>()).add(s);
                     }
                 }

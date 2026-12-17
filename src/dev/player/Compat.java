@@ -3,7 +3,7 @@ package dev.player;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.graphics.Insets;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Environment;
 import android.view.DisplayCutout;
@@ -13,7 +13,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodManager;
 
-/** Android 10 versions of the Android 11 window and storage calls. */
+/** Window and storage calls across Android versions. */
 @SuppressWarnings("deprecation")
 public final class Compat {
     private Compat() {}
@@ -24,44 +24,56 @@ public final class Compat {
     public static final int STATUS = 1, NAV = 2, CUTOUT = 4, IME = 8, BARS = STATUS | NAV;
 
     /** Space taken by the given screen parts: status bar, button bar, camera cutout, keyboard. */
-    public static Insets insets(WindowInsets in, int parts) {
-        if (R) {
+    public static Rect insets(WindowInsets in, int parts) {
+        if (Build.VERSION.SDK_INT >= 30) {
             int t = 0;
             if ((parts & STATUS) != 0) t |= WindowInsets.Type.statusBars();
             if ((parts & NAV) != 0) t |= WindowInsets.Type.navigationBars();
             if ((parts & CUTOUT) != 0) t |= WindowInsets.Type.displayCutout();
             if ((parts & IME) != 0) t |= WindowInsets.Type.ime();
-            return in.getInsets(t);
+            var v = in.getInsets(t);
+            return new Rect(v.left, v.top, v.right, v.bottom);
         }
-        Insets stable = bars(in), out = Insets.NONE;
-        if ((parts & STATUS) != 0) out = Insets.max(out, Insets.of(0, stable.top, 0, 0));
-        if ((parts & NAV) != 0) out = Insets.max(out, Insets.of(stable.left, 0, stable.right, stable.bottom));
-        if ((parts & CUTOUT) != 0) {
+        Rect out = bars(in);
+        if ((parts & STATUS) == 0) out.top = 0;
+        if ((parts & NAV) == 0) out.left = out.bottom = out.right = 0;
+        if (Build.VERSION.SDK_INT >= 28 && (parts & CUTOUT) != 0) {
             DisplayCutout d = in.getDisplayCutout();
-            if (d != null) out = Insets.max(out, Insets.of(d.getSafeInsetLeft(), d.getSafeInsetTop(),
-                    d.getSafeInsetRight(), d.getSafeInsetBottom()));
+            if (d != null) {
+                out.left = Math.max(out.left, d.getSafeInsetLeft());
+                out.top = Math.max(out.top, d.getSafeInsetTop());
+                out.right = Math.max(out.right, d.getSafeInsetRight());
+                out.bottom = Math.max(out.bottom, d.getSafeInsetBottom());
+            }
         }
-        // Android 10 adds the keyboard to the window edges only. It never reports it alone.
-        if ((parts & IME) != 0) out = Insets.max(out, Insets.of(0, 0, 0, in.getSystemWindowInsets().bottom));
+        if ((parts & IME) != 0) out.bottom = Math.max(out.bottom, in.getSystemWindowInsetBottom());
         return out;
     }
 
-    /** Keyboard height only. Android 10 reports it inside the window edges. */
     public static int ime(WindowInsets in) {
         if (R) return in.getInsets(WindowInsets.Type.ime()).bottom;
-        int all = in.getSystemWindowInsets().bottom;
+        int all = in.getSystemWindowInsetBottom();
         return all > bars(in).bottom ? all : 0;
     }
 
-    /** Status and button bars without the keyboard. Some Android 10 windows report no stable edges: use the full edges. */
-    private static Insets bars(WindowInsets in) {
-        Insets stable = in.getStableInsets();
-        return stable.equals(Insets.NONE) ? in.getSystemWindowInsets() : stable;
+    private static Rect bars(WindowInsets in) {
+        if (in.hasStableInsets()) return new Rect(in.getStableInsetLeft(), in.getStableInsetTop(),
+                in.getStableInsetRight(), in.getStableInsetBottom());
+        return new Rect(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(),
+                in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
     }
 
     public static WindowInsets consumed(WindowInsets in) {
-        return R ? WindowInsets.CONSUMED : in.consumeSystemWindowInsets().consumeStableInsets()
-                .consumeDisplayCutout();
+        if (R) return WindowInsets.CONSUMED;
+        WindowInsets result = in.consumeSystemWindowInsets().consumeStableInsets();
+        return Build.VERSION.SDK_INT >= 28 ? result.consumeDisplayCutout() : result;
+    }
+
+    public static boolean locationEnabled(Context c) {
+        if (Build.VERSION.SDK_INT >= 28)
+            return c.getSystemService(android.location.LocationManager.class).isLocationEnabled();
+        return android.provider.Settings.Secure.getInt(c.getContentResolver(),
+                android.provider.Settings.Secure.LOCATION_MODE, 0) != 0;
     }
 
     /** Draw under the status and button bars. */

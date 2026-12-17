@@ -100,6 +100,8 @@ final class BtLink implements Link {
     /** Guest: opens channels to the host's psm (service number). */
     @SuppressLint("MissingPermission")
     static Dialer to(android.content.Context app, BluetoothDevice dev, int psm) {
+        if (android.os.Build.VERSION.SDK_INT < 29)
+            return () -> { throw new IOException("Bluetooth music requires Android 10"); };
         boost(app, dev);
         return () -> {
             BtLink link = new BtLink(dev.createInsecureL2capChannel(psm));
@@ -130,6 +132,7 @@ final class BtLink implements Link {
 
         @SuppressLint("MissingPermission")
         Listener(BluetoothAdapter a, Consumer<Link> onLink) throws IOException {
+            if (android.os.Build.VERSION.SDK_INT < 29) throw new IOException("Bluetooth music requires Android 10");
             ss = a.listenUsingInsecureL2capChannel();
             psm = ss.getPsm();
             Thread t = new Thread(() -> {

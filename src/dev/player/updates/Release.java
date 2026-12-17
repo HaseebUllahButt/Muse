@@ -6,6 +6,13 @@ public final class Release {
     static final String SITE = "https://github.com/" + REPO + "/releases";
     static final String APK = "Muse.apk";
 
+    static boolean trusted(java.net.URL url) {
+        return "https".equals(url.getProtocol()) && url.getUserInfo() == null
+                && (url.getPort() == -1 || url.getPort() == 443)
+                && ("github.com".equals(url.getHost()) || "release-assets.githubusercontent.com".equals(url.getHost())
+                    || "objects.githubusercontent.com".equals(url.getHost()));
+    }
+
     static int code(String tag) {
         if (tag == null || !tag.matches("v[1-9][0-9]{0,2}([.](0|[1-9][0-9]{0,2})){2}")) return 0;
         String[] parts = tag.substring(1).split("[.]");

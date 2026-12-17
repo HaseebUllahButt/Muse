@@ -62,12 +62,20 @@ public class PlaybackService extends Service implements Player.Listener {
     private NotificationManager nm;
     private Bitmap art;
     private Song artSong;
-    private boolean foreground;
+    private boolean foreground, leavePending;
+
+    private void showForeground() {
+        Notification notice = buildNotification(snap());
+        if (android.os.Build.VERSION.SDK_INT >= 29)
+            startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        else startForeground(NOTIFICATION_ID, notice);
+    }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable leaveForeground = () -> {
+        leavePending = false;
         if (player.isPlaying() || !foreground) return;
         // Paused by a call that should resume after it: stay ready, as Android 12+ may not let us back.
-        if (player.resumePending()) { handler.postDelayed(this.leaveForeground, PAUSED_FOREGROUND_MS); return; }
+        if (player.resumePending()) { leavePending = true; handler.postDelayed(this.leaveForeground, PAUSED_FOREGROUND_MS); return; }
         stopForeground(false);
         foreground = false;
         push();
@@ -144,7 +152,7 @@ public class PlaybackService extends Service implements Player.Listener {
 
         // Started with startForegroundService, so go foreground right away.
         loadArt();
-        startForeground(NOTIFICATION_ID, buildNotification(snap()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        showForeground();
         foreground = true;
         updateState();
     }
@@ -232,10 +240,11 @@ public class PlaybackService extends Service implements Player.Listener {
     void updateState() {
         if (closing) return;
         if (player.isPlaying()) {
+            leavePending = false;
             handler.removeCallbacks(leaveForeground);
             if (!foreground) {      // rare (first play, or long after a pause): must happen here
                 try {
-                    startForeground(NOTIFICATION_ID, buildNotification(snap()), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                    showForeground();
                     foreground = true;
                 } catch (IllegalStateException e) {
                     // Android 12+ refuses this from the background. Pause rather than play with no notification.
@@ -243,7 +252,8 @@ public class PlaybackService extends Service implements Player.Listener {
                     handler.post(player::pauseNoNotification);
                 }
             }
-        } else if (foreground && !handler.hasCallbacks(leaveForeground)) {
+        } else if (foreground && !leavePending) {
+            leavePending = true;
             handler.postDelayed(leaveForeground, PAUSED_FOREGROUND_MS);
         }
         push();

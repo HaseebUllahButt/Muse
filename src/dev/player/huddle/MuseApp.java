@@ -6,8 +6,8 @@ import android.bluetooth.BluetoothManager;
 import android.content.*;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.location.LocationManager;
 import android.net.*;
+import android.location.LocationManager;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.util.Log;
@@ -87,7 +87,7 @@ public final class MuseApp extends Application implements Diag.Sink {
 
     private String radios() {
         String location = "unknown", wifi = "unknown", bt = "unknown";
-        try { location = "" + getSystemService(LocationManager.class).isLocationEnabled(); } catch (RuntimeException ignored) {}
+        try { location = "" + dev.player.Compat.locationEnabled(this); } catch (RuntimeException ignored) {}
         try { wifi = "" + getSystemService(WifiManager.class).isWifiEnabled(); } catch (RuntimeException ignored) {}
         try { bt = "" + getSystemService(BluetoothManager.class).getAdapter().isEnabled(); } catch (RuntimeException ignored) {}
         return "Location=" + location + " Wi-Fi=" + wifi + " Bluetooth=" + bt;

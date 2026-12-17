@@ -130,8 +130,10 @@ public final class PageTransitions {
     }
 
     private static void attach(ViewGroup c, View from, View to, boolean onTop) {
-        from.resetPivot();
-        to.resetPivot();
+        for (View v : new View[]{from, to}) {
+            if (android.os.Build.VERSION.SDK_INT >= 28) v.resetPivot();
+            else { v.setPivotX(v.getWidth() / 2f); v.setPivotY(v.getHeight() / 2f); }
+        }
         if (to.getParent() == null) {
             int i = c.indexOfChild(from);
             if (onTop || i < 0) c.addView(to);

@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (dev.player.updates.Updates.permissionResult(this, code)) return;
         // the music-folder picker (from the first-launch step or the library's Music folders page)
         if (LibraryPages.onActivityResult(code, result, data) && code == MusicFolders.REQ_PICK
                 && result == RESULT_OK && MusicFolders.isChosen(this)) screen.hidePermissionScreen();

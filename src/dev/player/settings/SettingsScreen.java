@@ -51,7 +51,11 @@ public class SettingsScreen extends PanelFrame {
     private final Runnable rescan;
     private boolean libraryDirty;
     private LinearLayout foldersBlock;
+    private Switch installSwitch;
+    private View downloadRow, installRow;
     private final SharedPreferences.OnSharedPreferenceChangeListener folderListener = (p, k) -> {
+        if (Updates.AUTO.equals(k) || Updates.DOWNLOAD.equals(k)) refreshUpdates();
+        if (Updates.INSTALL.equals(k) && installSwitch != null) installSwitch.setChecked(p.getBoolean(k, false));
         if (Prefs.MUSIC_FOLDERS.equals(k) && foldersBlock != null) fillMusicFolders();
     };
 
@@ -113,6 +117,13 @@ public class SettingsScreen extends PanelFrame {
         card = card(b);
         switchRow(card, "Update alerts", "Check GitHub daily", Updates.AUTO, true);
         sep(card);
+        downloadRow = switchRow(card, "Download updates", "Only on Wi-Fi without a data limit", Updates.DOWNLOAD, true);
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            sep(card);
+            installRow = switchRow(card, "Install automatically", "Install Wi-Fi downloads when Muse is idle", Updates.INSTALL, false);
+        }
+        sep(card);
+        refreshUpdates();
         LinearLayout check = row();
         check.setBackground(Ui.ripple(0, 0));
         check.addView(textBlock("Check for updates", "Download the latest version from GitHub"));
@@ -137,6 +148,16 @@ public class SettingsScreen extends PanelFrame {
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         hl.bottomMargin = Ui.dpi(48);
         addView(hint, hl);
+    }
+
+    private void refreshUpdates() {
+        boolean alerts = prefs.getBoolean(Updates.AUTO, true);
+        downloadRow.setEnabled(alerts);
+        downloadRow.setAlpha(alerts ? 1f : 0.45f);
+        if (installRow == null) return;
+        boolean downloads = alerts && prefs.getBoolean(Updates.DOWNLOAD, true);
+        installRow.setEnabled(downloads);
+        installRow.setAlpha(downloads ? 1f : 0.45f);
     }
 
     @Override protected void onAttachedToWindow() {
@@ -290,6 +311,7 @@ public class SettingsScreen extends PanelFrame {
         r.setBackground(Ui.ripple(0, 0));
         r.addView(textBlock(title, summary), new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
         Switch s = makeSwitch();
+        if (Updates.INSTALL.equals(key)) installSwitch = s;
         s.setChecked(prefs.getBoolean(key, def));
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         sl.leftMargin = Ui.dpi(12);
@@ -299,7 +321,10 @@ public class SettingsScreen extends PanelFrame {
             boolean on = !s.isChecked();
             s.setChecked(on);
             prefs.edit().putBoolean(key, on).apply();
-            if (Updates.AUTO.equals(key)) Updates.schedule(getContext());
+            if (Updates.INSTALL.equals(key) && on && !getContext().getPackageManager().canRequestPackageInstalls())
+                Updates.requestPermission((android.app.Activity) getContext(), "");
+            if (Updates.AUTO.equals(key) || Updates.DOWNLOAD.equals(key) || Updates.INSTALL.equals(key))
+                Updates.schedule(getContext());
         });
         r.setContentDescription(title);
         r.setAccessibilityDelegate(new AccessibilityDelegate() {

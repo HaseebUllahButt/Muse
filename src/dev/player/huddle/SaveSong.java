@@ -65,6 +65,7 @@ final class SaveSong {
 
     static long save(Context c, File src, String title, String artist, String directory) {
         if (!dev.player.huddle.core.OpusFile.hasHeader(src) || !audio(src)) return -1;
+        if (android.os.Build.VERSION.SDK_INT < 29) return saveLegacy(c, src, title, artist, directory);
         String ext = "opus";
         String mime = "audio/opus";
         ContentValues v = new ContentValues();
@@ -87,7 +88,38 @@ final class SaveSong {
         return android.content.ContentUris.parseId(stored);
     }
 
+    /** Before Android 10 the media scanner indexes completed files in shared storage. */
+    private static long saveLegacy(Context c, File src, String title, String artist, String directory) {
+        try {
+            File dir = new File(folder(directory)).getCanonicalFile();
+            File music = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).getCanonicalFile();
+            if (!dir.toPath().startsWith(music.toPath()) || (!dir.isDirectory() && !dir.mkdirs())) return -1;
+            String name = SongName.fileName(title, artist);
+            File song = new File(dir, name + ".ogg");
+            for (int n = 1; song.exists() && song.length() != src.length(); n++)
+                song = new File(dir, name + " (" + n + ").ogg");
+            if (!song.exists()) {
+                java.nio.file.Files.copy(src.toPath(), song.toPath());
+                File lyrics = new File(src.getParentFile(), src.getName().replaceFirst("[.][^.]+$", ".lrc"));
+                File sidecar = new File(dir, song.getName().replaceFirst("[.]ogg$", ".lrc"));
+                if (lyrics.isFile() && !sidecar.exists()) {
+                    try { java.nio.file.Files.copy(lyrics.toPath(), sidecar.toPath()); }
+                    catch (java.io.IOException e) { Log.w("Huddle", "Could not save lyrics", e); }
+                }
+            }
+            var result = new java.util.concurrent.CompletableFuture<Uri>();
+            android.media.MediaScannerConnection.scanFile(c, new String[]{song.getPath()}, new String[]{"audio/ogg"},
+                    (path, uri) -> result.complete(uri));
+            Uri stored = result.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            return stored == null ? -1 : android.content.ContentUris.parseId(stored);
+        } catch (Exception e) {
+            Log.w("Huddle", "Could not save music", e);
+            return -1;
+        }
+    }
+
     /** Lyrics file next to the song, same base name, so lyrics readers find it. */
+    @android.annotation.TargetApi(29)
     private static void saveLyrics(Context c, File lrc, String title, String artist, String directory) {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, SongName.fileName(title, artist) + ".lrc");

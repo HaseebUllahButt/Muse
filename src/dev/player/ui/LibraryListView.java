@@ -3,7 +3,6 @@ package dev.player.ui;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
@@ -377,7 +376,7 @@ public class LibraryListView extends FrameLayout {
     // ---------------- insets, scrim ----------------
 
     @Override public WindowInsets onApplyWindowInsets(WindowInsets in) {
-        Insets s = dev.player.Compat.insets(in, dev.player.Compat.BARS);
+        android.graphics.Rect s = dev.player.Compat.insets(in, dev.player.Compat.BARS);
         topInset = s.top;
         bottomInset = s.bottom;
         applyPadding();

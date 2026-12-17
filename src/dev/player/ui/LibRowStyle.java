@@ -79,7 +79,7 @@ final class LibRowStyle {
         TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         p.setTextSize(Ui.sp(ctx, sp));
         p.setColor(color);
-        if (bold) p.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
+        if (bold) p.setTypeface(android.os.Build.VERSION.SDK_INT >= 28 ? Typeface.create(Typeface.DEFAULT, 600, false) : Typeface.DEFAULT_BOLD);
         return p;
     }
 

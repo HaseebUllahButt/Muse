@@ -222,8 +222,7 @@ public final class Discovery {
 
     boolean locationOff() {
         if (Build.VERSION.SDK_INT >= 33) return false;
-        LocationManager lm = app.getSystemService(LocationManager.class);
-        return lm != null && !lm.isLocationEnabled();
+        return !dev.player.Compat.locationEnabled(app);
     }
 
     boolean nearbyAllowed() {
@@ -231,7 +230,7 @@ public final class Discovery {
     }
 
     public boolean directAllowed() {
-        return p2p != null && nearbyAllowed() && !locationOff();
+        return Build.VERSION.SDK_INT >= 29 && p2p != null && nearbyAllowed() && !locationOff();
     }
 
     boolean wifiOn() {
@@ -476,8 +475,8 @@ public final class Discovery {
 
     // Never use a mobile route to confirm a cached local service.
     boolean verifiedLocal(String ip, int port, String rid) {
-        if (!android.net.InetAddresses.isNumericAddress(ip)) return false;
-        return reachable(android.net.InetAddresses.parseNumericAddress(ip), port, rid);
+        InetAddress address = Net.numeric(ip);
+        return address != null && reachable(address, port, rid);
     }
 
     private boolean reachable(InetAddress address, int port, String rid) {
@@ -512,8 +511,7 @@ public final class Discovery {
     }
 
     static boolean onLocalLink(String ip) {
-        return ip != null && android.net.InetAddresses.isNumericAddress(ip)
-                && onLocalLink(android.net.InetAddresses.parseNumericAddress(ip));
+        return onLocalLink(Net.numeric(ip));
     }
 
     /** True if address is on a link of this phone that is not mobile data or VPN, and is not this phone. */
@@ -583,7 +581,7 @@ public final class Discovery {
     void onBluetoothPort(java.util.function.IntConsumer c) { btPortChanged = c; }
 
     private void openListener() {
-        if (btListener != null || advOnBtLink == null) return;
+        if (Build.VERSION.SDK_INT < 29 || btListener != null || advOnBtLink == null) return;
         int attempt = ++listenAttempt;
         ble.listen(advOnBtLink, l -> {
             if (attempt != listenAttempt || ownRid == null || btListener != null) { if (l != null) l.close(); return; }
@@ -706,7 +704,7 @@ public final class Discovery {
                 Diag.log("direct", "skip pause, no matching group");
                 return;
             }
-            int wifi = wifiFrequency(), actual = group.getFrequency();
+            int wifi = wifiFrequency(), actual = frequency(group);
             boolean shared = sharedOnly(), empty = group.getClientList().isEmpty();
             if (!DirectChannel.canPause(wifi, actual, shared, empty)) {
                 Diag.log("direct", "keep group Wi-Fi=" + wifi + " Direct=" + actual + " shared=" + shared + " empty=" + empty);
@@ -818,14 +816,18 @@ public final class Discovery {
                 // Keep the same credentials so guests with no Bluetooth can still reconnect.
                 createGroup(rid, info.ssid, info.pass, wifiFrequency(), true);
             } else if (group.isGroupOwner() && groupSsid.equals(group.getNetworkName())) {
-                if (groupFreq != group.getFrequency()) {
-                    groupFreq = group.getFrequency();
+                if (groupFreq != frequency(group)) {
+                    groupFreq = frequency(group);
                     directDetails.update(groupSsid, groupPass, groupFreq);
                 }
                 advertiseDirect();
                 checkIdleLater();
             }
         });
+    }
+
+    private static int frequency(android.net.wifi.p2p.WifiP2pGroup group) {
+        return Build.VERSION.SDK_INT >= 29 ? group.getFrequency() : 0;
     }
 
     private int wifiFrequency() {
@@ -873,7 +875,7 @@ public final class Discovery {
 
     @SuppressLint("MissingPermission")
     private void createGroup(String rid, String ssid, String pass, int freq, boolean first) {
-        if (!rid.equals(ownRid) || startingGroup || reverseClient || !directAllowed() || channel() == null) return;
+        if (Build.VERSION.SDK_INT < 29 || !rid.equals(ownRid) || startingGroup || reverseClient || !directAllowed() || channel() == null) return;
         startingGroup = true;
         int attempt = ++groupAttempt;
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
@@ -951,7 +953,7 @@ public final class Discovery {
             }
             groupSsid = ssid;
             groupPass = pass;
-            groupFreq = group.getFrequency();
+            groupFreq = frequency(group);
             directDetails.update(ssid, pass, groupFreq);
             Diag.log("direct", "group ready on " + groupFreq + " MHz, Wi-Fi MHz=" + wifiFrequency());
             advertiseDirect();
@@ -1078,7 +1080,7 @@ public final class Discovery {
                 r.udp = info.udp;
                 r.udpSecret = info.udpSecret;
                 r.pass = info.pass;
-                r.psm = info.psm;
+                r.psm = Build.VERSION.SDK_INT >= 29 ? info.psm : 0;
             }
             done.run();
         });
@@ -1148,7 +1150,7 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     private void joinGroup(Room r, Joined cb, int attempt, boolean first) {
         if (attempt != directAttempt) return;
-        if (ch == null || !directAllowed()) { cb.done(null, false); return; }
+        if (Build.VERSION.SDK_INT < 29 || ch == null || !directAllowed()) { cb.done(null, false); return; }
         int scan = ++scanAttempt;
         boolean pinned = first && r.freq > 0;
         Runnable failed = () -> {
@@ -1184,7 +1186,7 @@ public final class Discovery {
     @SuppressLint("MissingPermission")
     private void waitForLink(Room r, Joined cb, int attempt, int scan) {
         if (attempt != directAttempt || scan != scanAttempt) return;
-        if (ch == null || !directAllowed()) { cb.done(null, false); return; }
+        if (Build.VERSION.SDK_INT < 29 || ch == null || !directAllowed()) { cb.done(null, false); return; }
         p2p.requestConnectionInfo(ch, info -> {
             if (attempt != directAttempt || scan != scanAttempt || ch == null) return;
             Runnable again = () -> main.postDelayed(() -> waitForLink(r, cb, attempt, scan), 180);
@@ -1201,7 +1203,7 @@ public final class Discovery {
                     main.post(() -> {
                         if (attempt != directAttempt || scan != scanAttempt) return;
                         if (local == null) { again.run(); return; }
-                        Diag.log("direct", "address ready MHz=" + group.getFrequency());
+                        Diag.log("direct", "address ready MHz=" + frequency(group));
                         cb.done(reverseClient ? local : info.groupOwnerAddress.getHostAddress(), true);
                     });
                 });
@@ -1251,7 +1253,7 @@ public final class Discovery {
 
     @SuppressLint("MissingPermission")
     private void createReverseGroup(Room r, int attempt, int freq, java.util.function.Consumer<Room> finish) {
-        if (attempt != directAttempt || ch == null || !directAllowed()) return;
+        if (Build.VERSION.SDK_INT < 29 || attempt != directAttempt || ch == null || !directAllowed()) return;
         // Give single-radio listeners a chance to keep their router on the same channel.
         boolean pinned = freq >= 2412 && freq <= 2472;
         WifiP2pConfig.Builder config = new WifiP2pConfig.Builder().setNetworkName(r.ssid)
@@ -1275,7 +1277,7 @@ public final class Discovery {
         currentGroup(group -> {
             if (attempt != directAttempt) return;
             if (group != null && ch != null && group.isGroupOwner() && r.ssid.equals(group.getNetworkName())) {
-                r.freq = group.getFrequency();
+                r.freq = frequency(group);
                 Diag.log("direct", "reverse group ready MHz=" + r.freq);
                 p2p.requestConnectionInfo(ch, info -> {
                     if (attempt != directAttempt) return;

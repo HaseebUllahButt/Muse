@@ -99,7 +99,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         scroll.addView(root);
         // Android 15+ draws apps under the status and button bars: keep the content clear of them.
         screen.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = dev.player.Compat.insets(insets, dev.player.Compat.BARS | dev.player.Compat.CUTOUT);
+            android.graphics.Rect bars = dev.player.Compat.insets(insets, dev.player.Compat.BARS | dev.player.Compat.CUTOUT);
             screen.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             root.setPadding(px(20), px(6), px(20), px(8));
             return insets;
@@ -910,7 +910,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         icon.setTint(background);
         icon.setBounds(0, 0, px(20), px(20));
         android.text.SpannableString value = new android.text.SpannableString("   " + label);
-        value.setSpan(new android.text.style.ImageSpan(icon, android.text.style.ImageSpan.ALIGN_CENTER), 0, 1, 0);
+        value.setSpan(new android.text.style.ImageSpan(icon, Build.VERSION.SDK_INT >= 29
+                ? android.text.style.ImageSpan.ALIGN_CENTER : android.text.style.ImageSpan.ALIGN_BASELINE), 0, 1, 0);
         button.setText(value);
         return button;
     }
@@ -1115,7 +1116,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             pane.setOnApplyWindowInsetsListener((v, insets) -> {
-                android.graphics.Insets bars = dev.player.Compat.insets(insets, dev.player.Compat.BARS | dev.player.Compat.CUTOUT | dev.player.Compat.IME);
+                android.graphics.Rect bars = dev.player.Compat.insets(insets, dev.player.Compat.BARS | dev.player.Compat.CUTOUT | dev.player.Compat.IME);
                 v.setPadding(px(18) + bars.left, px(12) + bars.top, px(18) + bars.right, bars.bottom);
                 return insets;
             });
@@ -1537,7 +1538,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     /** Android's small Wi-Fi panel. Apps cannot switch Wi-Fi on by themselves on Android 10 and later. */
     private void askWifi() {
         if (huddle.discovery.wifiOn()) return;
-        try { startActivity(new Intent(Settings.Panel.ACTION_WIFI)); }
+        try { startActivity(new Intent(Build.VERSION.SDK_INT >= 29 ? Settings.Panel.ACTION_WIFI : Settings.ACTION_WIFI_SETTINGS)); }
         catch (Exception ignored) { }
     }
 

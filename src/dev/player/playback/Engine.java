@@ -493,10 +493,15 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         } catch (Exception e) { Log.w(TAG, "speed " + speed + " failed", e); }
     }
 
-    /** Exact media time of the player heard now, anchored to System.nanoTime, or null. */
-    MediaTimestamp timestamp() {
-        if (pcm != null) return pcm.timestamp();
-        try { return cur == null ? null : cur.mp.getTimestamp(); } catch (Exception e) { return null; }
+    /** Playback time at the specified System.nanoTime, or -1 when unavailable. */
+    long mediaTimeUs(long now) {
+        if (pcm != null) return pcm.mediaTimeUs(now);
+        try {
+            MediaTimestamp ts = cur == null ? null : cur.mp.getTimestamp();
+            if (ts == null || ts.getMediaClockRate() <= 0f) return -1;
+            long anchor = android.os.Build.VERSION.SDK_INT >= 29 ? ts.getAnchorSystemNanoTime() : ts.getAnchorSytemNanoTime();
+            return ts.getAnchorMediaTimeUs() + (long) ((now - anchor) / 1000 * ts.getMediaClockRate());
+        } catch (Exception e) { return -1; }
     }
 
     /** Seeks to the exact position, not the nearest key frame. */

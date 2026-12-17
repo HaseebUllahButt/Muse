@@ -14,6 +14,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.net.Network;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
+import android.provider.Settings;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
@@ -27,6 +33,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.File;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +44,11 @@ import java.util.concurrent.Executors;
 
 public final class Updates {
     public static final String AUTO = "automatic_updates";
+    public static final String DOWNLOAD = "download_updates_wifi";
+    public static final String INSTALL = "idle_updates";
+    private static final String PENDING = "update_permission_tag";
+    private static final int PERMISSION = 35422;
+    static final int DOWNLOAD_ID = 35420;
     private static final String CHECKED = "release_checked", LATEST = "release_tag", SEEN = "release_seen";
     private static final String CHANNEL = "muse_updates";
     private static final int ID = 35418;
@@ -42,7 +56,7 @@ public final class Updates {
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final Handler main = new Handler(Looper.getMainLooper());
 
-    private static int installed(Context c) {
+    static int installed(Context c) {
         try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode; }
         catch (android.content.pm.PackageManager.NameNotFoundException e) { throw new IllegalStateException(e); }
     }
@@ -129,24 +143,129 @@ public final class Updates {
         JobScheduler jobs = c.getSystemService(JobScheduler.class);
         if (!Prefs.bool(c, AUTO, true) || TestMode.allowed(c)) {
             jobs.cancel(ID);
+            jobs.cancel(Install.ID);
+            jobs.cancel(DOWNLOAD_ID);
             c.getSystemService(NotificationManager.class).cancel(ID);
             return;
         }
+        scheduleDownload(c, Prefs.get(c).getString(LATEST, ""));
         if (jobs.getPendingJob(ID) == null)
             jobs.schedule(new JobInfo.Builder(ID, new ComponentName(c, UpdateJob.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(DAY).setPersisted(true).build());
+    }
+
+    static boolean automatic(Context c) {
+        return !TestMode.allowed(c) && Prefs.bool(c, AUTO, true) && Prefs.bool(c, DOWNLOAD, true);
+    }
+
+    private static boolean ready(Context c, String tag) {
+        return UpdateFile.file(c, tag).isFile();
+    }
+
+    private static void scheduleDownload(Context c, String tag) {
+        JobScheduler jobs = c.getSystemService(JobScheduler.class);
+        Install.schedule(c, tag);
+        if (!automatic(c) || Release.code(tag) <= installed(c) || ready(c, tag)) {
+            jobs.cancel(DOWNLOAD_ID);
+            return;
+        }
+        if (jobs.getPendingJob(DOWNLOAD_ID) != null) return;
+        NetworkRequest wifi = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED).build();
+        var job = new JobInfo.Builder(DOWNLOAD_ID, new ComponentName(c, UpdateJob.class));
+        if (Build.VERSION.SDK_INT >= 28) job.setRequiredNetwork(wifi);
+        else job.setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED);
+        jobs.schedule(job.setRequiresStorageNotLow(true).setPersisted(true).build());
+    }
+
+    static void download(Context c, Network jobNetwork, BooleanSupplier running, Consumer<Boolean> done) {
+        worker.execute(() -> {
+            String tag = Prefs.get(c).getString(LATEST, "");
+            BooleanSupplier active = () -> running.getAsBoolean() && automatic(c)
+                    && tag.equals(Prefs.get(c).getString(LATEST, ""));
+            boolean retry = false;
+            try {
+                if (!active.getAsBoolean() || Release.code(tag) <= installed(c)) return;
+                ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+                Network wifi = Build.VERSION.SDK_INT < 28 ? cm.getActiveNetwork() : jobNetwork;
+                NetworkCapabilities caps = wifi == null ? null : cm.getNetworkCapabilities(wifi);
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                    throw new IOException("Waiting for Wi-Fi");
+                Diag.log("update", "downloading on Wi-Fi");
+                UpdateFile.obtain(c, tag, wifi, active);
+                Diag.log("update", "download ready");
+                main.post(() -> {
+                    if (!active.getAsBoolean()) return;
+                    Install.schedule(c, tag);
+                    if (!Install.enabled(c, tag) && !seen(c, tag)) notifyUpdate(c, tag);
+                });
+            } catch (Exception e) {
+                Diag.log("update", "download failed " + e.getClass().getSimpleName());
+                retry = active.getAsBoolean();
+            } finally {
+                boolean reschedule = retry;
+                main.post(() -> done.accept(reschedule));
+            }
+        });
+    }
+
+    static void installIdle(Context c, BooleanSupplier running, Consumer<Boolean> done) {
+        worker.execute(() -> {
+            String tag = Prefs.get(c).getString(LATEST, "");
+            BooleanSupplier active = () -> running.getAsBoolean() && Install.enabled(c, tag)
+                    && tag.equals(Prefs.get(c).getString(LATEST, ""));
+            boolean retry = false;
+            try {
+                if (!active.getAsBoolean() || !ready(c, tag) || Release.code(tag) <= installed(c)) return;
+                if (!Install.idle(c)) { retry = true; return; }
+                File file = UpdateFile.file(c, tag);
+                if (!UpdateFile.verified(c, file, tag)) {
+                    file.delete();
+                    main.post(() -> scheduleDownload(c, tag));
+                    return;
+                }
+                retry = !Install.submit(c, tag, file, true, () -> active.getAsBoolean() && Install.idle(c));
+            } catch (Exception e) {
+                Diag.log("update", "idle install failed " + e.getClass().getSimpleName());
+                if (active.getAsBoolean()) main.post(() -> notifyUpdate(c, tag));
+            } finally {
+                boolean reschedule = retry;
+                main.post(() -> done.accept(reschedule));
+            }
+        });
+    }
+
+    private static String notice(Context c, String tag) {
+        return ready(c, tag) ? tag + "-ready" : tag;
+    }
+
+    private static boolean seen(Context c, String tag) {
+        String last = Prefs.get(c).getString(SEEN, "");
+        return last.equals(tag + "-ready") || last.equals(notice(c, tag));
     }
 
     public static void opened(Activity a) {
         schedule(a);
         if (TestMode.allowed(a) || !Prefs.bool(a, AUTO, true)) return;
         String tag = Prefs.get(a).getString(LATEST, "");
-        if (Release.code(tag) <= installed(a)) a.getSystemService(NotificationManager.class).cancel(ID);
-        else if (!tag.equals(Prefs.get(a).getString(SEEN, ""))) show(a, tag);
+        boolean tapped = CHANNEL.equals(a.getIntent().getAction());
+        if (tapped) a.getIntent().setAction(null);
+        if (Release.code(tag) <= installed(a)) {
+            a.getSystemService(NotificationManager.class).cancel(ID);
+            if (!tag.isEmpty() && ready(a, tag)) worker.execute(() -> UpdateFile.clean(a.getApplicationContext(), ""));
+        } else if (tapped || (!Install.enabled(a, tag) && !seen(a, tag))) show(a, tag);
         check(a.getApplicationContext(), null, null);
     }
 
     public static void manual(Activity a) {
+        String cached = Prefs.get(a).getString(LATEST, "");
+        if (Release.code(cached) > installed(a) && ready(a, cached)) {
+            show(a, cached);
+            return;
+        }
         Toast.makeText(a, "Checking GitHub for updates…", Toast.LENGTH_SHORT).show();
         check(a.getApplicationContext(), a, null);
     }
@@ -163,10 +282,11 @@ public final class Updates {
                 Diag.log("update", newer ? "available" : "current");
                 prefs.edit().putLong(CHECKED, System.currentTimeMillis()).putString(LATEST, tag).apply();
                 main.post(() -> {
+                    scheduleDownload(c, tag);
                     if (manual != null && !manual.isFinishing() && !manual.isDestroyed()) {
                         if (newer) show(manual, tag);
                         else Toast.makeText(c, "Muse is up to date", Toast.LENGTH_LONG).show();
-                    } else if (newer && prefs.getBoolean(AUTO, true) && !tag.equals(prefs.getString(SEEN, ""))) {
+                    } else if (newer && prefs.getBoolean(AUTO, true) && !Install.enabled(c, tag) && !seen(c, tag)) {
                         notifyUpdate(c, tag);
                     }
                 });
@@ -186,7 +306,7 @@ public final class Updates {
         });
     }
 
-    private static void notifyUpdate(Context c, String tag) {
+    static void notifyUpdate(Context c, String tag) {
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         if (!nm.areNotificationsEnabled()) return;
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Muse updates", NotificationManager.IMPORTANCE_DEFAULT));
@@ -195,19 +315,95 @@ public final class Updates {
         nm.notify(ID, new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setOnlyAlertOnce(true)
                 .setContentTitle("Muse " + tag.substring(1) + " is available")
-                .setContentText("Tap to review the update from GitHub.")
+                .setContentText(ready(c, tag) ? "Downloaded. Tap to update Muse." : "Tap to review the update from GitHub.")
                 .setAutoCancel(true).setContentIntent(open).build());
     }
 
     private static void show(Activity a, String tag) {
-        Prefs.get(a).edit().putString(SEEN, tag).apply();
+        boolean downloaded = ready(a, tag);
+        Prefs.get(a).edit().putString(SEEN, notice(a, tag)).apply();
         a.getSystemService(NotificationManager.class).cancel(ID);
-        new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+        boolean permission = !TestMode.allowed(a) && !a.getPackageManager().canRequestPackageInstalls();
+        var dialog = new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("Muse " + tag.substring(1) + " is available")
-                .setMessage("Download Muse.apk from GitHub. Open the file and tap Update. Your music and settings stay on this phone.")
-                .setPositiveButton("Download", (d, w) -> open(a, Release.download(tag)))
+                .setMessage((downloaded ? "Your update is ready." : "Muse will download the update from GitHub.")
+                        + (permission ? " Allow installs from Muse on the next screen, then go back." : ""))
+                .setPositiveButton("Update", (d, w) -> install(a, tag))
                 .setNeutralButton("What’s new", (d, w) -> open(a, Release.SITE + "/tag/" + tag))
+                .setNegativeButton("Later", null);
+        if (Build.VERSION.SDK_INT >= 31 && automatic(a) && !Prefs.get(a).contains(INSTALL)) {
+            android.widget.CheckBox auto = new android.widget.CheckBox(a);
+            auto.setText("Install future updates when Muse is idle");
+            auto.setChecked(true);
+            dialog.setView(auto);
+            dialog.setPositiveButton("Update", (d, w) -> {
+                Prefs.get(a).edit().putBoolean(INSTALL, auto.isChecked()).apply();
+                install(a, tag);
+            });
+        }
+        dialog.show();
+    }
+
+    public static void requestPermission(Activity a, String tag) {
+        Prefs.get(a).edit().putString(PENDING, tag).apply();
+        try {
+            a.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + a.getPackageName())), PERMISSION);
+        } catch (android.content.ActivityNotFoundException e) {
+            Prefs.get(a).edit().remove(PENDING).putBoolean(INSTALL, false).apply();
+            if (!tag.isEmpty()) open(a, Release.download(tag));
+            else Toast.makeText(a, "Open Android settings and allow installs from Muse.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static boolean permissionResult(Activity a, int code) {
+        if (code != PERMISSION) return false;
+        SharedPreferences prefs = Prefs.get(a);
+        String tag = prefs.getString(PENDING, "");
+        prefs.edit().remove(PENDING).apply();
+        if (!a.getPackageManager().canRequestPackageInstalls()) {
+            prefs.edit().putBoolean(INSTALL, false).apply();
+            Toast.makeText(a, "Update paused. Try again in Settings under Updates.", Toast.LENGTH_LONG).show();
+        } else if (Release.code(tag) > installed(a)) install(a, tag);
+        return true;
+    }
+
+    private static void install(Activity a, String tag) {
+        if (TestMode.allowed(a)) { open(a, Release.download(tag)); return; }
+        if (!a.getPackageManager().canRequestPackageInstalls()) {
+            requestPermission(a, tag);
+            return;
+        }
+        Context c = a.getApplicationContext();
+        boolean cached = ready(c, tag);
+        AlertDialog progress = new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(cached ? "Updating Muse…" : "Downloading Muse…")
+                .setMessage("Muse will close when Android installs the update.")
                 .setNegativeButton("Later", null).show();
+        java.util.concurrent.atomic.AtomicBoolean proceed = new java.util.concurrent.atomic.AtomicBoolean(true);
+        progress.setOnDismissListener(d -> proceed.set(false));
+        Prefs.get(c).edit().putString(SEEN, tag + "-ready").apply();
+        worker.execute(() -> {
+            boolean submitted = false;
+            try {
+                File file = UpdateFile.obtain(c, tag, null, () -> true);
+                submitted = Install.submit(c, tag, file, false, () -> proceed.get() && Install.inFront());
+            } catch (Exception e) {
+                Diag.log("update", "manual update failed " + e.getClass().getSimpleName());
+            }
+            boolean ok = submitted;
+            main.post(() -> {
+                if (a.isFinishing() || a.isDestroyed() || !progress.isShowing()) return;
+                progress.dismiss();
+                if (ok || !Install.inFront()) return;
+                new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("Could not open the update")
+                        .setMessage("Check your connection and free space, or download Muse.apk in your browser.")
+                        .setPositiveButton("Retry", (d, w) -> install(a, tag))
+                        .setNeutralButton("Open GitHub", (d, w) -> open(a, Release.download(tag)))
+                        .setNegativeButton("Later", null).show();
+            });
+        });
     }
 
     private static void open(Activity a, String url) {

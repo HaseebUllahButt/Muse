@@ -1,6 +1,6 @@
 ![Muse, an offline music player for Android, showing Now Playing](docs/muse.jpg)
 
-**[Download Muse.apk](https://github.com/HaseebUllahButt/Muse/releases/latest/download/Muse.apk)** · Android 10 or later · [Release notes](https://github.com/HaseebUllahButt/Muse/releases/latest)
+**[Download Muse.apk](https://github.com/HaseebUllahButt/Muse/releases/latest/download/Muse.apk)** · Android 8 or later · [Release notes](https://github.com/HaseebUllahButt/Muse/releases/latest)
 
 Muse plays music stored on your phone. Browse your folders, search by song or artist,
 and save your own equalizer presets. Use **Huddle** to listen together on nearby phones.
@@ -10,7 +10,7 @@ Anyone in the group can choose the next song.
 
 ## Play music
 
-1. Open Muse on a phone with Android 10 or later.
+1. Open Muse on a phone with Android 8 or later. Android 8 uses the phone’s fixed equalizer bands.
 2. Enter your name and tap **Continue**. Friends see this name in Huddle.
 3. Allow access to music and select a folder that contains your songs.
 4. Open **Library** or **Search** and tap a song to play it.
@@ -96,6 +96,9 @@ Muse sends voice through the host over the encrypted Huddle connections. It does
 If a phone does not appear, keep Huddle open on both phones. Turn on Bluetooth
 and allow nearby device access. Some Android versions also ask for location access.
 
+On Android 8 and 9, use the same Wi-Fi or an invite link.
+Bluetooth can find a host. Direct group setup and Bluetooth music need Android 10 or later.
+
 Leave Wi-Fi on for fast local transfers, even when you use mobile data.
 Muse checks that the host can answer on your Wi-Fi before it shows **Same Wi-Fi**.
 Muse can use Bluetooth to find the host while music plays over Wi-Fi.
@@ -106,7 +109,7 @@ Muse can then offer a local hotspot for missing songs. Android can ask you to jo
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 
 If Huddle stays on Bluetooth, tap **Use faster Wi-Fi** on either phone.
-On Android 10, 11 and 12, tap **OK** when Huddle asks to turn on Location.
+On Android 8 through 12, tap **OK** when Huddle asks to turn on Location.
 If you skip the prompt, tap **Turn on Location** in Huddle to try again.
 If the phone cannot show the prompt, tap **Open settings**. Muse does not request your coordinates.
 Let Muse set up the connection. Starting the phone's mobile hotspot can disconnect Wi-Fi Direct.
@@ -170,14 +173,23 @@ ADB_SERIAL=SERIAL APP_ID=dev.player.test ./build.sh install
 
 ## Update Muse
 
-Open **Settings → Updates**. Enable **Update alerts** for a daily check or
-tap **Check for updates**. Muse checks GitHub for the latest stable release.
-Automatic checks need a public release page. A private repository requires
-you to sign in to GitHub in a browser and open **Releases** manually.
+Muse checks GitHub daily for the latest stable version. It downloads updates
+on Wi-Fi with no data limit. You can change both settings under **Settings → Updates**.
 
-Download **Muse.apk**, open the file and tap **Update**. Android can ask
-you to allow installs from your browser. Keep Muse installed to preserve
-your settings and library. Android checks the signing key during the update.
+1. Tap **Update** in Muse. Android may ask you to allow installs from Muse.
+2. Turn on **Allow from this source** if Android asks. Go back to Muse.
+3. Tap **Update** again only if Android asks for confirmation.
+
+On Android 8 through 11, Android asks you to confirm each install.
+On Android 12 or later, keep **Install future updates when Muse is idle** checked
+to let Muse install later versions automatically. Muse waits until the phone is
+idle, playback has stopped and you have left any Huddle. If Android requires
+approval, Muse offers the update again. Turn off **Install automatically** to
+review each update yourself.
+
+Tap **Check for updates** to check at any time. Manual downloads can use mobile data.
+Muse checks the app, version and signing certificate before installation.
+Keep Muse installed to preserve your music settings and library.
 
 ## Publish a release
 

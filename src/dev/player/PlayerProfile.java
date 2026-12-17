@@ -62,7 +62,7 @@ public final class PlayerProfile {
         Ui.init(activity);
         ScrollView page = (ScrollView) activity.getLayoutInflater().inflate(R.layout.welcome, null);
         page.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = Compat.insets(insets, Compat.BARS | Compat.CUTOUT | Compat.IME);
+            android.graphics.Rect bars = Compat.insets(insets, Compat.BARS | Compat.CUTOUT | Compat.IME);
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });

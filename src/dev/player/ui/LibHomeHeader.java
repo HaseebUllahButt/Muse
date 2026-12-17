@@ -23,7 +23,7 @@ public final class LibHomeHeader extends LinearLayout {
         TextView title = LibSheet.text(c, "Library", 26, Ui.TEXT_PRIMARY, true, 1);
         title.setLetterSpacing(-.025f);
         title.setIncludeFontPadding(false);
-        title.setAccessibilityHeading(true);
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         heading.addView(title, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
         rescan = action(heading, "Rescan music folders");
         rescan.setImageDrawable(Icons.make(c, Icons.REFRESH, Ui.TEXT_PRIMARY, 23));

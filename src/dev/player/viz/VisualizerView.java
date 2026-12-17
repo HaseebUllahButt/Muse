@@ -156,7 +156,8 @@ public final class VisualizerView extends View implements Player.Listener {
         glowLinePaint.setStyle(Paint.Style.STROKE);
         glowLinePaint.setStrokeCap(Paint.Cap.ROUND);
         fillPaint.setStyle(Paint.Style.FILL);
-        fillPaint.setBlendMode(BlendMode.PLUS);
+        if (android.os.Build.VERSION.SDK_INT >= 29) fillPaint.setBlendMode(BlendMode.PLUS);
+        else fillPaint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.ADD));
         linePaint.setStyle(Paint.Style.STROKE);
         linePaint.setStrokeCap(Paint.Cap.ROUND);
         linePaint.setStrokeJoin(Paint.Join.ROUND);

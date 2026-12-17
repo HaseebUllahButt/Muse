@@ -8,7 +8,6 @@ import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
-import android.media.MediaTimestamp;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -120,12 +119,9 @@ final class PcmEngine {
         return f == null ? 0 : (int) (f.mediaUsAt(System.nanoTime()) / 1000);
     }
 
-    /** Media time heard now (anchored to System.nanoTime), or null. */
-    MediaTimestamp timestamp() {
+    long mediaTimeUs(long now) {
         Feeder f = feeder;
-        if (f == null) return null;
-        long now = System.nanoTime();
-        return new MediaTimestamp(f.mediaUsAt(now), now, wantPlay && f.playing ? f.speed : 0f);
+        return f == null ? -1 : f.mediaUsAt(now);
     }
 
     void start(boolean fade) {

@@ -1220,7 +1220,7 @@ public class CoverPagerView extends View {
             case MotionEvent.ACTION_MOVE: {
                 int idx = e.findPointerIndex(activeId);
                 if (idx < 0) return true;
-                float x = e.getRawX(idx), y = e.getRawY(idx);
+                float x = rawX(e, idx), y = rawY(e, idx);
                 if (dragMode == DRAG_NONE) {
                     float dx = x - downX, dy = y - downY;
                     if (dx * dx + dy * dy > (float) touchSlop * touchSlop) {
@@ -1253,7 +1253,7 @@ public class CoverPagerView extends View {
                 int idx = e.getActionIndex();
                 if (e.getPointerId(idx) == activeId && e.getPointerCount() > 1) {
                     int ni = idx == 0 ? 1 : 0;
-                    float nx = e.getRawX(ni), ny = e.getRawY(ni);
+                    float nx = rawX(e, ni), ny = rawY(e, ni);
                     vStartY += ny - lastY; // keep continuity when the finger changes
                     downX += nx - lastX;
                     downY += ny - lastY;
@@ -1332,5 +1332,13 @@ public class CoverPagerView extends View {
         if (vertAnim.isStarted()) vertAnim.end();
         if (playAnim.isStarted()) playAnim.end();
         endTouch();
+    }
+
+    private static float rawX(MotionEvent e, int i) {
+        return android.os.Build.VERSION.SDK_INT >= 29 ? e.getRawX(i) : e.getRawX() + e.getX(i) - e.getX();
+    }
+
+    private static float rawY(MotionEvent e, int i) {
+        return android.os.Build.VERSION.SDK_INT >= 29 ? e.getRawY(i) : e.getRawY() + e.getY(i) - e.getY();
     }
 }

@@ -1,7 +1,7 @@
 package dev.player.updates;
 
 public class ReleaseTest {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         if (Release.code("v1.0.0") != 1000000 || Release.code("v2.10.3") != 2010003
                 || Release.code("v1.10.0") <= Release.code("v1.9.99"))
             throw new AssertionError("version order");
@@ -19,6 +19,12 @@ public class ReleaseTest {
                 url.replace("/Muse.apk", ""), url + "?test"}) {
             if (Release.tagFromDownload(bad) != null) throw new AssertionError(bad);
         }
+        if (!Release.trusted(new java.net.URL(url))
+                || !Release.trusted(new java.net.URL("https://release-assets.githubusercontent.com/a?sig=abc")))
+            throw new AssertionError("GitHub asset");
+        for (String bad : new String[]{"http://github.com/a", "https://github.com.example.com/",
+                "https://github.com@elsewhere.com/a", "https://github.com:8443/a", "file:///fake.apk"})
+            if (Release.trusted(new java.net.URL(bad))) throw new AssertionError(bad);
         System.out.println("Stable release tags and download links passed");
     }
 }

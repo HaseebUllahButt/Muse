@@ -303,6 +303,8 @@ public final class Player implements Engine.Callback {
     /** True while playing. */
     public boolean isPlaying() { return playing; }
 
+    public static boolean playbackActive() { return instance != null && (instance.wantsPlay() || instance.resumePending()); }
+
     /** The current song, or null. */
     public Song getCurrent() { return q.current(); }
 
@@ -574,8 +576,8 @@ public final class Player implements Engine.Callback {
         updateNext();
     }
 
-    /** Exact playback clock (media time anchored to System.nanoTime), or null. */
-    public android.media.MediaTimestamp getTimestamp() { return engine.timestamp(); }
+    /** Media time in microseconds at the supplied System.nanoTime, or -1 when unavailable. */
+    public long mediaTimeUs(long now) { return engine.mediaTimeUs(now); }
 
     // ---- Debug ----
 

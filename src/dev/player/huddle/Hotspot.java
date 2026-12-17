@@ -4,7 +4,6 @@ import dev.player.huddle.core.Diag;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.net.ConnectivityManager;
-import android.net.InetAddresses;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -187,9 +186,8 @@ final class Hotspot {
     static Link.Tcp dialFromHotspot(Msg offer, int port) throws IOException {
         // Accept only a local client on our own hotspot subnet. Never resolve a peer-supplied name.
         String address = offer.str("address"), gateway = offer.str("gateway");
-        if (!InetAddresses.isNumericAddress(address) || !InetAddresses.isNumericAddress(gateway)
-                || !(InetAddresses.parseNumericAddress(address) instanceof Inet4Address host)
-                || !(InetAddresses.parseNumericAddress(gateway) instanceof Inet4Address local)
+        if (!(Net.numeric(address) instanceof Inet4Address host)
+                || !(Net.numeric(gateway) instanceof Inet4Address local)
                 || !local.isSiteLocalAddress() || host.equals(local)
                 || NetworkInterface.getByInetAddress(local) == null
                 || !Net.samePrefix(local, host, 24))
@@ -268,6 +266,7 @@ final class Hotspot {
     private void requestNetwork(Msg offer) {
         Diag.log("hotspot", "join requested");
         ConnectivityManager.NetworkCallback callback = joining;
+        if (android.os.Build.VERSION.SDK_INT < 29) { callback.onUnavailable(); return; }
         try {
             WifiNetworkSpecifier.Builder spec = new WifiNetworkSpecifier.Builder().setSsid(offer.str("ssid"));
             if (offer.bool("wpa3")) spec.setWpa3Passphrase(offer.str("password"));

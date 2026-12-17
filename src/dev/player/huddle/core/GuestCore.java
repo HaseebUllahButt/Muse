@@ -382,7 +382,7 @@ public final class GuestCore implements Conn.Handler {
 
     public java.util.concurrent.CompletableFuture<LogExchange.Report> collectLogs() {
         Conn c = conn;
-        return logs.collect(c == null || token.isEmpty() ? List.of() : List.of(c), true, false);
+        return logs.collect(c == null || token.isEmpty() ? java.util.Collections.emptyList() : java.util.Collections.singletonList(c), true, false);
     }
 
     @Override public void onMsg(Conn c, Msg m) {
@@ -443,7 +443,7 @@ public final class GuestCore implements Conn.Handler {
             }
             case "members":
                 String names = m.str("names");
-                events.onMembers(names.isEmpty() ? List.of() : Arrays.asList(names.split("\n")), m.integer("self"));
+                events.onMembers(names.isEmpty() ? java.util.Collections.emptyList() : Arrays.asList(names.split("\n")), m.integer("self"));
                 break;
             case "bye":
                 why = m.str("why");

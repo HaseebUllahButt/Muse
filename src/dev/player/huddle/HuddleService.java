@@ -100,8 +100,8 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
     }
 
     private void showForeground() {
-        int type = Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : 0;
-        startForeground(ID, build(), type);
+        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        else startForeground(ID, build());
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {

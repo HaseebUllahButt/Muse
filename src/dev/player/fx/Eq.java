@@ -142,6 +142,7 @@ public final class Eq implements AudioOutputs.Listener {
     private String activeKey, editKey;
 
     private DynamicsProcessing dp;
+    private android.media.audiofx.Equalizer legacy;
     private Virtualizer virt;
     private int session = -1;
     private String error;
@@ -176,7 +177,7 @@ public final class Eq implements AudioOutputs.Listener {
 
     /** Puts the effect on the player's audio session (called by Player). Safe to call again. */
     public void attach(int sessionId) {
-        if (sessionId == session && dp != null) return;
+        if (sessionId == session && isAttached()) return;
         session = sessionId;
         create();
     }
@@ -189,31 +190,20 @@ public final class Eq implements AudioOutputs.Listener {
         if (session <= 0) return;
         Profile p = active();
         try {
-            DynamicsProcessing.Config.Builder b = new DynamicsProcessing.Config.Builder(
-                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
-                    true, FX_BANDS, false, 0, false, 0, true);
-            DynamicsProcessing.Eq eq = new DynamicsProcessing.Eq(true, true, FX_BANDS);
-            for (int k = 0; k < FX_BANDS; k++) {
-                sent[k] = fxGain(p, k);
-                eq.setBand(k, new DynamicsProcessing.EqBand(true, CUTOFF[k], sent[k]));
+            if (android.os.Build.VERSION.SDK_INT < 28) {
+                legacy = new android.media.audiofx.Equalizer(0, session);
+                applyLegacy(p);
+            } else {
+                createDynamics(p);
             }
-            b.setPreEqAllChannelsTo(eq);
-            b.setLimiterAllChannelsTo(limiterFx(limiterOn(p)));
-            for (int ch = 0; ch < 2; ch++) {
-                sentIn[ch] = inputGain(p, ch);
-                b.setInputGainByChannelIndex(ch, sentIn[ch]);
-            }
-            dp = new DynamicsProcessing(0, session, b.build());
-            sentLimiter = limiterOn(p) ? 1 : 0;
-            dp.setEnabled(running(p));
-            sentEnabled = running(p) ? 1 : 0;
             error = null;
             Log.i(TAG, "attached to session " + session + ": " + debugState());
         } catch (Throwable t) {
-            Log.w(TAG, "DynamicsProcessing not available", t);
+            Log.w(TAG, "Equalizer not available", t);
             error = "This phone does not allow the equalizer";
             releaseFx();
         }
+
         try {
             virt = new Virtualizer(0, session);
             sentWidth = -1;
@@ -224,7 +214,48 @@ public final class Eq implements AudioOutputs.Listener {
         }
     }
 
+    @android.annotation.TargetApi(28)
+    private void createDynamics(Profile p) {
+        DynamicsProcessing.Config.Builder b = new DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, 2,
+                true, FX_BANDS, false, 0, false, 0, true);
+        DynamicsProcessing.Eq eq = new DynamicsProcessing.Eq(true, true, FX_BANDS);
+        for (int k = 0; k < FX_BANDS; k++) {
+            sent[k] = fxGain(p, k);
+            eq.setBand(k, new DynamicsProcessing.EqBand(true, CUTOFF[k], sent[k]));
+        }
+        b.setPreEqAllChannelsTo(eq);
+        b.setLimiterAllChannelsTo(limiterFx(limiterOn(p)));
+        for (int ch = 0; ch < 2; ch++) {
+            sentIn[ch] = inputGain(p, ch);
+            b.setInputGainByChannelIndex(ch, sentIn[ch]);
+        }
+        dp = new DynamicsProcessing(0, session, b.build());
+        sentLimiter = limiterOn(p) ? 1 : 0;
+        dp.setEnabled(running(p));
+        sentEnabled = running(p) ? 1 : 0;
+    }
+
+    /** Android 8 exposes fixed bands. Sample the selected curve at each band center. */
+    private void applyLegacy(Profile p) {
+        short[] range = legacy.getBandLevelRange();
+        for (short i = 0; i < legacy.getNumberOfBands(); i++) {
+            float hz = legacy.getCenterFreq(i) / 1000f;
+            float gain = headroom;
+            if (p.on) {
+                gain += p.preamp + response(p.bands, p.bass, p.treble, hz);
+                if (p.hp != null) gain += p.hp.at(hz);
+            }
+            legacy.setBandLevel(i, (short) Math.max(range[0], Math.min(range[1], Math.round(gain * 100))));
+        }
+        legacy.setEnabled(p.on || headroom != 0);
+    }
+
     private void releaseFx() {
+        if (legacy != null) {
+            try { legacy.release(); } catch (RuntimeException ignored) { }
+            legacy = null;
+        }
         if (dp != null) {
             try { dp.release(); } catch (Throwable ignored) { }
         }
@@ -268,13 +299,14 @@ public final class Eq implements AudioOutputs.Listener {
         }
     }
 
+    @android.annotation.TargetApi(28)
     private static DynamicsProcessing.Limiter limiterFx(boolean on) {
         // Link both channels. Leave room for peaks above the measured average power.
         return new DynamicsProcessing.Limiter(true, on, 0, 1f, 100f, 40f, -4.5f, 0f);
     }
 
     /** True if the effect is running on the player. */
-    public boolean isAttached() { return dp != null; }
+    public boolean isAttached() { return dp != null || legacy != null; }
 
     // ---- ReplayGain (set by the player) ----
 
@@ -287,7 +319,7 @@ public final class Eq implements AudioOutputs.Listener {
     }
 
     /** The boost really applied: 0 if the effect is not running on this phone. */
-    public float headroom() { return dp != null ? headroom : 0; }
+    public float headroom() { return isAttached() ? headroom : 0; }
 
     /** A message when the equalizer cannot work on this phone, else null. */
     public String error() { return error; }
@@ -640,6 +672,11 @@ public final class Eq implements AudioOutputs.Listener {
         pushPending = false;
         Profile p = active();
         applyWidth(p);
+        if (android.os.Build.VERSION.SDK_INT < 28) {
+            try { if (legacy != null) applyLegacy(p); }
+            catch (RuntimeException e) { create(); }
+            return;
+        }
         if (dp == null) return;
         try {
             for (int k = 0; k < FX_BANDS; k++) {
@@ -699,7 +736,8 @@ public final class Eq implements AudioOutputs.Listener {
 
     /** One line about the effect, for logs and tests. */
     public String debugState() {
-        if (dp == null) return "no effect" + (error != null ? " (" + error + ")" : "");
+        if (legacy != null) return "fixed band equalizer";
+        if (android.os.Build.VERSION.SDK_INT < 28 || dp == null) return "no effect" + (error != null ? " (" + error + ")" : "");
         StringBuilder b = new StringBuilder();
         try {
             b.append("session=").append(session)

@@ -95,8 +95,10 @@ public final class LibSheet extends Dialog {
             dev.player.Compat.edgeToEdge(w);
             w.setStatusBarColor(0);
             w.setNavigationBarColor(0);
-            w.setNavigationBarContrastEnforced(false);
-            w.setStatusBarContrastEnforced(false);
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                w.setNavigationBarContrastEnforced(false);
+                w.setStatusBarContrastEnforced(false);
+            }
             dev.player.Compat.lightBarIcons(w);
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setDimAmount(0.6f);
