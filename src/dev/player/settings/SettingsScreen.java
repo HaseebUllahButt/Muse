@@ -115,9 +115,9 @@ public class SettingsScreen extends PanelFrame {
 
         section(b, "Updates");
         card = card(b);
-        switchRow(card, "Update alerts", "Check GitHub daily", Updates.AUTO, true);
+        switchRow(card, "Update alerts", "Check for new versions every six hours", Updates.AUTO, true);
         sep(card);
-        downloadRow = switchRow(card, "Download updates", "Only on Wi-Fi without a data limit", Updates.DOWNLOAD, true);
+        downloadRow = switchRow(card, "Download updates", "Use unmetered Wi-Fi or nearby Huddle phones", Updates.DOWNLOAD, true);
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             sep(card);
             installRow = switchRow(card, "Install automatically", "Wait for music and Huddle to stop and the screen to turn off", Updates.INSTALL, false);

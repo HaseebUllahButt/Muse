@@ -276,8 +276,20 @@ public final class GuestCore implements Conn.Handler {
 
     // Open a second link in the same direction as the original join. This also
     // works when the host cannot dial the guest directly, including Bluetooth.
+    private volatile Files.Source updates;
+    public volatile String availableUpdate = "";
+
+    public boolean localUpdateLink() { return !leaving && Files.nearby(conn) && !token.isEmpty(); }
+
+    public void shareUpdate(String tag, Files.Source source) {
+        updates = source;
+        if (localUpdateLink()) send(new Msg("update").put("tag", tag));
+    }
+
     private void sendFile(Msg request) {
-        Files.Source source = offered.get(request.str("key"));
+        boolean update = Files.UPDATE.equals(request.str("what"));
+        if (update && (!localUpdateLink() || Files.busy())) return;
+        Files.Source source = update ? updates : offered.get(request.str("key"));
         if (source == null || leaving) return;
         new Thread(() -> {
             Link link = null;
@@ -413,6 +425,9 @@ public final class GuestCore implements Conn.Handler {
         if (token.isEmpty() && !"wait".equals(m.type) && !"welcome".equals(m.type)
                 && !"bye".equals(m.type) && !"pong".equals(m.type)) return;
         switch (m.type) {
+            case "update":
+                if (localUpdateLink() && m.str("tag").length() <= 12) availableUpdate = m.str("tag");
+                break;
             case "logAsk": logs.answer(c, m, null); break;
             case "logData": case "logDone": logs.receive(c, m); break;
             case "voice": {

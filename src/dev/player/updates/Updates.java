@@ -52,7 +52,24 @@ public final class Updates {
     private static final String CHECKED = "release_checked", LATEST = "release_tag", SEEN = "release_seen";
     private static final String CHANNEL = "muse_updates";
     private static final int ID = 35418;
-    private static final long DAY = 86400000L;
+    private static final long INTERVAL = 6 * 3600000L;
+    private static final String STAGED = "staged_release", DIGEST = "release_digest", URGENT = "urgent_release";
+    private static final String BUCKET = "release_bucket";
+    private static final String ASKED = "asked_idle_updates";
+
+    static String digest(Context c, String tag) {
+        SharedPreferences p = Prefs.get(c);
+        return tag.equals(p.getString("digest_tag", "")) ? p.getString(DIGEST, "") : "";
+    }
+
+    static boolean staged(Context c, String tag) {
+        return tag.equals(Prefs.get(c).getString(STAGED, ""));
+    }
+
+    private static boolean urgent(Context c, String tag) {
+        return tag.equals(Prefs.get(c).getString(URGENT, ""));
+    }
+
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private static final Handler main = new Handler(Looper.getMainLooper());
 
@@ -61,32 +78,55 @@ public final class Updates {
         catch (android.content.pm.PackageManager.NameNotFoundException e) { throw new IllegalStateException(e); }
     }
 
-    // Accept only a complete APK from the chosen stable release. Build the link locally.
-    static String latest(String json) throws Exception {
-        JSONObject release = new JSONObject(json);
-        String tag = release.getString("tag_name");
-        if (release.getBoolean("draft") || release.getBoolean("prerelease") || Release.code(tag) == 0)
-            throw new IOException("No stable release");
-        JSONArray assets = release.getJSONArray("assets");
-        for (int i = 0; i < assets.length(); i++) {
-            JSONObject a = assets.getJSONObject(i);
-            if (Release.APK.equals(a.optString("name")) && "uploaded".equals(a.optString("state"))
-                    && a.optLong("size") > 0 && Release.download(tag).equals(a.optString("browser_download_url")))
-                return tag;
+    // Read GitHub's release list so a preview can reach a fixed group before general release.
+    // Only an explicit rollout marker can opt a preview in. Always build the download URL locally.
+    private static String fetch(Context c) throws Exception {
+        SharedPreferences p = Prefs.get(c);
+        int bucket = p.getInt(BUCKET, -1);
+        if (bucket < 0) {
+            bucket = new java.security.SecureRandom().nextInt(100);
+            p.edit().putInt(BUCKET, bucket).apply();
         }
-        throw new IOException("Release has no APK");
-    }
-
-    private static String fetch() throws Exception {
-        String json;
         try {
-            json = fetchMetadata();
-        } catch (IOException e) {
-            // GitHub limits API requests by public IP. Other users can exhaust that limit.
-            android.util.Log.i("MuseUpdates", "Trying the release download page", e);
+            JSONArray releases = new JSONArray(fetchMetadata("https://api.github.com/repos/" + Release.REPO
+                    + "/releases?per_page=10"));
+            String selected = "", digest = "", staged = "";
+            boolean urgent = false;
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject release = releases.getJSONObject(i);
+                String tag = release.optString("tag_name"), notes = release.optString("body");
+                if (release.optBoolean("draft", true) || Release.code(tag) <= Release.code(selected)) continue;
+                boolean preview = release.optBoolean("prerelease", true);
+                int percent = preview ? Release.rollout(notes) : 100;
+                if (preview && percent == 0) {
+                    if (Release.code(tag) > Release.code(staged)) staged = tag;
+                    continue;
+                }
+                JSONArray assets = release.getJSONArray("assets");
+                for (int j = 0; j < assets.length(); j++) {
+                    JSONObject a = assets.getJSONObject(j);
+                    if (!Release.APK.equals(a.optString("name")) || !"uploaded".equals(a.optString("state"))
+                            || a.optLong("size") <= 0 || !Release.download(tag).equals(a.optString("browser_download_url")))
+                        continue;
+                    boolean priority = !preview && notes.contains("<!-- muse-urgent -->");
+                    if (preview && Release.code(tag) > Release.code(staged)) staged = tag;
+                    if (!Release.eligible(bucket, percent, priority)) break;
+                    selected = tag;
+                    urgent = priority;
+                    String hash = a.optString("digest");
+                    digest = hash.matches("sha256:[a-f0-9]{64}") ? hash.substring(7) : "";
+                    break;
+                }
+            }
+            if (selected.isEmpty()) throw new IOException("No stable release");
+            p.edit().putString(STAGED, staged).putString(URGENT, urgent ? selected : "")
+                    .putString("digest_tag", selected).putString(DIGEST, digest).apply();
+            return selected;
+        } catch (Exception e) {
+            // GitHub API limits apply to everyone sharing an IP address.
+            Diag.log("update", "checking GitHub download page");
             return checkDownload();
         }
-        return latest(json);
     }
 
     private static HttpURLConnection connect(String url) throws IOException {
@@ -99,8 +139,8 @@ public final class Updates {
         return c;
     }
 
-    private static String fetchMetadata() throws IOException {
-        HttpURLConnection c = connect("https://api.github.com/repos/" + Release.REPO + "/releases/latest");
+    private static String fetchMetadata(String url) throws IOException {
+        HttpURLConnection c = connect(url);
         c.setRequestProperty("Accept", "application/vnd.github+json");
         try {
             int status = c.getResponseCode();
@@ -149,9 +189,10 @@ public final class Updates {
             return;
         }
         scheduleDownload(c, Prefs.get(c).getString(LATEST, ""));
-        if (jobs.getPendingJob(ID) == null)
+        JobInfo check = jobs.getPendingJob(ID);
+        if (check == null || check.getIntervalMillis() != INTERVAL)
             jobs.schedule(new JobInfo.Builder(ID, new ComponentName(c, UpdateJob.class))
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(DAY).setPersisted(true).build());
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(INTERVAL).setPersisted(true).build());
     }
 
     static boolean automatic(Context c) {
@@ -160,6 +201,40 @@ public final class Updates {
 
     private static boolean ready(Context c, String tag) {
         return UpdateFile.file(c, tag).isFile();
+    }
+
+    static String cached(Context c) {
+        String tag = Prefs.get(c).getString(LATEST, "");
+        return Release.code(tag) > installed(c) && ready(c, tag) ? tag : null;
+    }
+
+    // Serialize with web downloads. Never store a version seen only in an untrusted offer.
+    static void receive(Context c, String tag, java.util.function.Predicate<File> fetch, Runnable finished) {
+        worker.execute(() -> {
+            File temp = new File(c.getCacheDir(), "nearby-update.apk");
+            try {
+                if (!automatic(c) || Release.code(tag) <= installed(c) || staged(c, tag)
+                        || Release.code(tag) <= Release.code(cached(c))) return;
+                if (!fetch.test(temp) || !automatic(c) || !UpdateFile.verified(c, temp, tag)) return;
+                String digest = digest(c, tag);
+                if (!digest.isEmpty() && !digest.equals(UpdateFile.sha256(temp))) return;
+                File dest = UpdateFile.file(c, tag);
+                File dir = dest.getParentFile();
+                if (!dir.isDirectory() && !dir.mkdirs() || !temp.renameTo(dest)) return;
+                Prefs.get(c).edit().putString(LATEST, tag).apply();
+                UpdateFile.clean(c, tag);
+                Diag.log("update", "verified nearby " + tag);
+                main.post(() -> {
+                    scheduleDownload(c, tag);
+                    if (automatic(c) && !Install.enabled(c, tag) && !seen(c, tag)) notifyUpdate(c, tag);
+                });
+            } catch (Exception e) {
+                Diag.log("update", "nearby failed " + e.getClass().getSimpleName());
+            } finally {
+                temp.delete();
+                finished.run();
+            }
+        });
     }
 
     private static void scheduleDownload(Context c, String tag) {
@@ -257,7 +332,26 @@ public final class Updates {
             a.getSystemService(NotificationManager.class).cancel(ID);
             if (!tag.isEmpty() && ready(a, tag)) worker.execute(() -> UpdateFile.clean(a.getApplicationContext(), ""));
         } else if (tapped || (!Install.enabled(a, tag) && !seen(a, tag))) show(a, tag);
+        if (Release.code(tag) <= installed(a)) offerSetup(a);
         check(a.getApplicationContext(), null, null);
+    }
+
+    public static void offerSetup(Activity a) {
+        SharedPreferences p = Prefs.get(a);
+        if (Build.VERSION.SDK_INT < 31 || !automatic(a) || p.contains(INSTALL) || p.getBoolean(ASKED, false)
+                || !dev.player.library.Library.hasPermission(a)
+                || (!p.getBoolean("folder_step_skipped", false)
+                && p.getStringSet(Prefs.MUSIC_FOLDERS, java.util.Collections.emptySet()).isEmpty())
+                || dev.player.huddle.Huddle.active() || dev.player.playback.Player.playbackActive()
+                || a.isFinishing() || a.isDestroyed()) return;
+        p.edit().putBoolean(ASKED, true).apply();
+        new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Keep Muse up to date?")
+                .setMessage("Get signed updates over Wi-Fi or from nearby Huddle phones. Muse waits until music and Huddle stop and your phone is idle."
+                        + (a.getPackageManager().canRequestPackageInstalls() ? "" :
+                           "\n\nAllow installs from Muse on the next screen, then return here."))
+                .setPositiveButton("Enable", (d,w) -> queue(a))
+                .setNegativeButton("Not now", (d,w) -> p.edit().putBoolean(INSTALL, false).apply()).show();
     }
 
     public static void manual(Activity a) {
@@ -266,7 +360,7 @@ public final class Updates {
             show(a, cached);
             return;
         }
-        Toast.makeText(a, "Checking GitHub for updates…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(a, "Checking for updates…", Toast.LENGTH_SHORT).show();
         check(a.getApplicationContext(), a, null);
     }
 
@@ -275,9 +369,10 @@ public final class Updates {
             SharedPreferences prefs = Prefs.get(c);
             try {
                 long elapsed = System.currentTimeMillis() - prefs.getLong(CHECKED, 0);
-                if (manual == null && (!prefs.getBoolean(AUTO, true) || (elapsed >= 0 && elapsed < DAY / 2))) return;
+                if (manual == null && (!prefs.getBoolean(AUTO, true) || (elapsed >= 0 && elapsed < INTERVAL / 2))) return;
                 Diag.log("update", manual == null ? "scheduled check" : "manual check");
-                String tag = fetch();
+                String fetched = fetch(c), local = cached(c);
+                String tag = Release.code(local) > Release.code(fetched) && !staged(c, local) ? local : fetched;
                 boolean newer = Release.code(tag) > installed(c);
                 Diag.log("update", newer ? "available" : "current");
                 prefs.edit().putLong(CHECKED, System.currentTimeMillis()).putString(LATEST, tag).apply();
@@ -286,7 +381,8 @@ public final class Updates {
                     if (manual != null && !manual.isFinishing() && !manual.isDestroyed()) {
                         if (newer) show(manual, tag);
                         else Toast.makeText(c, "Muse is up to date", Toast.LENGTH_LONG).show();
-                    } else if (newer && prefs.getBoolean(AUTO, true) && !Install.enabled(c, tag) && !seen(c, tag)) {
+                    } else if (newer && prefs.getBoolean(AUTO, true)
+                            && (!Install.enabled(c, tag) || urgent(c, tag)) && !seen(c, tag)) {
                         notifyUpdate(c, tag);
                     }
                 });
@@ -314,8 +410,8 @@ public final class Updates {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         nm.notify(ID, new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setOnlyAlertOnce(true)
-                .setContentTitle("Muse " + tag.substring(1) + " is available")
-                .setContentText(ready(c, tag) ? "Downloaded. Tap to update Muse." : "Tap to review the update from GitHub.")
+                .setContentTitle((urgent(c, tag) ? "Important update for Muse " : "Muse ") + tag.substring(1) + " is available")
+                .setContentText(ready(c, tag) ? "Downloaded. Tap to update Muse." : "Tap to review the update.")
                 .setAutoCancel(true).setContentIntent(open).build());
     }
 
@@ -327,7 +423,7 @@ public final class Updates {
         boolean permission = !TestMode.allowed(a) && !a.getPackageManager().canRequestPackageInstalls();
         boolean canQueue = Build.VERSION.SDK_INT >= 31 && automatic(a) && !Install.needsConfirmation(a, tag);
         boolean enabled = Install.enabled(a, tag);
-        String message = downloaded ? "Your update is ready." : "Muse will download the update from GitHub.";
+        String message = downloaded ? "Your update is ready." : "Muse will download and verify the update.";
         if (canQueue) message += "\n\nMuse can download over Wi-Fi and update when your phone is idle. Music and Huddle keep playing.";
         if (permission) message += "\n\nAllow installs from Muse in Android settings, then return here.";
         var dialog = new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)

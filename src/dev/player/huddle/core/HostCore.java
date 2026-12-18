@@ -110,6 +110,12 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         }
         /** On a slow link (Bluetooth). */
         public volatile boolean slow;
+        public volatile String availableUpdate = "";
+        public boolean localUpdateLink() { return !left && Files.nearby(conn); }
+
+        public void shareUpdate(String tag) {
+            if (localUpdateLink()) conn.send(new Msg("update").put("tag", tag));
+        }
 
         Member(String id, String name, Conn conn, int filePort) {
             this.id = id; this.name = name; this.conn = conn; this.filePort = filePort;
@@ -462,7 +468,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     private boolean fetchOnce(Member m, String key, String what, File dest, Files.Progress p, BooleanSupplier cancelled) {
         if (cancelled.getAsBoolean() || !members.contains(m)) return false;
-        if (m.filePort > 0 && !m.slow && !m.conn.link.invited()) // older phones listen on a separate Wi-Fi port
+        if (!Files.UPDATE.equals(what) && m.filePort > 0 && !m.slow && !m.conn.link.invited()) // older phones listen on a separate Wi-Fi port
             return Files.fetch(m.conn.remoteIp(), m.filePort, hostToken, key, what, dest, p);
         String id = randomToken();
         Request r = new Request(m, new CompletableFuture<>(), cancelled);
@@ -617,6 +623,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if ("bye".equals(m.type)) { who.left = true; tickets.remove(who.id, who.token); c.close(); return; }
         if (!members.contains(who)) return;                // not allowed in yet
         switch (m.type) {
+            case "update":
+                if (who.localUpdateLink() && m.str("tag").length() <= 12) who.availableUpdate = m.str("tag");
+                break;
             case "logAsk": logs.answer(c, m, members); break;
             case "logData": case "logDone": logs.receive(c, m); break;
             case "voice": {

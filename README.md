@@ -192,8 +192,16 @@ ADB_SERIAL=SERIAL APP_ID=dev.player.test ./build.sh install
 
 ## Update Muse
 
-Muse checks GitHub daily for the latest stable version. It downloads updates
-on Wi-Fi with no data limit. You can change both settings under **Settings → Updates**.
+Muse checks GitHub about every six hours. Android can delay these checks.
+Muse downloads updates over Wi-Fi with no data limit. Phones in a nearby Huddle
+can also share a newer version of Muse over local Wi-Fi, Wi-Fi Direct or a hotspot.
+Both phones need Muse 1.1.24 or later for nearby updates. Get the first upgrade
+from **Settings → Updates → Check for updates** on each older phone.
+
+Muse checks the app name, version and signing certificate before it accepts an
+update from another phone. Music transfers take priority. No Bluetooth music link
+or remote invitation carries app updates. Turn off **Download updates** to disable
+automatic downloads and nearby sharing.
 
 On Android 12 or later, turn on **Install automatically** in **Settings → Updates**.
 You can also choose **When idle** in the update notice. This schedules the current
@@ -220,8 +228,15 @@ Keep Muse installed to preserve your music settings and library.
 3. Push the reviewed commit to GitHub. Create a release for that commit.
    Use the exact tag from `build/release-tag`, for example `v1.2.3`.
 4. Attach `build/Muse.apk` and `build/Muse.apk.sha256`. Add release notes.
-5. Publish it as the latest stable release. Drafts and preview releases
-   do not trigger alerts.
+5. Publish it as the latest stable release. For an urgent release, add
+   `<!-- muse-urgent -->` to the release notes. Muse shows a notice on the next
+   check and still waits for playback and Huddle to stop before automatic installation.
+
+For a gradual release, publish a GitHub prerelease with the final version tag.
+Add `<!-- muse-rollout:10 -->` to the notes for the first 10 percent of phones.
+Use a number from 1 to 99. Each installation keeps its own random group number.
+Publish the same file as a stable release to reach everyone. Normal previews and
+drafts stay out of automatic checks. Older versions see stable releases only.
 
 Keep the original signing key outside the repository. A new key cannot
 update existing installations. Builds from a different signing machine

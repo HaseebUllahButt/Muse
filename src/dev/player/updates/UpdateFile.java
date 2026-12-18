@@ -8,6 +8,7 @@ import android.os.Build;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -16,7 +17,7 @@ import java.util.function.BooleanSupplier;
 
 /** Keep one verified GitHub release in Muse's private cache. Run on the update worker. */
 final class UpdateFile {
-    private static final long LIMIT = 128L * 1024 * 1024;
+    private static final long LIMIT = dev.player.huddle.core.Files.MAX_UPDATE;
 
     static File file(Context c, String tag) {
         return new File(c.getCacheDir(), "updates/Muse-" + Release.code(tag) + ".apk");
@@ -60,11 +61,24 @@ final class UpdateFile {
         File temp = new File(dir, "download.apk");
         try {
             download(tag, wifi, active, temp);
+            String expected = Updates.digest(c, tag);
+            if (!expected.isEmpty() && !expected.equals(sha256(temp))) throw new IOException("Checksum mismatch");
             if (!verified(c, temp, tag)) throw new IOException("Invalid Muse update");
             if (!active.getAsBoolean() || !temp.renameTo(ready)) throw new IOException("Cannot save update");
             clean(c, tag);
             return ready;
         } finally { temp.delete(); }
+    }
+
+    static String sha256(File file) throws Exception {
+        var digest = java.security.MessageDigest.getInstance("SHA-256");
+        try (var in = new FileInputStream(file)) {
+            byte[] block = new byte[65536];
+            for (int n; (n = in.read(block)) != -1;) digest.update(block, 0, n);
+        }
+        StringBuilder hex = new StringBuilder(64);
+        for (byte b : digest.digest()) hex.append(Integer.toHexString((b & 255) + 256).substring(1));
+        return hex.toString();
     }
 
     private static void download(String tag, Network wifi, BooleanSupplier active, File temp) throws IOException {

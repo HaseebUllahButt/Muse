@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
         screen.showFolderStep(this::pickMusicFolder, () -> {
             Prefs.get(this).edit().putBoolean("folder_step_skipped", true).apply();
             screen.hidePermissionScreen();
+            dev.player.updates.Updates.offerSetup(this);
         });
     }
 

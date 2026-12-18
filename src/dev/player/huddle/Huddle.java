@@ -153,10 +153,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private int lookup;
 
     private final SessionStore store;
+    private final dev.player.updates.NearbyUpdates updates;
 
     private Huddle(Context c) {
         app = c.getApplicationContext();
         store = new SessionStore(app);
+        updates = new dev.player.updates.NearbyUpdates(app);
         prefs = app.getSharedPreferences("huddle", Context.MODE_PRIVATE);
         savedSongIds = app.getSharedPreferences("huddle_song_ids", Context.MODE_PRIVATE);
         player = Player.init(app);
@@ -1628,6 +1630,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (role != HOSTING) return;
             volume.check();
             host.expireMissing(System.nanoTime());
+            updates.tick(host, null);
             int count = connectedCount();
             if (count != lastCount) { lastCount = count; fire(); }
             checkStart();
@@ -1831,8 +1834,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     @Override public void onQueueChanged() { if (role == HOSTING) announceNext(); }
 
-    /** Files other phones may ask for: the songs we announced, and their lyrics files. */
+    /** Serve only the advertised update or shared songs and their details. */
     private File findFile(String key, String what, Files.Stream stream) {
+        if (Files.UPDATE.equals(what)) return updates.find(key, what);
         Song s = served.get(key);
         return s == null ? null : shareFile(s, what, stream,
                 () -> !key.equals(hostKey) && !key.equals(hostNextKey));
@@ -2558,6 +2562,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void run() {
             if (role != JOINED) return;
             volume.check();
+            updates.tick(null, guest);
             if (haveState && System.nanoTime() - lastStateNs > 3_500_000_000L && guestWarming == 0) refreshTiming();
             follow();
             main.postDelayed(this, inSync ? 250 : TICK_MS);    // check less often once in time: saves battery

@@ -166,7 +166,10 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
 
     private void run() throws Exception {
         Encoder download = new Encoder(false);
-        host = new HostCore("Host", "id", download, this);
+        File apk = new File(dir, "update.apk");
+        java.nio.file.Files.write(apk.toPath(), data);
+        host = new HostCore("Host", "id", (Files.StreamingSource) (k, what, stream) ->
+                Files.UPDATE.equals(what) ? apk : download.find(k, what, stream), this);
         GuestCore guest = new GuestCore("127.0.0.1", host.port(), this);
         try {
             guest.connect("Guest", "guest", 0);
@@ -179,6 +182,18 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
             File extra = new File(dir, "extra");
             guest.offer(song, (key, what) -> extra);
             HostCore.Member contributor = offers.poll(3, TimeUnit.SECONDS);
+            contributor.shareUpdate("v1.1.24");
+            guest.shareUpdate("v1.1.25", (tag, what) -> apk);
+            File received = new File(dir, "received.apk");
+            if (!guest.fetch("v1.1.24", Files.UPDATE, received, null)
+                    || !Arrays.equals(data, java.nio.file.Files.readAllBytes(received.toPath())))
+                throw new AssertionError("Host update");
+            received.delete();
+            if (!host.fetchFrom(contributor, "v1.1.25", Files.UPDATE, received, null)
+                    || !Arrays.equals(data, java.nio.file.Files.readAllBytes(received.toPath()))
+                    || !"v1.1.25".equals(contributor.availableUpdate) || !"v1.1.24".equals(guest.availableUpdate))
+                throw new AssertionError("Guest update");
+            System.out.println("Local Huddle transfers in both directions passed");
             for (String kind : new String[]{"cover", "lyrics"}) {
                 java.nio.file.Files.writeString(extra.toPath(), kind);
                 File copy = new File(dir, "received");

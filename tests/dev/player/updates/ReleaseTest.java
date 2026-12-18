@@ -25,6 +25,14 @@ public class ReleaseTest {
         for (String bad : new String[]{"http://github.com/a", "https://github.com.example.com/",
                 "https://github.com@elsewhere.com/a", "https://github.com:8443/a", "file:///fake.apk"})
             if (Release.trusted(new java.net.URL(bad))) throw new AssertionError(bad);
+        for (int bucket = 0; bucket < 100; bucket++) {
+            if (Release.eligible(bucket, 0, false) || !Release.eligible(bucket, 100, true)
+                    || Release.eligible(bucket, 15, false) != (bucket < 15)) throw new AssertionError("Rollout");
+        }
+        try { Release.eligible(1, 50, true); throw new AssertionError("Partial urgent release"); }
+        catch (IllegalArgumentException expected) { }
+        if (Release.rollout("preview") != 0 || Release.rollout("<!-- muse-rollout:15 -->") != 15
+                || Release.rollout("<!-- muse-rollout:101 -->") != 0) throw new AssertionError("Preview opt-in");
         System.out.println("Stable release tags and download links passed");
     }
 }

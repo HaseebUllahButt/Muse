@@ -4,6 +4,18 @@ package dev.player.updates;
 public final class Release {
     static final String REPO = "HaseebUllahButt/Muse";
     static final String SITE = "https://github.com/" + REPO + "/releases";
+    // A preview is never offered unless its release notes explicitly opt in.
+    static int rollout(String notes) {
+        var match = java.util.regex.Pattern.compile("<!-- muse-rollout:([1-9][0-9]?) -->").matcher(notes);
+        return match.find() ? Integer.parseInt(match.group(1)) : 0;
+    }
+
+    static boolean eligible(int bucket, int percent, boolean urgent) {
+        if (bucket < 0 || bucket >= 100 || percent < 0 || percent > 100 || urgent && percent != 100)
+            throw new IllegalArgumentException("Invalid rollout");
+        return bucket < percent;
+    }
+
     static final String APK = "Muse.apk";
 
     static boolean trusted(java.net.URL url) {

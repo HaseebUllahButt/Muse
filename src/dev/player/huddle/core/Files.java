@@ -27,7 +27,15 @@ public final class Files {
 
     private Files() { }
     private static final java.util.concurrent.atomic.AtomicInteger active = new java.util.concurrent.atomic.AtomicInteger();
-    static boolean busy() { return active.get() != 0; }
+    public static boolean busy() { return active.get() != 0; }
+
+    public static final String UPDATE = "muse-apk";
+    public static final long MAX_UPDATE = 128L << 20;
+    private static final java.util.concurrent.Semaphore uploads = new java.util.concurrent.Semaphore(1);
+
+    public static boolean nearby(Conn c) {
+        return c != null && !c.isClosed() && !c.link.slow() && !c.link.internet() && !c.link.invited();
+    }
 
     private static final int BLOCK = 32768;
 
@@ -90,13 +98,20 @@ public final class Files {
         }
     }
 
-    /** Answers one "get" request. Only songs in the session are ever sent. */
+    /** Only approved local links can carry an app update. Songs always take priority. */
     static void serve(Conn c, Msg get, Source src) {
+        boolean update = UPDATE.equals(get.str("what"));
+        if (update && (!nearby(c) || busy() || !uploads.tryAcquire())) { c.close(); return; }
+        try { serveFile(c, get, src, update); }
+        finally { if (update) uploads.release(); }
+    }
+
+    private static void serveFile(Conn c, Msg get, Source src, boolean update) {
         long start = System.nanoTime(), sent = 0;
         String outcome = "missing";
         String route = c.link.route();
         Diag.log("transfer", "send start " + route);
-        active.incrementAndGet();
+        if (!update) active.incrementAndGet();
         Stream stream = get.bool("chunks") && OpusFile.audio(get.str("what")) && src instanceof StreamingSource
                 ? new Stream(c) : null;
         try {
@@ -117,6 +132,7 @@ public final class Files {
             try (InputStream in = new FileInputStream(f)) {
                 int n;
                 while ((n = in.read(buf, 0, c.link.slow() ? 8192 : buf.length)) > 0) {
+                    if (update && busy()) return;
                     out.write(buf, 0, n);
                     if (c.link.slow()) out.flush();
                     sent += n;
@@ -129,7 +145,7 @@ public final class Files {
         } catch (IOException e) {
             outcome = "failed " + e.getClass().getSimpleName();
         } finally {
-            active.decrementAndGet();
+            if (!update) active.decrementAndGet();
             if (stream != null) stream.finished.countDown();
             if (stream != null && stream.sender != null) {
                 sent = stream.sent;
@@ -167,7 +183,8 @@ public final class Files {
 
     static boolean receiveOnce(Conn upload, Link.Dialer dialer, String token, String key, String what,
                                File dest, Progress p, BooleanSupplier cancelled) throws IOException {
-        active.incrementAndGet();
+        boolean update = UPDATE.equals(what);
+        if (!update) active.incrementAndGet();
         File part = new File(dest.getPath() + "." + Thread.currentThread().getId() + ".part");
         Link l = null;
         long start = System.nanoTime(), done = 0;
@@ -193,7 +210,7 @@ public final class Files {
             watch.start();
             if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? OpusFile.PREPARE_MS : 15000);
             Conn c = upload == null ? new Conn(l, false) : upload;
-            if (cancelled.getAsBoolean()) return false;
+            if (cancelled.getAsBoolean() || update && (!nearby(c) || busy())) return false;
             if (upload == null) c.sendNow(new Msg("get").put("chunks", audio).put("key", key).put("what", what).put("tok", token));
             Msg head = c.readOne();
             boolean chunks = audio && "chunks".equals(head.type);
@@ -203,13 +220,14 @@ public final class Files {
                 if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
             }
             long size = head.lng(chunks ? "estimate" : "size"), lastTell = 0;
+            if (update && (size <= 0 || size > MAX_UPDATE || dest.getParentFile().getUsableSpace() < size * 2)) return false;
             if (("cover".equals(what) || "lyrics".equals(what) || "lrc".equals(what))
                     && (size <= 0 || size > (1 << 20))) return false;
             DataInputStream in = new DataInputStream(c.input());
             byte[] buf = new byte[64 * 1024];
             try (OutputStream out = new FileOutputStream(part)) {
                 while (chunks || done < size) {
-                    if (cancelled.getAsBoolean()) return false;
+                    if (cancelled.getAsBoolean() || update && busy()) return false;
                     int n;
                     if (chunks) {
                         n = in.readInt();
@@ -241,7 +259,7 @@ public final class Files {
             if (!"done".equals(outcome) && cancelled.getAsBoolean()) outcome = "cancelled";
             Diag.log("transfer", "receive " + outcome + " " + route + " bytes=" + done
                     + " ms=" + (System.nanoTime() - start) / 1_000_000);
-            active.decrementAndGet();
+            if (!update) active.decrementAndGet();
             if (watch != null) watch.interrupt();
             if (l != null) l.close();
             part.delete();
