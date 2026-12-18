@@ -864,10 +864,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Keep playing during a route change. Correct against a fresh clock and host position. */
     private void refreshTiming() {
         if (role != JOINED || guest == null) return;
-        if (selfWarm != 0 || guestWarming != 0) {
-            selfWarm = guestWarming = 0;
-            needStart = true;
-        }
+        selfWarm = guestWarming = 0;
         verifyPosition = true;
         guest.resync();
         inSync = haveState = false;
@@ -2456,6 +2453,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (guestWarming == request) { acknowledged = false; follow(); return; }
                 selfWarm = 0;
                 if (player.syncStartAt(position, Long.MAX_VALUE)) {
+                    needStart = true;
                     guestWarming = request;
                     acknowledged = false;
                     inSync = false;
@@ -2476,6 +2474,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     guestWarming = 0;
                     long when = guest == null ? 0 : guest.toLocal(hostNs) - latency.extraMs() * 1_000_000L;
                     if (playing && guest.clock.ready() && player.startPrepared(when)) {
+                        needStart = false;
                         Log.d(TAG, "Group start in " + (when - System.nanoTime()) / 1_000_000L + " ms");
                         verifyPosition = false;
                         scheduledAt = hostNs;
@@ -2697,6 +2696,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // time, then release the first sample at the exact moment the host plays it.
     private static final int WARM_MS = 1000;
     private long selfWarm;
+    // The speaker reports playing while it waits in silence. Keep the start
+    // pending across reconnects and repeated song notices until it is scheduled.
     private boolean needStart;
     private String warmKey = "";
     private int warmPos;
@@ -2705,13 +2706,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
         long now = System.nanoTime();
         speed = 1f;
         player.syncSpeed(1f);
-        needStart = false;
         int pos = Math.max(0, targetMs + leadMs);
         errN = 0;
         inSync = false;
         verifyPosition = false;
         scheduledAt = stAt;
         if (!player.syncStartAt(pos, Long.MAX_VALUE)) { selfWarm = 0; return; }
+        needStart = true;
         selfWarm = now;
         warmKey = key;
         warmPos = pos;
@@ -2727,7 +2728,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (!clock) {
                     Diag.log("sync", "clock not ready after warm-up, start again when it is");
                     selfWarm = 0;
-                    needStart = true;
                     return;
                 }
                 // Host time when the content at warmPos plays there, then the same moment here.
@@ -2739,11 +2739,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     long hostNow = t + guest.clock.offsetNs();
                     int target = (int) ((stPos + (hostNow - stAt) / 1000) / 1000) + latency.extraMs();
                     if (leadMs < 3000) warmStart(warmKey, target, leadMs * 2);
-                    else needStart = true;
                     return;
                 }
                 selfWarm = 0;
-                player.startPrepared(when);
+                if (!player.startPrepared(when)) return;
+                needStart = false;
                 settleUntil = when + 250_000_000L;
                 Diag.log("sync", "start at " + warmPos + " ms after " + (t - started) / 1_000_000
                         + " ms warm-up, speaker " + (player.speakerReady() ? "ready" : "not ready"));
@@ -2771,7 +2771,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (now - selfWarm < 4_000_000_000L && stPlay && stKey.equals(warmKey)
                     && want != null && want.key.equals(stKey)) return;
             selfWarm = 0;                                 // the host paused or changed song while we warmed up
-            needStart = true;
         }
         if (stKey.isEmpty() || want == null || !want.key.equals(stKey)) { if (player.isPlaying()) player.syncPlay(false); return; }
         Song s = ready.get(stKey);
@@ -2807,6 +2806,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             int pos = (int) (stPos / 1000);
             speed = 1f;
             if (player.syncStartAt(pos, when)) {
+                needStart = false;
                 verifyPosition = false;
                 scheduledAt = stAt;
                 settleUntil = when + 500_000_000L;
