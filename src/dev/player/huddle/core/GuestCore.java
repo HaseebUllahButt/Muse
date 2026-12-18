@@ -154,12 +154,24 @@ public final class GuestCore implements Conn.Handler {
     }
 
     public boolean upgrade(Link.Dialer path, String ticket, boolean lan) {
+        return upgrade(path, ticket, lan, route);
+    }
+
+    private synchronized boolean canUpgrade(int expectedRoute) {
+        return route == expectedRoute && !restoring && !leaving && !stopped && conn != null
+                && !conn.isClosed() && (local == null || internet());
+    }
+
+    public boolean upgrade(Link.Dialer path, String ticket, boolean lan, int expectedRoute) {
+        if (!canUpgrade(expectedRoute)) return false;
         Link link = null;
         try {
             link = path.dial();
+            if (!canUpgrade(expectedRoute)) return false;
             // Bound an unresponsive local handshake without setting a timeout on later file transfers.
             if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(3000);
             Conn fresh = new Conn(link, false);
+            if (!canUpgrade(expectedRoute)) return false;
             if (!fresh.sendNow(new Msg("upgrade").put("ticket", ticket).put("lan", lan))
                     || !"upgraded".equals(fresh.readOne().type)) {
                 Diag.log("route", link.route() + " upgrade refused");
@@ -167,7 +179,7 @@ public final class GuestCore implements Conn.Handler {
             }
             if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(0);
             synchronized (this) {
-                if (leaving || conn == null || conn.isClosed() || local != null && !internet()) return false;
+                if (!canUpgrade(expectedRoute)) return false;
                 activeUpgrade = ticket;
                 Conn retired = standby;
                 standbyPath = local;
@@ -189,6 +201,21 @@ public final class GuestCore implements Conn.Handler {
             Diag.log("route", "upgrade failed " + e.getClass().getSimpleName());
             return false;
         } finally { if (link != null) link.close(); }
+    }
+
+    private boolean restoring;
+
+    /** Drop only the selected upgrade. onClosed restores control over the standby. */
+    public synchronized boolean restoreStandby(int expectedRoute) {
+        Conn current = conn;
+        if (route != expectedRoute || restoring || leaving || stopped || local == null
+                || current == null || current.isClosed() || standby == null || standby.isClosed()) return false;
+        restoring = true;
+        aborts.execute(() -> {
+            current.link.abort();
+            current.close();
+        });
+        return true;
     }
 
     public void hotspotLost() {
@@ -232,6 +259,7 @@ public final class GuestCore implements Conn.Handler {
                 .put("resume", previous == null ? null : conn.resumeProof(previous.ticket))
                 .put("slow", slow).put("rid", previous == null ? null : previous.roomId));
         conn.setIdleLimit(10_000);                         // the host answers every ping
+        resync();
         conn.start(this);
         Thread t = new Thread(this::pingLoop, "huddle-ping");
         t.setDaemon(true);
@@ -498,6 +526,7 @@ public final class GuestCore implements Conn.Handler {
 
     @Override public synchronized void onClosed(Conn c) {
         if (c != conn) { if (c == standby) standby = null; return; }
+        restoring = false;
         route++;
         downloads.forEach(Download::cancel);
         if (!leaving && "lost".equals(why) && standby != null && !standby.isClosed()) {

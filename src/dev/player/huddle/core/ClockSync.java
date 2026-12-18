@@ -7,11 +7,12 @@ public final class ClockSync {
     private int count, next;
     private long cutoff = Long.MIN_VALUE;
     private long nextSummary;
+    private long lastFresh = Long.MIN_VALUE;
     private long offset, uncertainty, best;
 
     /** Replies sent before the network change must not seed the new clock. */
     public synchronized void reset(long now) {
-        cutoff = now;
+        cutoff = lastFresh = now;
         count = next = 0;
         offset = uncertainty = best = 0;
     }
@@ -46,6 +47,10 @@ public final class ClockSync {
             best = hi - lo;
             count = next = 1;
         }
+        // A queue can drain many delayed replies at once. Count elapsed time,
+        // not packets, and include time the host spent waiting to answer.
+        if (lastFresh == Long.MIN_VALUE) lastFresh = t0;
+        if (t3 - t0 <= 1_000_000_000L) lastFresh = t3;
         uncertainty = (hi - lo) / 2;
         offset = lo + uncertainty;
         if (ready() && t3 >= nextSummary) {
@@ -53,6 +58,20 @@ public final class ClockSync {
             Diag.log("clock", "host offset us=" + offset / 1000 + " uncertainty us=" + uncertainty / 1000
                     + " best round trip us=" + best / 1000);
         }
+    }
+
+    /** Four normal local probe intervals without a timely response. */
+    public synchronized boolean degraded(long nowNs) {
+        return lastFresh != Long.MIN_VALUE && nowNs - lastFresh >= 4_000_000_000L;
+    }
+
+    public synchronized boolean canCorrect(long nowNs) {
+        return ready() && uncertainty <= 15_000_000L && nowNs - lastFresh < 2_500_000_000L;
+    }
+
+    /** A real seek can exceed the timing error even on a long internet path. */
+    public synchronized boolean canRestart(int errorMs, long nowNs) {
+        return ready() && !degraded(nowNs) && errorMs * 1_000_000L > uncertainty;
     }
 
     public synchronized int samples() { return count; }
@@ -68,6 +87,6 @@ public final class ClockSync {
     public synchronized long bestRttNs() { return best; }
     public synchronized long uncertaintyNs() { return uncertainty; }
     public synchronized boolean ready() {
-        return count >= 3 && (uncertainty <= 12_000_000L || count >= 12);
+        return count >= 3 && (uncertainty <= 12_000_000L || (count >= 12 && uncertainty <= 500_000_000L));
     }
 }

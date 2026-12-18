@@ -218,8 +218,13 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
             resume.countDown();
             check(!download.get(3, TimeUnit.SECONDS) && !dest.toFile().exists(), "Discard old copy");
             host.retrySlowMembers();
-            guest.hotspotLost();
+            int active = guest.route();
+            check(!guest.restoreStandby(active - 1), "Ignore a previous route's timeout");
+            check(guest.restoreStandby(active), "Act on the current route's timeout");
+            check(!guest.restoreStandby(active), "Act only once");
             check(reply().type.equals("fallback") && guest.slow(), "Keep Bluetooth available");
+            check(!guest.upgrade(() -> { throw new AssertionError("Stale dial"); }, "", false, active),
+                    "Skip an old upgrade after fallback");
             guest.requestRoutes(2);
             check(guest.upgrade(wifi, reply().str("ticket")), "Retry Wi-Fi after fallback");
             check(guest.fetch("song", OpusFile.NORMAL, dest.toFile(), null), "Recover reset song connection");
