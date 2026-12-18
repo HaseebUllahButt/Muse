@@ -173,6 +173,19 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
             if (!joined.await(3, TimeUnit.SECONDS)) throw new AssertionError("Join");
             download.check(guest.fetch("song", OpusFile.NORMAL, download.dest, download));
             TrackInfo song = new TrackInfo("guest-song", "Song", "Artist", "", "opus", 10000, data.length, false);
+            if (!TrackInfo.from(song.fromPerson("Guest").into(new Msg("offer"))).extras
+                    || TrackInfo.from(new Msg("track").put("key", "old")).extras)
+                throw new AssertionError("Optional cover and lyric support");
+            File extra = new File(dir, "extra");
+            guest.offer(song, (key, what) -> extra);
+            HostCore.Member contributor = offers.poll(3, TimeUnit.SECONDS);
+            for (String kind : new String[]{"cover", "lyrics"}) {
+                java.nio.file.Files.writeString(extra.toPath(), kind);
+                File copy = new File(dir, "received");
+                if (contributor == null || !host.fetchFrom(contributor, song.key, kind, copy, null)
+                        || !kind.equals(java.nio.file.Files.readString(copy.toPath())))
+                    throw new AssertionError("Missing " + kind);
+            }
             CountDownLatch sending = new CountDownLatch(1), resume = new CountDownLatch(1);
             guest.offer(song, (key, what) -> {
                 sending.countDown();

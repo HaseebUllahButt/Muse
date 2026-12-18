@@ -203,6 +203,8 @@ public final class Files {
                 if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
             }
             long size = head.lng(chunks ? "estimate" : "size"), lastTell = 0;
+            if (("cover".equals(what) || "lyrics".equals(what) || "lrc".equals(what))
+                    && (size <= 0 || size > (1 << 20))) return false;
             DataInputStream in = new DataInputStream(c.input());
             byte[] buf = new byte[64 * 1024];
             try (OutputStream out = new FileOutputStream(part)) {

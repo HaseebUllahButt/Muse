@@ -408,10 +408,38 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         }
     }
 
+    private void restart() throws Exception {
+        var hostState = new java.util.Properties();
+        var guestState = new java.util.Properties();
+        HostCore host = new HostCore("Host", "same", (k, w) -> null, this);
+        String event;
+        try {
+            GuestCore guest = connect(host, null);
+            expect("joined");
+            event = host.group().event;
+            host.setHidden(true);
+            host.save(hostState);
+            guest.session().save(guestState);
+            host.members.get(0).conn.close();
+            expect("lost");
+        } finally { host.close(); }
+        HostCore restored = new HostCore("Host", "same", (k, w) -> null, this, "same", hostState);
+        try {
+            if (visible(restored, "same")) throw new AssertionError("Private room visible after restart");
+            connect(restored, null);
+            expect("hidden");
+            connect(restored, GuestCore.Session.restore(guestState));
+            expect("joined");
+            if (!event.equals(restored.group().event)) throw new AssertionError("Restart changed history");
+            System.out.println("Private host and listener restart passed");
+        } finally { restored.close(); }
+    }
+
     public static void main(String[] args) throws Exception {
         checkTiming();
         new ReconnectTest().checkTalk();
         new ReconnectTest().checkGroups();
         new ReconnectTest().run();
+        new ReconnectTest().restart();
     }
 }

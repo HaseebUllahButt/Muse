@@ -75,7 +75,7 @@
                 <data android:scheme="musehuddle" android:host="join"/>
             </intent-filter>
         </activity>
-        <service android:name=".huddle.HuddleService" android:exported="false"
+        <service android:name=".huddle.HuddleService" android:exported="false" android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice"/>
     </application>
 </manifest>

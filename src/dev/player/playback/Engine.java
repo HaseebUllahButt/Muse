@@ -118,11 +118,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     private PcmEngine pcm;
 
     /** Turns the exact player on or off, keeping the song, the position and play/pause. */
-    void setExact(boolean on) {
+    void setExact(boolean on, boolean play) {
         if (on == (pcm != null)) return;
         Song s = song();
         int pos = position();
-        boolean play = isPlaying();
         if (on) {
             release();
             pcm = new PcmEngine(ctx, cb, session);

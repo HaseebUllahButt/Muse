@@ -90,6 +90,10 @@ public final class Lyrics {
         LOCAL.execute(() -> {
             Result local = forceOnline ? null : local(s);
             if (local != null) { deliver(s, local, cb); return; }
+            if (!forceOnline) {
+                LyricsDoc received = LrcParser.parseTimed(receivedText(app, s));
+                if (received != null) { deliver(s, new Result(FOUND, SRC_FILE, received, false), cb); return; }
+            }
             OnlineKey k = new OnlineKey(s);
             if (!forceOnline) {
                 Result cached = fromCache(app, k);
@@ -143,6 +147,39 @@ public final class Lyrics {
         if (local != null) return local;
         File file = cache(c).lyricsFile(new OnlineKey(song).key);
         return file.isFile() && file.length() > 0 && file.length() < (1 << 20) ? file : null;
+    }
+
+    private static String receivedKey(Context c, Song song) {
+        return "shared-" + java.util.UUID.nameUUIDFromBytes(song.sharedKey(c).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String receivedText(Context c, Song song) {
+        LyricsCache.Entry entry = cache(c).get(receivedKey(c, song));
+        return entry == null ? null : entry.text;
+    }
+
+    /** Read the same timed text as the player without making an online request. Worker only. */
+    public static String sharedText(Context c, Song song) {
+        Tags tags = TagReader.read(song.path);
+        if (LrcParser.parseTimed(tags.syncedLyrics) != null) return tags.syncedLyrics;
+        if (LrcParser.parseTimed(tags.lyrics) != null) return tags.lyrics;
+        String sidecar = readLrc(song.path);
+        if (LrcParser.parseTimed(sidecar) != null) return sidecar;
+        String received = receivedText(c, song);
+        if (LrcParser.parseTimed(received) != null) return received;
+        var entry = cache(c).get(new OnlineKey(song).key);
+        if (entry != null && entry.kind == LyricsCache.FOUND && LrcParser.parseTimed(entry.text) != null)
+            return entry.text;
+        if (received != null) return received;
+        return sidecar != null ? sidecar : tags.lyrics;
+    }
+
+    public static boolean acceptShared(Context c, Song song, String text) {
+        LyricsDoc doc = LrcParser.parse(text);
+        if (doc == null) return false;
+        cache(c).put(receivedKey(c, song), LyricsCache.FOUND, text);
+        if (doc.synced) synchronized (HAS) { HAS.put(song.path, true); }
+        return true;
     }
 
     /** Keep received lyrics available even if Android blocks a separate file in Music. */

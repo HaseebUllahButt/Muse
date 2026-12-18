@@ -1,6 +1,8 @@
 package dev.player.huddle.opus;
 
 import android.graphics.BitmapFactory;
+import dev.player.huddle.SongExtras;
+import dev.player.library.Song;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -51,6 +53,11 @@ public final class Transcode {
 
     public static boolean toOpus(File src, File dest, int bitrate, BooleanSupplier cancelled,
                                  java.util.function.Consumer<File> opened) {
+        return toOpus(src, dest, bitrate, cancelled, opened, null, null);
+    }
+
+    public static boolean toOpus(File src, File dest, int bitrate, BooleanSupplier cancelled,
+                                 java.util.function.Consumer<File> opened, Song song, SongExtras extras) {
         if (cancelled.getAsBoolean()) return false;
         File part = new File(dest.getPath() + ".part");
         long t0 = System.nanoTime();
@@ -58,7 +65,7 @@ public final class Transcode {
         MediaCodec dec = null;
         Job job;
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), opened == null ? 256 * 1024 : 32 * 1024);
-             Pipeline encoder = new Pipeline(job = new Job(out, tags(src), bitrate))) {
+             Pipeline encoder = new Pipeline(job = new Job(out, tags(src, song, extras), bitrate))) {
             if (opened != null) opened.accept(part);
             ex.setDataSource(src.getPath());
             MediaFormat inFmt = null;
@@ -347,7 +354,23 @@ public final class Transcode {
     }
 
     /** Tags for the new file: all FLAC tags as they are, else the basic tags and the cover. */
-    private static List<String> tags(File src) {
+    private static List<String> tags(File src, Song song, SongExtras extras) {
+        List<String> out = originalTags(src);
+        if (extras == null) return out;
+        // Folder images, downloaded covers and timed MP3 lyrics are absent from Android's basic tags.
+        try {
+            String lyrics = extras.lyrics(song);
+            if (lyrics != null && lyrics.length() < 262144 && !out.contains("LYRICS=" + lyrics))
+                add(out, "LYRICS", lyrics);
+            if (out.stream().noneMatch(t -> t.startsWith("METADATA_BLOCK_PICTURE="))) {
+                byte[] image = extras.cover(song);
+                if (image != null) out.add("METADATA_BLOCK_PICTURE=" + picture(image));
+            }
+        } catch (Exception ignored) { } // Optional details must not stop a song.
+        return out;
+    }
+
+    private static List<String> originalTags(File src) {
         List<String> t = FlacTags.read(src);
         if (!t.isEmpty()) return t;
         ArrayList<String> out = new ArrayList<>();

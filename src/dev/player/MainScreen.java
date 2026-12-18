@@ -1034,6 +1034,8 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         else if (requested != null) empty.title.setText(huddle.syncText());
     }
 
+    @Override public void onDetailsChanged(Song song) { onTrackChanged(song, 0); }
+
     @Override public void onTrackChanged(Song song, int direction) {
         boolean wasPending = pendingTrack != null;
         pendingTrack = huddle.pendingTrack();

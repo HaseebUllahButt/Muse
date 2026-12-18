@@ -132,7 +132,10 @@ public final class Discovery {
     private int advPort;
     private java.util.function.Consumer<dev.player.huddle.core.Link> advOnBtLink;
 
-    Discovery(Context c, Runnable changed) {
+    private final java.util.function.BooleanSupplier hotspotBusy;
+
+    Discovery(Context c, Runnable changed, java.util.function.BooleanSupplier hotspotBusy) {
+        this.hotspotBusy = hotspotBusy;
         app = c.getApplicationContext();
         this.changed = changed;
         nsd = app.getSystemService(NsdManager.class);
@@ -233,6 +236,14 @@ public final class Discovery {
         return Build.VERSION.SDK_INT >= 29 && p2p != null && nearbyAllowed() && !locationOff();
     }
 
+    boolean online() {
+        try {
+            ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
+            NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        } catch (RuntimeException ignored) { return false; }
+    }
+
     boolean wifiOn() {
         android.net.wifi.WifiManager wifi = app.getSystemService(android.net.wifi.WifiManager.class);
         return wifi != null && wifi.isWifiEnabled();
@@ -276,6 +287,11 @@ public final class Discovery {
     public boolean isScanning() { return scanning; }
 
     // ---- Looking for rooms ----
+
+    void restoreTarget(Room target) {
+        stopScan();
+        rooms.put(target.rid, target);
+    }
 
     public void startScan() { startScan(false); }
 
@@ -596,9 +612,9 @@ public final class Discovery {
         if (btListener != null) { btListener.close(); btListener = null; }
     }
 
-    void advertise(String name, String rid, int port, DirectDetails details, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
+    void advertise(String name, String rid, int port, boolean hide, DirectDetails details, java.util.function.Consumer<dev.player.huddle.core.Link> onBtLink) {
         directDetails = details;
-        hidden = false;
+        hidden = hide;
         ownRid = rid;
         advName = name;
         advPort = port;
@@ -802,8 +818,18 @@ public final class Discovery {
         });
     }
 
-    // A successful createGroup callback only means Android accepted the request.
-    // Publish credentials after the phone reports an actual group owned by this Huddle.
+    private final java.util.Map<HostCore.Member, Runnable> pendingRoutes = new HashMap<>();
+
+    // A request can arrive before Android publishes the group. Reply once, even on timeout.
+    void whenDirectReady(HostCore.Member member, Runnable reply) {
+        if (groupPass != null || ownRid == null || reverseClient || hotspotBusy.getAsBoolean()
+                || !directAllowed() || !wifiOn()) { reply.run(); return; }
+        if (!startingGroup) startDirectGroup(ownRid, false);
+        pendingRoutes.put(member, reply);
+        main.postDelayed(() -> { if (pendingRoutes.remove(member, reply)) reply.run(); }, 2400);
+    }
+
+    // Publish credentials only after Android reports a group owned by this room.
     private boolean startingGroup;
     private int groupAttempt;
 
@@ -840,12 +866,12 @@ public final class Discovery {
 
     /** starting: hosting begins now, so no guest can use a group this phone is already in. */
     private void startDirectGroup(String rid, boolean starting) {
-        if (reverseClient || startingGroup || !wifiOn() || channel() == null || !directAllowed()) return;
+        if (hotspotBusy.getAsBoolean() || reverseClient || startingGroup || !wifiOn() || channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
         int freq = wifiFrequency();
         currentGroup(group -> {
-            if (!rid.equals(ownRid) || ch == null || startingGroup || reverseClient) return;
+            if (!rid.equals(ownRid) || ch == null || startingGroup || reverseClient || hotspotBusy.getAsBoolean()) return;
             if (group != null && group.isGroupOwner() && groupSsid != null && groupSsid.equals(group.getNetworkName())) {
                 refreshDirect();
                 return;
@@ -875,7 +901,7 @@ public final class Discovery {
 
     @SuppressLint("MissingPermission")
     private void createGroup(String rid, String ssid, String pass, int freq, boolean first) {
-        if (Build.VERSION.SDK_INT < 29 || !rid.equals(ownRid) || startingGroup || reverseClient || !directAllowed() || channel() == null) return;
+        if (Build.VERSION.SDK_INT < 29 || !rid.equals(ownRid) || hotspotBusy.getAsBoolean() || startingGroup || reverseClient || !directAllowed() || channel() == null) return;
         startingGroup = true;
         int attempt = ++groupAttempt;
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
@@ -955,6 +981,9 @@ public final class Discovery {
             groupPass = pass;
             groupFreq = frequency(group);
             directDetails.update(ssid, pass, groupFreq);
+            var replies = new ArrayList<>(pendingRoutes.values());
+            pendingRoutes.clear();
+            replies.forEach(Runnable::run);
             Diag.log("direct", "group ready on " + groupFreq + " MHz, Wi-Fi MHz=" + wifiFrequency());
             advertiseDirect();
             checkIdleLater();
@@ -1000,7 +1029,8 @@ public final class Discovery {
         String rid = ownRid;
         currentGroup(group -> {
             if (rid == null || !rid.equals(ownRid)) return;
-            if (group == null || !group.isGroupOwner() || !group.getNetworkName().equals(groupSsid)
+            if (group == null) { clearDirectDetails(); ready.run(); return; }
+            if (!group.isGroupOwner() || groupSsid == null || !groupSsid.equals(group.getNetworkName())
                     || !group.getClientList().isEmpty()) { ready.run(); return; }
             clearDirectDetails();
             p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
@@ -1020,6 +1050,7 @@ public final class Discovery {
     }
 
     void stopAdvertise() {
+        pendingRoutes.clear();
         if (reverseClient) { reverseClient = false; disconnectDirect(); }
         groupAttempt++;
         if (startingGroup && ch != null) p2p.cancelConnect(ch, null);

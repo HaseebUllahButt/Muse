@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.Properties;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -165,10 +166,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         if (changed) sendMembers();
     }
 
-    private final String hostToken = randomToken();
+    private final String hostToken;
     private final java.util.LinkedHashMap<String, String> participants = new java.util.LinkedHashMap<>();
-    private final String event = java.util.UUID.randomUUID().toString();
-    private final long started = System.currentTimeMillis();
+    private final String event;
+    private final long started;
     private volatile RoomGroup group;
     private volatile boolean hidden;
     private final ConcurrentHashMap<String, String> tickets = new ConcurrentHashMap<>();
@@ -197,11 +198,39 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public HostCore(String roomName, String roomId, Files.Source files, Events events, String hostId) throws IOException {
+        this(roomName, roomId, files, events, hostId, null);
+    }
+
+    /** Restore the same room before opening the listener, including its visibility. */
+    public HostCore(String roomName, String roomId, Files.Source files, Events events, String hostId,
+                    Properties saved) throws IOException {
+        hostToken = saved == null ? randomToken() : saved.getProperty("hostKey");
+        event = saved == null ? java.util.UUID.randomUUID().toString() : saved.getProperty("event");
+        started = saved == null ? System.currentTimeMillis() : Long.parseLong(saved.getProperty("started"));
+        if (saved != null) {
+            if (!roomId.equals(saved.getProperty("room")) || hostToken == null || !hostToken.matches("[0-9a-f]{32}")
+                    || event == null || !saved.containsKey("hidden")) throw new IOException("Incomplete session");
+            hidden = Boolean.parseBoolean(saved.getProperty("hidden"));
+            for (String k : saved.stringPropertyNames()) {
+                if (k.startsWith("person.")) participants.put(k.substring(7), saved.getProperty(k));
+                if (hidden && k.startsWith("ticket.")) tickets.put(k.substring(7), saved.getProperty(k));
+            }
+        }
         participants.put(RoomGroup.tag(hostId), roomName);
         this.roomName = roomName;
         this.roomId = roomId;
         this.events = events;
         server = new Server(files, this, this);
+    }
+
+    public synchronized void save(Properties out) {
+        out.setProperty("room", roomId);
+        out.setProperty("hostKey", hostToken);
+        out.setProperty("event", event);
+        out.setProperty("started", Long.toString(started));
+        out.setProperty("hidden", Boolean.toString(hidden));
+        participants.forEach((id, name) -> out.setProperty("person." + id, name));
+        tickets.forEach((id, key) -> out.setProperty("ticket." + id, key));
     }
 
     public int port() { return server.port(); }

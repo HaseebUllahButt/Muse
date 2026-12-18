@@ -228,6 +228,8 @@ public class PlaybackService extends Service implements Player.Listener {
 
     // ---- Player events ----
 
+    @Override public void onDetailsChanged(Song song) { artSong = null; loadArt(); updateState(); }
+
     @Override public void onTrackChanged(Song song, int direction) {
         if (song == null) { stopSelf(); return; }
         loadArt();

@@ -80,6 +80,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         background = dev.player.ui.Palette.get(this).background;
         dp = getResources().getDisplayMetrics().density;
         huddle = Huddle.get(this);
+        huddle.restoreRoom(false);
         locationPrompt = new LocationPrompt(this, huddle);
         waves = new WaveformExtractor(this);
         dev.player.Compat.edgeToEdge(getWindow());
@@ -332,7 +333,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
             b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn())
                     .append(huddle.discovery.bluetoothStuck());
-            b.append(huddle.slowLink()).append(huddle.findingWifi());
+            b.append(huddle.slowLink()).append(huddle.findingWifi()).append(huddle.detailsVersion());
             if (huddle.slowLink() || huddle.role() == Huddle.HOSTING)
                 b.append(huddle.discovery.wifiOn()).append(huddle.discovery.locationOff())
                     .append(huddle.discovery.nearbyAllowed());
@@ -804,8 +805,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 hint("Android needs Location on to connect the phones over Wi-Fi Direct.", "Turn on Location",
                         () -> locationPrompt.check(true));
             } else if (huddle.slowLink() && !huddle.findingWifi()) {
-                hint("Songs are using Bluetooth. Leave your mobile hotspot off while Muse connects.",
-                        "Use faster Wi-Fi", huddle::retryWifi);
+                hint("Using Bluetooth. Keep Wi-Fi on to try Wi-Fi Direct or a local hotspot. No internet needed.",
+                        "Retry Wi-Fi", huddle::retryWifi);
             }
         }
         TextView pick = primary("Choose a song", R.drawable.muse_music);

@@ -218,7 +218,7 @@ public class LyricsScreen extends FrameLayout {
 
     private void onTrack() {
         Song s = source.current();
-        if (s != null && song != null && s.id == song.id && s.path.equals(song.path)) return;
+        if (s != null && song != null && s.id == song.id && s.path.equals(song.path)) { load(false); return; }
         song = s;
         gen++;
         removeCallbacks(showLoading);
@@ -383,6 +383,7 @@ public class LyricsScreen extends FrameLayout {
 
         @Override public void unlisten() { Player.get().removeListener(this); }
 
+        @Override public void onDetailsChanged(Song s) { if (onTrack != null) onTrack.run(); }
         @Override public void onTrackChanged(Song s, int direction) { if (onTrack != null) onTrack.run(); if (onTick != null) onTick.run(); }
         @Override public void onPlayStateChanged(boolean playing) { if (onTick != null) onTick.run(); }
         @Override public void onSeeked(int ms) { if (onTick != null) onTick.run(); }

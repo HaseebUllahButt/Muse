@@ -65,7 +65,9 @@ only on Wi-Fi, never on mobile data.
    group and keeps playback in sync.
    To pick several songs, press and hold a song, then tap the others.
    Tap **Play now** or **Add to queue**. The songs play for everyone, one after another.
-6. Tap **Leave** to disconnect. The host can tap **End Huddle** for everyone.
+6. Swipe Muse away to keep listening in the background. Tap the Huddle notification to return.
+7. Tap **Leave** to disconnect. The host can tap **End Huddle** for everyone.
+   A playing song continues on each phone. A paused song stays paused.
 
 ### Invite a friend over the internet
 
@@ -103,18 +105,20 @@ Leave Wi-Fi on for fast local transfers, even when you use mobile data.
 Muse checks that the host can answer on your Wi-Fi before it shows **Same Wi-Fi**.
 Muse can use Bluetooth to find the host while music plays over Wi-Fi.
 If shared Wi-Fi fails, Muse tries Wi-Fi Direct and a direct internet connection.
-When joining or reconnecting, Muse waits for Wi-Fi Direct to finish trying
-before it uses Bluetooth for music. This can take up to nine seconds.
-Muse can then offer a local hotspot for missing songs. Android can ask you to join it.
+If the host's Wi-Fi Direct link fails, Muse can try the other phone as the Wi-Fi Direct host.
+Bluetooth can carry the connection details while Muse checks Wi-Fi.
+Without internet, Muse can set up a local hotspot before the first song.
+Accept the Android prompt to join it. Muse uses Bluetooth for music if the faster links fail.
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 
-If Huddle stays on Bluetooth, tap **Use faster Wi-Fi** on either phone.
+If Huddle stays on Bluetooth, tap **Retry Wi-Fi** on either phone.
 On Android 8 through 12, tap **OK** when Huddle asks to turn on Location.
 If you skip the prompt, tap **Turn on Location** in Huddle to try again.
 If the phone cannot show the prompt, tap **Open settings**. Muse does not request your coordinates.
 Let Muse set up the connection. Starting the phone's mobile hotspot can disconnect Wi-Fi Direct.
 
-Muse uses songs you already have. Playback waits for every listener to get a new song.
+Muse uses songs you already have. It can get missing covers and timed lyrics separately.
+Playback waits for every listener to get a new song.
 Muse checks playback timing again when the connection changes.
 If you cancel a transfer before delivery, your shared folder skips that song.
 

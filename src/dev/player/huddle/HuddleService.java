@@ -108,20 +108,38 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
         if (i != null && ACTION_LEAVE.equals(i.getAction())) { huddle.leave(); return START_NOT_STICKY; }
         // A start can reach a service that is still closing. Android still expects the notification again.
         try { showForeground(); } catch (RuntimeException e) { Log.w("Huddle", "cannot show the Huddle notice", e); }
-        if (huddle.role() == Huddle.IDLE) stopSelf();
-        else running = true;
-        return START_NOT_STICKY;
+        if (i == null) huddle.restoreRoom(true);
+        if (huddle.role() == Huddle.IDLE) { stopSelf(); return START_NOT_STICKY; }
+        running = true;
+        main.removeCallbacks(checkpoint);
+        checkpoint.run();
+        return START_STICKY;
+    }
+
+    private final Runnable checkpoint = new Runnable() {
+        @Override public void run() {
+            huddle.saveRoom(true);
+            main.postDelayed(this, 30000);
+        }
+    };
+
+    @Override public void onTaskRemoved(Intent root) {
+        huddle.saveRoom(true);
+        dev.player.huddle.core.Diag.log("background", "task removed, keeping room");
     }
 
     @Override public void onHuddleChanged() {
         updateWake();
         if (huddle.role() == Huddle.IDLE) { running = false; stopSelf(); return; }
+        huddle.saveRoom(false);
         String text = text();
         if (text.equals(shown)) return;
         getSystemService(NotificationManager.class).notify(ID, build());
     }
 
-    @Override public void onPlayStateChanged(boolean playing) { updateWake(); }
+    @Override public void onSeeked(int position) { huddle.saveRoom(true); }
+
+    @Override public void onPlayStateChanged(boolean playing) { updateWake(); huddle.saveRoom(false); }
 
     // Playing music already keeps the phone awake. Hold the lock only while paused in a session.
     private void updateWake() {
@@ -132,6 +150,10 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
     }
 
     private String text() {
+        if (huddle.role() == Huddle.IDLE) return "Restoring Huddle…";
+        if (huddle.role() == Huddle.JOINING && !huddle.reconnecting())
+            return huddle.waitCode() >= 0 ? "Waiting for the host" : "Joining " + huddle.roomName() + "…";
+        if (huddle.findingWifi() && huddle.slowLink() && !huddle.message().isEmpty()) return huddle.message();
         int n = huddle.connectedCount();
         if (huddle.role() == Huddle.HOSTING) return n <= 1 ? "Waiting for others to join" : n + " phones listening";
         String s = huddle.syncText();
@@ -159,6 +181,7 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
     @Override public void onDestroy() {
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
         main.removeCallbacks(refresh);
+        main.removeCallbacks(checkpoint);
         huddle.removeListener(this);
         Player.get().removeListener(this);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();

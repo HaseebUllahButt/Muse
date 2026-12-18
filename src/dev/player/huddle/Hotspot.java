@@ -48,6 +48,8 @@ final class Hotspot {
     private WifiManager.LocalOnlyHotspotCallback starting;
     private ConnectivityManager.NetworkCallback joining;
     private int generation;
+    private int lastOffer;
+    private final java.util.Set<HostCore.Member> invited = new java.util.HashSet<>();
 
     Hotspot(Context app) {
         wifi = app.getSystemService(WifiManager.class);
@@ -58,6 +60,7 @@ final class Hotspot {
     private boolean connected;
 
     boolean active() { return reservation != null; }
+    boolean busy() { return active() || starting != null || joining != null; }
 
     void offer(HostCore session, HostCore.Member member) {
         if (!session.members.contains(member) || peer != null) {
@@ -65,9 +68,18 @@ final class Hotspot {
             return;
         }
         start(cfg -> {
-            if (!session.members.contains(member)) return;
-            if (!valid(cfg)) member.offerHotspot(null, null, 0, false);
-            else member.offerHotspot(cfg.ssid(), cfg.pass(), session.port(), cfg.wpa3());
+            if (!valid(cfg)) { member.offerHotspot(null, null, 0, false); return; }
+            if (session.members.contains(member)) {
+                invited.add(member);
+                member.offerHotspot(cfg.ssid(), cfg.pass(), session.port(), cfg.wpa3());
+            }
+            // An abandoned Android join prompt must not reserve Wi-Fi for the rest of the room.
+            int attempt = ++lastOffer;
+            main.postDelayed(() -> {
+                if (attempt != lastOffer || !active()) return;
+                invited.removeIf(m -> !session.members.contains(m) || !m.hotspot || m.lan || m.conn.link.internet());
+                if (invited.isEmpty()) close();
+            }, 70000);
         });
     }
 
@@ -176,6 +188,7 @@ final class Hotspot {
     }
 
     void membersChanged(HostCore session) {
+        if (active() && invited.removeIf(m -> !session.members.contains(m)) && invited.isEmpty()) close();
         if (peer == null) return;
         if (!session.members.contains(peer) || (upgraded && !peer.hotspot)) releaseNetwork();
         else if (peer.hotspot) upgraded = true;
@@ -300,6 +313,8 @@ final class Hotspot {
 
     void close() {
         generation++;
+        lastOffer++;
+        invited.clear();
         pending.clear();
         starting = null;
         if (reservation != null) {

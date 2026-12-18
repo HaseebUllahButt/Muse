@@ -47,6 +47,7 @@ public final class ArtLoader {
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final LruCache<String, Bitmap> cache;
+    private final dev.player.art.ArtStore shared;
     private final ThumbnailCache thumbnails;
     private final LruCache<String, Boolean> noEmbedded = new LruCache<>(4096);
     /** Key -> time until which it counts as missing (Long.MAX_VALUE = until clear()). */
@@ -60,6 +61,7 @@ public final class ArtLoader {
     private ArtLoader(Context c) {
         app = c.getApplicationContext();
         fetcher = ArtFetcher.get(app);
+        shared = new dev.player.art.ArtStore(app);
         thumbnails = new ThumbnailCache(app.getCacheDir());
         int maxBytes = (int) Math.min(Runtime.getRuntime().maxMemory() / 6, 64L << 20);
         cache = new LruCache<String, Bitmap>(maxBytes) {
@@ -225,6 +227,18 @@ public final class ArtLoader {
     /** Folder path -> its cover image file, or "" when it has none. */
     private final HashMap<String, String> folderCover = new HashMap<>();
 
+    public boolean acceptShared(Song s, byte[] image) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 1024 || bounds.outHeight > 1024
+                || !"image/jpeg".equals(bounds.outMimeType)
+                || BitmapFactory.decodeByteArray(image, 0, image.length) == null) return false;
+        if (!shared.save(0, s.sharedKey(app), image)) return false;
+        synchronized (missing) { missing.keySet().removeIf(k -> k.startsWith("s" + s.artKey + "@")); }
+        return true;
+    }
+
     /**
      * The song's own embedded picture, else a cover/folder/front/albumart image in its folder,
      * else a cover downloaded earlier, else null.
@@ -237,12 +251,14 @@ public final class ArtLoader {
         }
         String cover = coverFile(s.folder);
         File source = cover.isEmpty() ? fetcher.savedImage(s) : new File(cover);
+        if (source == null) source = shared.image(0, s.sharedKey(app));
         if (source == null) return null;
+        File image = source;
         String fk = "f" + source + "@" + size;
         Bitmap hit = cache.get(fk);
         if (hit != null) return hit;
         Bitmap b = thumbnail ? thumbnails.load(fk + ":" + source.length() + ":" + source.lastModified(),
-                () -> decodeFile(source.getPath(), size)) : decodeFile(source.getPath(), size);
+                () -> decodeFile(image.getPath(), size)) : decodeFile(source.getPath(), size);
         if (b != null && !cover.isEmpty()) cache.put(fk, b);
         return b;
     }

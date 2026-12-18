@@ -38,6 +38,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -91,6 +92,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final ArrayList<Listener> listeners = new ArrayList<>();
     private final ExecutorService work = Executors.newFixedThreadPool(2);
     private final File cache;
+    private final SongExtras extras;
+    private final ExecutorService details = Executors.newSingleThreadExecutor();
+    private TrackInfo requestedDetails;
+    private int detailsVersion;
+    int detailsVersion() { return detailsVersion; }
 
     private int role = IDLE;
     private String room = "", lastMessage = "";
@@ -144,18 +150,22 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private Discovery.Room joinedRoom;
     private int lookup;
 
+    private final SessionStore store;
+
     private Huddle(Context c) {
         app = c.getApplicationContext();
+        store = new SessionStore(app);
         prefs = app.getSharedPreferences("huddle", Context.MODE_PRIVATE);
         savedSongIds = app.getSharedPreferences("huddle_song_ids", Context.MODE_PRIVATE);
         player = Player.init(app);
         talk = new Talk(app, player, this::fire);
         latency = new Latency(app);
         hotspot = new Hotspot(app);
-        discovery = new Discovery(app, this::discoveryChanged);
+        discovery = new Discovery(app, this::discoveryChanged, hotspot::busy);
         wifiWasOn = discovery.wifiOn() && !discovery.locationOff();
         cache = new File(app.getCacheDir(), "huddle");
         cache.mkdirs();
+        extras = new SongExtras(app, cache);
         // A process stop can prevent the transfer worker from reaching its finally block.
         File[] abandoned = cache.listFiles((dir, name) -> name.endsWith(".part"));
         if (abandoned != null) for (File f : abandoned) f.delete();
@@ -172,8 +182,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
             failedGroup = null;
             if (guest.canRequestRoutes() || needsTransfer() || joinedRoom != null && joinedRoom.pass != null) fasterWifi();
         }
-        if (recovery != null && joinedRoom != null && joinedRoom.host != null
-                && !joinedRoom.host.equals(recovery.triedHost)) recovery.wake();
+        if (recovery != null && joinedRoom != null
+                && (joinedRoom.host != null && !joinedRoom.host.equals(recovery.triedHost)
+                || joinedRoom.dev != null && recovery.nextBluetooth == 0 && joinedRoom.pass == null)) recovery.wake();
         fire();
     }
 
@@ -306,7 +317,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (role != JOINED) return "";
         if (want == null) return "Connected";
         if (failedTitle != null && !ready.containsKey(want.key)) return "Transfer stopped";
-        if (progress == 0 && !ready.containsKey(want.key)) return "Preparing Opus…";
+        if (progress == 0 && !ready.containsKey(want.key)) return "Preparing song…";
         if (progress >= 0 && !ready.containsKey(want.key)) return "Getting the song… " + progress + "%";
         if (!ready.containsKey(want.key)) return findingWifi() ? "Connecting to Wi-Fi…" : "Preparing song…";
         if (!haveState || (stPlay && System.nanoTime() - lastStateNs >= 3_000_000_000L)
@@ -356,12 +367,109 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     // ---- Start, join, leave ----
 
+    void saveRoom(boolean refresh) {
+        Properties data = new Properties();
+        if (role == HOSTING && host != null) {
+            host.save(data);
+            data.setProperty("hosting", "true");
+            Song song = player.getCurrent();
+            if (song != null) {
+                if (song.isExternal()) {
+                    data.setProperty("file", song.path);
+                    data.setProperty("title", song.title);
+                    data.setProperty("artist", song.artist);
+                    data.setProperty("album", song.album);
+                    data.setProperty("duration", Integer.toString(song.duration));
+                    Sharer by = sharers.get(song);
+                    if (by != null) {
+                        data.setProperty("by", by.name);
+                        data.setProperty("tag", by.tag);
+                        data.setProperty("key", by.key);
+                    }
+                }
+                data.setProperty("song", Long.toString(song.id));
+                data.setProperty("play", Boolean.toString(player.isPlaying()));
+            }
+        } else if (session != null && remoteInvite == null && (role == JOINED || reconnecting())) {
+            session.save(data);
+            data.setProperty("name", room);
+            data.setProperty("port", Integer.toString(joinedRoom == null ? lastPort : joinedRoom.port));
+            String ip = lastDialer == null ? lastIp : joinedRoom == null ? null : joinedRoom.host;
+            if (ip != null) data.setProperty("ip", ip);
+            if (joinedRoom != null && joinedRoom.pass != null && joinedRoom.ssid != null) {
+                data.setProperty("ssid", joinedRoom.ssid);
+                data.setProperty("pass", joinedRoom.pass);
+                data.setProperty("freq", Integer.toString(joinedRoom.freq));
+            }
+        } else return;
+        store.save(data, refresh, role == HOSTING ? player.getPosition() : 0);
+    }
+
+    public void restoreRoom(boolean serviceRestart) {
+        if (role != IDLE || myName().isEmpty()) return;
+        Properties data = store.read(app, serviceRestart);
+        if (data == null) return;
+        try {
+            if (Boolean.parseBoolean(data.getProperty("hosting"))) {
+                host(data);
+                HostCore restored = host;
+                if (restored == null || !data.containsKey("song")) return;
+                boolean play = Boolean.parseBoolean(data.getProperty("play"));
+                long age = android.os.SystemClock.elapsedRealtime() - Long.parseLong(data.getProperty("time"));
+                int position = Integer.parseInt(data.getProperty("position")) + (play ? (int) age : 0);
+                if (data.containsKey("file")) {
+                    File f = new File(data.getProperty("file"));
+                    if (!f.isFile()) return;
+                    Song song = Song.external(Long.parseLong(data.getProperty("song")), f, data.getProperty("title"),
+                            data.getProperty("artist"), data.getProperty("album"), Integer.parseInt(data.getProperty("duration")));
+                    if (data.containsKey("key")) sharers.put(song, new Sharer(data.getProperty("by"),
+                            data.getProperty("tag"), data.getProperty("key")));
+                    player.syncOpen(java.util.Collections.singletonList(song), 0, position, play);
+                } else Library.get().load(app, () -> {
+                    Song song = player.getCurrent();
+                    if (host != restored || song == null || !Long.toString(song.id).equals(data.getProperty("song"))) return;
+                    player.seekTo(position);
+                    if (play) player.resume();
+                });
+                return;
+            }
+            GuestCore.Session saved = GuestCore.Session.restore(data);
+            Discovery.Room target = new Discovery.Room(saved.roomId);
+            target.name = data.getProperty("name", "");
+            target.port = Integer.parseInt(data.getProperty("port"));
+            if (target.port <= 0 || target.port > 65535) throw new IllegalArgumentException();
+            target.host = data.getProperty("ip");
+            target.ssid = data.getProperty("ssid");
+            target.pass = data.getProperty("pass");
+            target.freq = Integer.parseInt(data.getProperty("freq", "0"));
+            target.psm = saved.bluetoothPort;
+            session = saved;
+            joinedRoom = target;
+            room = target.name;
+            lastIp = target.host;
+            lastPort = target.port;
+            lastDialer = null;
+            role = JOINING;
+            loadIndex();
+            discovery.restoreTarget(target);
+            recovery = new Recovery();
+            recovery.start();
+            HuddleService.start(app);
+            fire();
+        } catch (RuntimeException e) {
+            Diag.log("restart", "could not restore room");
+            leave();
+        }
+    }
+
     /** Starts a session on this phone. */
-    public void host() {
+    public void host() { host(null); }
+
+    private void host(Properties saved) {
         if (role != IDLE || myName().isEmpty()) return;
         try {
-            String rid = UUID.randomUUID().toString().substring(0, 8);
-            host = new HostCore(myName(), rid, (Files.StreamingSource) this::findFile, hostEvents, deviceId());
+            String rid = saved == null ? UUID.randomUUID().toString().substring(0, 8) : saved.getProperty("room");
+            host = new HostCore(myName(), rid, (Files.StreamingSource) this::findFile, hostEvents, deviceId(), saved);
             room = myName();
             loadIndex();
             role = HOSTING;
@@ -369,7 +477,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             lastMessage = "";
             discovery.stopScan();
             discovery.onBluetoothPort(port -> { HostCore h = host; if (h != null) h.setBluetoothPort(port); });
-            discovery.advertise(room, rid, host.port(), host::setDirect, link -> {
+            discovery.advertise(room, rid, host.port(), host.hidden(), host::setDirect, link -> {
                 HostCore h = host;
                 if (h != null) h.acceptLink(link); else link.close();
             });
@@ -420,7 +528,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 failJoin(discovery.bluetoothOff() && r.pass == null && r.dev == null ? "Turn on Bluetooth on both phones to join without shared Wi-Fi." : fail);
                 return;
             }
-            lastMessage = "Connecting over Bluetooth…";
+            lastMessage = discovery.wifiOn() ? "Exchanging connection details with the host…" : "Connecting over Bluetooth…";
             fire();
             connect("Bluetooth", r.psm, BtLink.to(app, r.dev, r.psm), () -> failJoin(fail));
         };
@@ -607,6 +715,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (direct) main.postDelayed(() -> {
             if (attempt != wifiAttempt || role != JOINING) return;
             String ssid = r.ssid;
+            lastMessage = "Connecting with Wi-Fi Direct…";
+            fire();
             discovery.connectDirect(r, (ip, ok) -> {
                 if (attempt != wifiAttempt) return;
                 if (!ok) failedGroup = ssid;
@@ -708,7 +818,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (wasIn) reportFailure = true;
         Diag.log("join", wasIn ? "recovery failed" : "could not join");
         endGuest();
-        if (wasIn) player.syncPlay(false);
         role = IDLE;
         lastMessage = why;
         HuddleService.stop(app);
@@ -734,7 +843,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     && discovery.wifiOn() && !findingWifi()) {
                 failedGroup = null;
                 fasterWifi();
-            } else if (guest != null && guest.slow()) recoverInternet(guest);
+            } else if (guest != null && guest.slow() && !findingWifi()) tryInternet(guest);
             else if (guestUdp != null) publishAddresses(guestUdp, false);
             refreshTiming();
         }
@@ -822,14 +931,16 @@ public final class Huddle implements Player.Listener, Player.Remote {
             boolean wasBluetooth = "Bluetooth".equals(originalIp);
             boolean retryInternet = "Internet".equals(originalIp) && originalDialer != null;
             boolean canDirect = discovery.wifiOn() && discovery.directAllowed();
-            if ((attempts > 1 || wasBluetooth || retryInternet) && !joiningDirect && directIp == null
+            if ((attempts > 1 || originalIp == null || wasBluetooth || retryInternet) && !joiningDirect && directIp == null
                     && target.pass != null && canDirect && now >= nextDirect) {
                 joiningDirect = true;
                 nextDirect = now + 14000;
+                String group = target.ssid;
                 discovery.connectDirect(target, (ip, ok) -> {
                     if (recovery != this) return;
                     joiningDirect = false;
                     if (ok) directIp = ip;
+                    else failedGroup = group;
                     wake();
                 });
             }
@@ -902,10 +1013,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Ends hosting or leaves the session. */
     public void leave() {
+        if (role == IDLE) store.clear();
         talk.reset(null);
         if (reconnecting()) reportFailure = true;
         if (role == HOSTING) {
-            if (waitingSong != null) player.syncPlay(false);
             main.removeCallbacks(hostTick);
             player.removeListener(this);
             player.setRemote(null);
@@ -955,6 +1066,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         clearFailure();
         offeredSong = null;
         queuedOffers.clear();
+        pendingOffers.clear();
         hotspot.close();
         checkingInternet = requestingHotspot = upgrading = directUpgrade = false;
         upgradeAttempt++;
@@ -988,6 +1100,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         player.setExact(false);
         speed = 1f;
         discovery.disconnectDirect();
+        requestedDetails = null;
         want = wantNext = laterNext = null;
         readySent = null;
         guestWarming = scheduledAt = 0;
@@ -1242,7 +1355,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
             main.post(() -> {
                 if (host == null || !host.members.contains(m) || !m.canImprove()) return;
                 discovery.needDirect("route request");
-                host.offerRoutes(m, String.join(",", BleLink.localAddresses()), attempt);
+                HostCore session = host;
+                discovery.whenDirectReady(m, () -> {
+                    if (host == session && session.members.contains(m) && m.canImprove())
+                        session.offerRoutes(m, String.join(",", BleLink.localAddresses()), attempt);
+                });
             });
         }
 
@@ -1307,7 +1424,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 Runnable offer = () -> {
                     if (host == session) hotspot.offer(session, m);
                 };
-                if (!discovery.wifiOn() || session.members.size() > 1 || hotspot.active()) offer.run();
+                // Starting a hotspot can disconnect listeners who already use the host's Wi-Fi.
+                if (!hotspot.active() && session.members.stream().anyMatch(other -> other != m && !other.slow)) {
+                    m.offerHotspot(null, null, 0, false);
+                    return;
+                }
+                if (!discovery.wifiOn() || hotspot.active()) offer.run();
                 else discovery.prepareHotspot(offer);
             });
         }
@@ -1362,8 +1484,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 boolean ok = cached || session.fetchFrom(m, t.key, m.slow ? OpusFile.COMPACT : OpusFile.NORMAL, f, null, skipped);
                 if (!cached && ok) {
                     Log.i(TAG, "guest upload received as Opus, " + f.length() + " bytes");
-                    if (t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null, skipped);
+                    if (!t.extras && t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null, skipped);
                 }
+                Song received = !ok ? null : known != null ? known : external(t, f);
+                if (ok && !skipped.getAsBoolean())
+                    extras.fill(t, received, (what, dest) -> session.fetchFrom(m, t.key, what, dest, null, skipped));
                 main.post(() -> {
                     if (role != HOSTING || session != host || selection != offers.get()) return;
                     if (!session.members.contains(m)) {
@@ -1380,7 +1505,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         return;
                     }
                     clearFailure();
-                    Song s = known != null ? known : external(t, f);
+                    Song s = received;
                     served.put(t.key, s);
                     sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
                     if (player.getCurrent() == null) player.play(java.util.Collections.singletonList(s), 0);
@@ -1407,7 +1532,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 File f = cacheFile(t, "opus");
                 boolean cached = known != null || OpusFile.hasHeader(f);
                 boolean ok = cached || session.fetchFrom(m, t.key, m.slow ? OpusFile.COMPACT : OpusFile.NORMAL, f, null, gone);
-                if (!cached && ok && t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null, gone);
+                if (!cached && ok && !t.extras && t.hasLrc) session.fetchFrom(m, t.key, "lrc", cacheFile(t, "lrc"), null, gone);
+                Song received = !ok ? null : known != null ? known : external(t, f);
+                if (ok && !gone.getAsBoolean())
+                    extras.fill(t, received, (what, dest) -> session.fetchFrom(m, t.key, what, dest, null, gone));
                 main.post(() -> {
                     if (role != HOSTING || session != host) return;
                     if (!ok) {
@@ -1417,7 +1545,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         }
                         return;
                     }
-                    Song s = known != null ? known : external(t, f);
+                    Song s = received;
                     served.put(t.key, s);
                     sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
                     addUpNext(s);
@@ -1461,14 +1589,27 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
     }
 
+    // Delay the offer itself so the host's upload timeout starts only when we can send.
+    private final ArrayList<Runnable> pendingOffers = new ArrayList<>();
+
+    private void sendOffer(GuestCore g, TrackInfo t, Song s, boolean queued) {
+        Runnable send = () -> {
+            if (g != guest || !(queued ? queuedOffers.contains(s) : offeredSong == s)) return;
+            g.offer(t, (Files.StreamingSource) (key, what, stream) ->
+                    shareFile(s, what, stream, () -> offeredSong != s && !queuedOffers.contains(s)), queued);
+        };
+        if (g.slow() && !triedFastLink && !findingWifi()) fasterWifi();
+        if (g.slow() && findingWifi()) pendingOffers.add(send);
+        else send.run();
+    }
+
     private void queueOffer(Song s) {
         TrackInfo t = info(s);
         GuestCore g = guest;
         if (t == null || g == null) return;
         queuedOffers.add(s);
         ready.put(t.key, s);
-        g.offer(t, (Files.StreamingSource) (key, what, stream) ->
-                shareFile(s, what, stream, () -> offeredSong != s && !queuedOffers.contains(s)), true);
+        sendOffer(g, t, s, true);
     }
 
     private final Runnable hostTick = new Runnable() {
@@ -1610,13 +1751,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Called on the file link's worker, never on the playback or control thread. */
     private File shareFile(Song s, String what, Files.Stream stream, java.util.function.BooleanSupplier cancelled) {
         if ("lrc".equals(what)) return Lyrics.forSharing(app, s);
-        if (!OpusFile.audio(what)) return null;
+        if (!OpusFile.audio(what)) return extras.serve(s, what);
         File src = new File(s.path);
         if (OpusFile.hasHeader(src)) return src;
         int rate = OpusFile.COMPACT.equals(what) ? 96_000 : 128_000;
         // The cache name comes only from local metadata, never a peer's path.
         String id = TrackInfo.keyFor(src.length(), s.duration, s.title, s.artist);
-        File dest = new File(cache, id + "-" + rate + ".opus");
+        File dest = new File(cache, id + "-tags2-" + rate + ".opus");
         if (cancelled.getAsBoolean()) return null;
         if (OpusFile.hasHeader(dest)) return dest;
         var task = new java.util.concurrent.FutureTask<Boolean>(() -> {
@@ -1624,7 +1765,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             long estimate = s.duration * (long) rate / 8000;
             long start = System.nanoTime();
             boolean ok = Transcode.toOpus(src, dest, rate, cancelled, stream == null ? null :
-                    part -> stream.start(part, estimate, cancelled)) && OpusFile.hasHeader(dest);
+                    part -> stream.start(part, estimate, cancelled), s, extras) && OpusFile.hasHeader(dest);
             Diag.log("opus", (ok ? "ready" : cancelled.getAsBoolean() ? "cancelled" : "failed")
                     + " prepare ms=" + (System.nanoTime() - start) / 1_000_000 + " rate=" + rate
                     + " bytes=" + dest.length());
@@ -1688,7 +1829,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     public String connectionName() {
         if (role == HOSTING) {
-            if (hotspot.active() || hotspot.usingGuest()) return "Local hotspot";
+            if (hotspot.active() && host.members.stream().anyMatch(m -> m.hotspot && !m.lan && !m.conn.link.internet())
+                    || hotspot.usingGuest()) return "Local hotspot";
             if (slowLink()) return "Bluetooth";
             if (host.members.stream().anyMatch(m -> m.conn.link.internet())) return "Internet";
             if (host.members.stream().anyMatch(m -> m.lan)) return "Wi-Fi";
@@ -1708,6 +1850,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     boolean findingWifi() { return hostRetry || checkingInternet || requestingHotspot || upgrading || hotspot.joining(); }
 
+    private boolean needHotspot() {
+        // No router or mobile data is required. Set up a local link even before the first song.
+        return needsTransfer() || offeredSong != null || !pendingOffers.isEmpty() || !discovery.online();
+    }
+
     private boolean needsTransfer() {
         return want != null && libraryByKey != null && !ready.containsKey(want.key);
     }
@@ -1716,9 +1863,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
     // Exchange fresh addresses on the approved fallback link, including in a hidden room.
     private void recoverInternet(GuestCore source) {
         if (onlyBluetooth || testNoWifi || !source.slow() || findingWifi() || joinedRoom == null) return;
+        if (!discovery.online()) return;
         Udp u = startGuestUdp();
         if (u == null) return;
         checkingInternet = true;
+        lastMessage = "Checking the internet connection…";
+        fire();
         int attempt = ++upgradeAttempt;
         main.postDelayed(() -> {
             if (guest != source || !checkingInternet || attempt != upgradeAttempt) return;
@@ -1742,7 +1892,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (!triedFastLink && source.canRequestRoutes() && discovery.wifiOn()) fasterWifi();
         } else if (!triedFastLink && source.canRequestRoutes() && discovery.wifiOn()) {
             fasterWifi();
-        } else if (needsTransfer() || offeredSong != null) {
+        } else if (needHotspot()) {
             requestWifi(!triedFastLink);
             if (!requestingHotspot) finishHotspot(source, false);
         } else {
@@ -1805,7 +1955,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         triedFastLink = true;
         int attempt = ++upgradeAttempt;
         requestingHotspot = true;
-        lastMessage = "Looking for faster Wi-Fi…";
+        lastMessage = preferDirect ? "Checking nearby Wi-Fi…" : "Setting up a local hotspot. No internet needed.";
         boolean reverse = !preferDirect && source.slow() && source.canOfferHotspot()
                 && (useGuestHotspot || "vivo".equalsIgnoreCase(Build.MANUFACTURER));
         guestHotspotTried = reverse;
@@ -1829,7 +1979,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         requestingHotspot = upgrading = false;
         if (source.slow()) recoverInternet(source);
         if (!checkingInternet) {
-            if (source.slow() && (needsTransfer() || offeredSong != null)) requestWifi(false);
+            if (source.slow() && needHotspot()) requestWifi(false);
             if (!requestingHotspot) finishHotspot(source, false);
         }
     }
@@ -1953,7 +2103,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         Diag.log("route", connected ? "connected via " + connectionName() : "keeping original link");
         lastMessage = connected || checkingInternet ? "" : "Using " + connectionName() + ".";
+        if (!findingWifi()) {
+            pendingOffers.forEach(Runnable::run);
+            pendingOffers.clear();
+        }
         ensure(want, true);
+        if (want != null) {
+            if (connected) requestedDetails = null;
+            fetchDetails(want, ready.get(want.key));
+        }
         ensure(wantNext, false);
         fire();
     }
@@ -1986,7 +2144,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
 
         @Override public void onWaiting(int code) {
-            post(() -> { if (role == JOINING) { endRace(); pendingFail = null; waitCode = code; fire(); } });
+            post(() -> { if (role == JOINING) { endRace(); pendingFail = null; waitCode = code; lastMessage = ""; fire(); } });
         }
 
         @Override public void onJoined(String r) {
@@ -2014,10 +2172,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 main.post(guestTick);
                 if (!restored) HuddleService.start(app);
                 if (joinedRoom == null) loadIndex();
-                // A working internet link needs no hotspot. On Bluetooth, wait for
-                // the library check before asking Android to join a hotspot.
+                // Check both Wi-Fi directions before allowing music over Bluetooth.
                 triedFastLink = false;
-                if (restored) failedGroup = null;
                 if (source.canRequestRoutes() && (source.slow() || source.internet())) {
                     fasterWifi();
                 } else if (restored && guest.slow()) {
@@ -2074,15 +2230,19 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (offer.bool("routes")) { upgradeRoutes(source, offer); return; }
                 if (offer.bool("direct")) { upgradeDirect(source, offer); return; }
                 if (source.slow() && offer.str("ticket").isEmpty() && !guestHotspotTried
-                        && source.canOfferHotspot() && names.size() == 2 && (needsTransfer() || offeredSong != null)) {
+                        && source.canOfferHotspot() && names.size() == 2 && needHotspot()) {
                     // If the host cannot open a hotspot, let the other phone provide it once.
                     requestWifi(false, true);
                     if (requestingHotspot) return;
                 }
                 if (!source.slow() || offer.str("ticket").isEmpty()) { finishHotspot(source, false); return; }
                 lastMessage = hotspot.active() ? "Connecting…" : "Join the local hotspot when Android asks.";
+                upgrading = true;
+                int attempt = upgradeAttempt;
                 fire();
-                hotspot.join(source, offer, work, ok -> finishHotspot(source, ok));
+                hotspot.join(source, offer, work, ok -> {
+                    if (attempt == upgradeAttempt && upgrading) finishHotspot(source, ok);
+                });
             });
         }
 
@@ -2106,9 +2266,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 failedGroup = null;
                 upgradeAttempt++;
                 checkingInternet = false;
-                finishHotspot(source, false);
+                directUpgrade = lanUpgrade = requestingHotspot = upgrading = false;
+                hotspot.close();
                 if (source.canRequestRoutes() && (source.slow() || source.internet())) fasterWifi();
-                else if (source.slow()) recoverInternet(source);
+                else if (source.slow()) { tryInternet(source); return; }
+                if (!findingWifi()) finishHotspot(source, false);
             });
         }
 
@@ -2123,6 +2285,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 if (role != JOINED && role != JOINING) return;
                 talk.reset(null);
                 guest = null;
+                pendingOffers.clear();
                 if (reverseActive) discovery.disconnectDirect();
                 reverseActive = lanUpgrade = false;
                 hotspot.close();
@@ -2145,6 +2308,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         errN = 0;
                         player.syncSpeed(1f);
                         speed = 1f;
+                        failedGroup = null;
                         recovery = new Recovery();
                         recovery.start();
                     } else recovery.failed();
@@ -2153,7 +2317,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 }
                 if (reconnecting() || "lost".equals(why) && session != null) reportFailure = true;
                 endGuest();
-                player.syncPlay(false);
                 role = IDLE;
                 lastMessage = "ended".equals(why) ? "The host ended the " + NAME + "."
                         : "removed".equals(why) ? "The host removed you."
@@ -2182,10 +2345,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onTrack(TrackInfo t) {
             post(() -> {
-                if (lastMessage.startsWith("Sharing ")) lastMessage = "";
+                // Switching links can repeat the old track before a queued offer goes out.
+                if (pendingOffers.isEmpty()) {
+                    if (lastMessage.startsWith("Sharing ")) lastMessage = "";
+                    offeredSong = null;
+                }
                 guestWarming = 0;
                 clearFailure();
-                offeredSong = null;
                 want = t;
                 laterNext = null;
                 guest.prioritize(t == null ? "" : t.key);
@@ -2280,9 +2446,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
         // Never switch the phone to a hotspot just to preload a possible next song.
         if (g.slow() && !current) return;
         if (g.slow() && !triedFastLink && !findingWifi()) fasterWifi();
-        // Start preparing the copy while Android negotiates Wi-Fi. If the link
-        // changes mid-transfer, both requests reuse the same encoded file.
-        if (findingWifi() && !current) return;
+        // Bluetooth can carry the approval and Wi-Fi details. Hold the song until
+        // both directions of Direct and the local hotspot have had a chance.
+        if (findingWifi() && (g.slow() || !current)) return;
         if (current && retryTransfer != null) return;
         boolean small = !findingWifi() && (g.slow() || g.clock.bestRttNs() > 80_000_000L);
         if (!current && !loading.isEmpty()) { laterNext = t; return; }   // Give the current song all available bandwidth.
@@ -2304,7 +2470,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         }
                     });
                 });
-                if (got && t.hasLrc) request.fetch("lrc", cacheFile(t, "lrc"), null);
+                if (got && !t.extras && t.hasLrc) request.fetch("lrc", cacheFile(t, "lrc"), null);
             }
             Log.i(TAG, (got ? "got " : request.cancelled() ? "skipped " : "FAILED ") + t.title + " (opus, "
                     + f.length() / 1024 + " KB) in " + (System.currentTimeMillis() - t0) + " ms");
@@ -2332,7 +2498,28 @@ public final class Huddle implements Player.Listener, Player.Remote {
         trimCache();
     }
 
+    // The audio may be a local match, an old copy, or already in Opus format.
+    // Ask for missing details after playback starts, never on the synchronization thread.
+    private void fetchDetails(TrackInfo t, Song song) {
+        GuestCore source = guest;
+        if (source == null || song == null || requestedDetails == t || (source.slow() && findingWifi())) return;
+        requestedDetails = t;
+        GuestCore.Download request = source.download(t.key);
+        details.execute(() -> {
+            boolean updated;
+            try (request) {
+                updated = !request.cancelled() && extras.fill(t, song, (what, dest) -> request.fetch(what, dest, null));
+            }
+            if (updated) main.post(() -> {
+                detailsVersion++;
+                player.detailsChanged(song);
+                fire();
+            });
+        });
+    }
+
     private void received(TrackInfo t, Song song) {
+        fetchDetails(t, song);
         sharers.put(song, new Sharer(t.sharedBy.isEmpty() ? room : t.sharedBy, t.senderTag, t.key));
         keep(song, true);
     }
@@ -2616,9 +2803,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         offeredSong = s;
         ready.put(t.key, s);
         GuestCore g = guest;
-        g.offer(t, (Files.StreamingSource) (key, what, stream) ->
-                shareFile(s, what, stream, () -> offeredSong != s && !queuedOffers.contains(s)));
-        lastMessage = "Sharing " + s.title + "…";
+        sendOffer(g, t, s, false);
+        if (!findingWifi()) lastMessage = "Sharing " + s.title + "…";
         fire();
     }
 
@@ -2731,7 +2917,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
     void fire() {
         if (role != loggedRole) {
             if (loggedRole <= IDLE && role != IDLE) ((MuseApp) app).beginSession();
-            if (role == IDLE) LogExchange.source = null;
+            if (role == IDLE) {
+                LogExchange.source = null;
+                if (loggedRole > IDLE) store.clear();
+            }
             Diag.log("role", new String[]{"idle", "hosting", "joining", "joined"}[role]);
             if (role == IDLE && reportFailure) {
                 reportFailure = false;

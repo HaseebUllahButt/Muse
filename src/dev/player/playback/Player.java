@@ -41,6 +41,7 @@ public final class Player implements Engine.Callback {
     public interface Listener {
         /** New current song (null if the queue is empty). direction: +1 next, -1 prev, 0 jump. */
         default void onTrackChanged(Song song, int direction) { }
+        default void onDetailsChanged(Song song) { }
         /** Playing or paused. */
         default void onPlayStateChanged(boolean playing) { }
         /** Queue items or order changed. */
@@ -572,7 +573,8 @@ public final class Player implements Engine.Callback {
     /** Listening together: play through the exact player (knows which sample is heard when). */
     public void setExact(boolean on) {
         if (on == engine.exact()) return;
-        engine.setExact(on);
+        // A host can have Play selected while the engine is still waiting for listeners.
+        engine.setExact(on, playing);
         updateNext();
     }
 
@@ -943,6 +945,10 @@ public final class Player implements Engine.Callback {
     }
 
     // ---- Events ----
+
+    public void detailsChanged(Song song) {
+        if (song == getCurrent()) for (Listener l : new ArrayList<>(listeners)) l.onDetailsChanged(song);
+    }
 
     private void fireTrack(Song s, int dir) {
         for (Listener l : new ArrayList<>(listeners)) l.onTrackChanged(s, dir);

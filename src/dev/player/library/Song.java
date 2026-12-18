@@ -85,6 +85,14 @@ public final class Song {
     /** True for songs made by external(). */
     public boolean isExternal() { return fileUri != null; }
 
+    /** Keep shared covers and lyrics when Android saves the listening copy under a new name. */
+    public String sharedKey(android.content.Context app) {
+        if (isExternal() && path.endsWith(".opus")) return "huddle:" + fileName();
+        String original = app.getSharedPreferences("huddle_song_ids", android.content.Context.MODE_PRIVATE)
+                .getString(id + ":" + size, null);
+        return original == null ? "local:" + artKey : "huddle:" + original + ".opus";
+    }
+
     /** File name without folder. */
     public String fileName() {
         return path.substring(path.lastIndexOf('/') + 1);

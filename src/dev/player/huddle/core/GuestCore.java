@@ -68,6 +68,22 @@ public final class GuestCore implements Conn.Handler {
             ticket = welcome.str("tok");
         }
 
+        /** Private restart state. These values never go into a join message. */
+        public void save(java.util.Properties out) {
+            out.setProperty("room", roomId);
+            out.setProperty("channel", Integer.toString(bluetoothPort));
+            out.setProperty("hostKey", key);
+            out.setProperty("guestKey", ticket);
+        }
+
+        public static Session restore(java.util.Properties saved) {
+            String key = saved.getProperty("hostKey", ""), ticket = saved.getProperty("guestKey", "");
+            if (!key.matches("[0-9a-f]{32}") || !ticket.matches("[0-9a-f]{32}"))
+                throw new IllegalArgumentException("Incomplete session");
+            return new Session(new Msg("welcome").put("rid", saved.getProperty("room"))
+                    .put("bt", saved.getProperty("channel")).put("htok", key).put("tok", ticket));
+        }
+
         private boolean matches(Msg welcome) {
             return !key.isEmpty() && roomId.equals(welcome.str("rid")) && key.equals(welcome.str("htok"));
         }

@@ -35,6 +35,7 @@ public class MainActivity extends Activity {
 
     private void openPlayer() {
         player = Player.init(this);
+        dev.player.huddle.Huddle.get(this).restoreRoom(false);
         handleDebugIntent(getIntent());
         screen = new MainScreen(this);
         setContentView(screen);
