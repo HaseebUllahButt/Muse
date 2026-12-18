@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.player"
-    android:versionCode="1001025" android:versionName="1.1.25">
+    android:versionCode="1001026" android:versionName="1.1.26">
     <!-- Reading music: old permission up to Android 12L, new one from Android 13. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <!-- Android 10 only: move and delete music files. Android 11 uses All files access instead. -->
