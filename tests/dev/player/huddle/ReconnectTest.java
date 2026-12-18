@@ -7,6 +7,7 @@ import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.huddle.core.RoomGroup;
 import dev.player.huddle.core.RoomVolume;
+import dev.player.huddle.core.VolumeGroups.Group;
 import dev.player.huddle.core.Voice;
 import dev.player.huddle.core.VoiceMix;
 import java.io.File;
@@ -41,30 +42,66 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     private final LinkedBlockingQueue<Integer> positions = new LinkedBlockingQueue<>();
     public void onGroup(RoomGroup group) { received = group; }
     public void onMembers(List<String> names, int self) { positions.add(self); }
-    private final LinkedBlockingQueue<RoomVolume> levels = new LinkedBlockingQueue<>();
-    public void onVolume(RoomVolume level) { levels.add(level); }
+    private final LinkedBlockingQueue<List<Group>> volumes = new LinkedBlockingQueue<>();
+    public void onVolumeGroups(List<Group> groups) { volumes.add(groups); }
 
-    private void expectVolume(RoomVolume expected) throws Exception {
-        RoomVolume actual = levels.poll(3, TimeUnit.SECONDS);
-        if (!expected.equals(actual)) throw new AssertionError("Expected " + expected + ", got " + actual);
+    private List<Group> groups() throws Exception {
+        List<Group> update = volumes.poll(3, TimeUnit.SECONDS);
+        if (update == null) throw new AssertionError("No volume update");
+        return update;
     }
 
     private void checkVolume() throws Exception {
         HostCore host = new HostCore("Host", "volume", (k, w) -> null, this);
         try {
-            RoomVolume quiet = new RoomVolume(4, 15);
-            host.shareVolume(quiet);
-            connect(host, null);
+            RoomVolume quiet = new RoomVolume(4, 15), mute = new RoomVolume(0, 15), full = new RoomVolume(15, 15);
+            int main = host.volumes.add("Main", quiet);
+            GuestCore a = connect(host, null);
             expect("joined");
-            expectVolume(quiet);
-            if (quiet.onScale(25) != 7 || host.members.get(0).matchingVolume) throw new AssertionError("Volume on join");
-            host.shareVolume(new RoomVolume(0, 15));
-            host.shareVolume(new RoomVolume(15, 15));
-            host.shareVolume(RoomVolume.OFF);
-            expectVolume(new RoomVolume(0, 15));
-            expectVolume(new RoomVolume(15, 15));
-            expectVolume(RoomVolume.OFF);
-            System.out.println("Room volume on join, scale conversion, mute, full and off passed");
+            Group initial = groups().get(0);
+            if (!initial.level().equals(quiet) || quiet.onScale(25) != 7 || !initial.listeners().isEmpty()
+                    || initial.control()) throw new AssertionError("Volume on join");
+            int other = host.volumes.add("Patio", mute);
+            if (groups().size() != 2 || host.volumes.add("patio", quiet) != 0) throw new AssertionError("Group names");
+            ReconnectTest second = new ReconnectTest();
+            GuestCore b = new GuestCore("127.0.0.1", host.port(), second);
+            b.connect("Guest", "second", 0);
+            second.expect("joined");
+            second.groups();
+            a.joinVolume(main);
+            groups();
+            b.joinVolume(other);
+            groups();
+            HostCore.Member leader = host.volumes.candidates(main).get(0);
+            host.volumes.delegate(main, host.volumes.candidates(other).get(0));
+            if (!host.volumes.view().get(0).control()) throw new AssertionError("Unrelated delegate");
+            host.volumes.delegate(main, leader);
+            if (!groups().get(0).control()) throw new AssertionError("No delegation");
+            // The next accepted update from each connection also verifies its earlier command was refused.
+            a.setVolume(other, full);
+            a.setVolume(main, full);
+            List<Group> changed = groups();
+            if (!changed.get(0).level().equals(full) || !changed.get(1).level().equals(mute))
+                throw new AssertionError("Crossed volume groups");
+            b.setVolume(main, mute);
+            b.joinVolume(main);
+            if (!groups().get(0).level().equals(full)) throw new AssertionError("Duplicate name granted control");
+            host.volumes.delegate(main, null);
+            if (groups().get(0).control()) throw new AssertionError("Did not take back control");
+            a.setVolume(main, mute);
+            a.joinVolume(other);
+            if (!groups().get(0).level().equals(full)) throw new AssertionError("Former leader changed volume");
+            host.volumes.delegate(other, leader);
+            groups();
+            // Wait for the other phone to see the delegation before disconnecting the leader.
+            while (second.groups().get(1).controller().equals("Host")) { }
+            a.leave();
+            if (!second.groups().get(1).controller().equals("Host")) throw new AssertionError("Lost controller");
+            host.volumes.end(main);
+            if (second.groups().size() != 1) throw new AssertionError("Wrong group ended");
+            host.volumes.end(0);
+            if (!second.groups().isEmpty()) throw new AssertionError("Sharing stayed on");
+            System.out.println("Volume groups, consent, control handoff, isolation and disconnect passed");
         } finally { host.close(); }
     }
 

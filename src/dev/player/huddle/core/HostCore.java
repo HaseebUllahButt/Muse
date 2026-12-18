@@ -23,6 +23,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
 
     public interface Events {
         void onMembersChanged();
+        default void onVolumesChanged(HostCore host) {}
         default void onVoice(HostCore host, int speaker, String name, short[] pcm) {}
         /** ends: this speaker sends voiceEnd on release, so the listener can wait through radio gaps. */
         default void onVoice(HostCore host, int speaker, String name, short[] pcm, boolean ends) { onVoice(host, speaker, name, pcm); }
@@ -97,7 +98,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public volatile long primed;
         public volatile int leadMs;
         public volatile int progress = -1, errMs;
-        public volatile boolean matchingVolume;
+        boolean groupControls;
+        int volumeGroup;
         private volatile long statusAt, disconnectedAt;
         public String displayStatus(long now) {
             if (!conn.responding(now)) return "silent";
@@ -193,7 +195,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private volatile Msg direct;
     private volatile int bluetoothPort;
     private volatile Msg track = new Msg("track"), next = new Msg("next"), state;
-    private volatile RoomVolume volume = RoomVolume.OFF;
+    public final VolumeGroups volumes;
 
     public HostCore(String roomName, String roomId, Files.Source files, Events events) throws IOException {
         this(roomName, roomId, files, events, roomId);
@@ -222,6 +224,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         this.roomName = roomName;
         this.roomId = roomId;
         this.events = events;
+        volumes = new VolumeGroups(members, () -> events.onVolumesChanged(this));
         server = new Server(files, this, this);
     }
 
@@ -236,13 +239,6 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public int port() { return server.port(); }
-
-    public synchronized void shareVolume(RoomVolume level) {
-        if (level.equals(volume)) return;
-        volume = level;
-        if (!level.shared()) for (Member m : members) m.matchingVolume = false;
-        broadcast(level.message());
-    }
 
     /** Takes a guest link that arrived over Bluetooth. */
     public void acceptLink(Link l) { server.accept(l); }
@@ -429,7 +425,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         link.send(next);
         Msg latest = state;
         if (latest != null) link.send(latest);
-        link.send(volume.message());
+        volumes.send((Member) link.tag, link);
     }
 
     private record Request(Member member, CompletableFuture<Conn> link, BooleanSupplier cancelled) {
@@ -556,6 +552,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         c.acceptsLogs = hello.bool("logs");
         if (hello.bool("voice")) m.speaker = ++nextSpeaker;
         m.voiceEnd = hello.bool("voiceEnd");
+        m.groupControls = hello.bool("volumeGroups");
         m.slow = !c.link.invited() && hello.bool("slow");
         c.tag = m;
         c.setIdleLimit(15_000);                            // guests ping every second
@@ -677,8 +674,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 who.errMs = m.integer("err");
                 events.onMembersChanged();
                 break;
-            case "volumeMatch":
-                who.matchingVolume = volume.shared() && m.bool("on");
+            case "volumeMatch": case "volumeSet":
+                volumes.request(who, m);
                 break;
             case "cmd":
                 events.onCommand(who, m.str("c"), m.integer("arg"));
@@ -721,6 +718,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
             missing.put(m.id, m);
         }
         if (members.remove(m)) {
+            volumes.disconnected(m);
             Diag.log("member", (m.left ? "left " : "lost ") + c.link.route() + " listeners=" + members.size());
             cancelTransfers(m);
             sendMembers();

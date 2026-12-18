@@ -12,7 +12,7 @@ import android.util.Log;
 import dev.player.huddle.core.Msg;
 import dev.player.huddle.core.RouteRace;
 import dev.player.huddle.core.RoomGroup;
-import dev.player.huddle.core.RoomVolume;
+import dev.player.huddle.core.VolumeGroups;
 import dev.player.playlists.HuddleHistory;
 import dev.player.playlists.PlaylistStore;
 import dev.player.huddle.core.Link;
@@ -1319,6 +1319,12 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onVoiceEnd(HostCore source, int speaker) { talk.end(source, speaker); }
 
+        @Override public void onVolumesChanged(HostCore source) {
+            main.post(() -> {
+                if (host == source && role == HOSTING) volume.receive(source.volumes.view());
+            });
+        }
+
         @Override public void onMembersChanged() {
             HostCore session = host;
             String key = hostKey;
@@ -2152,9 +2158,9 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> { if (role == JOINING) { endRace(); pendingFail = null; waitCode = code; lastMessage = ""; fire(); } });
         }
 
-        @Override public void onVolume(RoomVolume level) {
+        @Override public void onVolumeGroups(List<VolumeGroups.Group> groups) {
             post(() -> {
-                if (role == JOINED) volume.receive(level);
+                if (role == JOINED) volume.receive(groups);
             });
         }
 

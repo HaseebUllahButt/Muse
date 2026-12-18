@@ -7,15 +7,21 @@ import android.os.SystemClock;
 import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.RoomVolume;
+import dev.player.huddle.core.VolumeGroups.Group;
 
-/** One connection only. Joining a room never grants control of this phone. */
+import java.util.Collections;
+import java.util.List;
+
+/** Only a tap on this phone can select a group. A new connection starts with no selection. */
 final class HuddleVolume {
     private static final int MUSIC = AudioManager.STREAM_MUSIC;
     private final AudioManager audio;
     private final Latency latency;
     private final HostCore host;
     private final GuestCore guest;
-    private RoomVolume level = RoomVolume.OFF, local = RoomVolume.OFF;
+    private List<Group> groups = Collections.emptyList();
+    private RoomVolume local = RoomVolume.OFF;
+    private int selected;
     private String output, note = "";
     private long nextCheck;
 
@@ -27,21 +33,13 @@ final class HuddleVolume {
     }
 
     boolean hosting() { return host != null; }
-    boolean enabled() { return local.shared(); }
-    boolean visible() { return hosting() || level.shared(); }
-    RoomVolume level() { return level; }
+    List<Group> groups() { return groups; }
+    Group selected() { return find(selected); }
+    String note() { return note; }
 
-    String hint() {
-        if (!note.isEmpty()) return note;
-        if (hosting()) {
-            if (!enabled()) return "Let guests choose to match your media volume.";
-            int count = 0;
-            for (HostCore.Member m : host.members) if (m.matchingVolume) count++;
-            return count == 0 ? "No guests are matching yet."
-                    : count == 1 ? "1 guest is matching." : count + " guests are matching.";
-        }
-        if (!enabled()) return "Let the host change your phone’s media volume. Use your volume buttons to stop matching.";
-        return "Your phone is at " + local.onScale(100) + "%. Change your volume to stop matching.";
+    private Group find(int id) {
+        for (Group g : groups) if (g.id() == id) return g;
+        return null;
     }
 
     private RoomVolume read() {
@@ -50,74 +48,106 @@ final class HuddleVolume {
         return new RoomVolume(audio.getStreamVolume(MUSIC), max);
     }
 
-    void enable(boolean on) {
-        note = "";
-        if (!on) { stop(""); return; }
-        if (!visible()) return;
+    boolean create(String name) {
+        RoomVolume initial = read();
+        if (!initial.shared()) initial = new RoomVolume(0, 100);
+        int id = host.volumes.add(name, initial);
+        if (id == 0) return false;
+        boolean first = groups.isEmpty();
+        receive(host.volumes.view());
+        if (first) join(id);
+        return true;
+    }
+
+    void end(int id) {
+        host.volumes.end(id);
+        receive(host.volumes.view());
+    }
+
+    List<HostCore.Member> candidates(int id) { return host.volumes.candidates(id); }
+
+    void delegate(int id, HostCore.Member member) {
+        host.volumes.delegate(id, member);
+        receive(host.volumes.view());
+    }
+
+    void join(int id) {
+        Group g = find(id);
+        if (g == null || id == selected) return;
         output = latency.outputId();
         local = read();
-        if (!enabled()) { stop("This phone has a fixed media volume."); return; }
-        if (hosting()) publish();
-        else if (apply(level.onScale(local.max()))) guest.matchingVolume(true);
+        if (!local.shared()) { leave("This phone has a fixed media volume."); return; }
+        note = "";
+        if (apply(g.level())) select(id);
     }
 
-    private void stop(String reason) {
+    void leave(String reason) {
         note = reason;
         local = RoomVolume.OFF;
-        if (hosting()) publish();
-        else guest.matchingVolume(false);
+        if (selected != 0) select(0);
     }
 
-    private void publish() {
-        level = local;
-        host.shareVolume(level);
+    private void select(int id) {
+        selected = id;
+        if (hosting()) {
+            host.volumes.join(null, id);
+            groups = host.volumes.view();
+        } else guest.joinVolume(id);
     }
 
-    void slide(int step) {
-        if (hosting() && enabled() && sameOutput() && apply(step)) publish();
+    int steps(int id) { return selected == id ? local.max() : 100; }
+
+    void slide(int id, int step) {
+        Group g = find(id);
+        if (g == null || !g.control() || step < 0 || step > steps(id)) return;
+        RoomVolume level = new RoomVolume(step, steps(id));
+        if (hosting()) {
+            host.volumes.adjust(null, id, level);
+            receive(host.volumes.view());
+        } else if (selected == id) guest.setVolume(id, level);
     }
 
-    private boolean apply(int step) {
+    private boolean apply(RoomVolume level) {
+        int step = level.onScale(local.max());
         if (local.step() == step) return true;
         try {
             audio.setStreamVolume(MUSIC, step, 0);
             local = read();
-            if (enabled() && local.step() == step) return true;
+            if (local.shared() && local.step() == step) return true;
         } catch (SecurityException ignored) { }
-        stop("Android blocked this volume change.");
+        leave("Android blocked this volume change.");
         return false;
     }
 
-    void receive(RoomVolume offered) {
-        level = offered;
-        if (!offered.shared()) { local = RoomVolume.OFF; note = ""; return; }
-        // Always check for a local adjustment before writing, even between ticks.
-        if (enabled() && stillMatching()) apply(level.onScale(local.max()));
+    void receive(List<Group> update) {
+        if (groups == update) return;
+        Group previous = selected();
+        groups = update;
+        if (selected == 0) return;
+        Group g = selected();
+        if (g == null) { leave(""); return; }
+        if (previous != null && previous.level().equals(g.level())) return;
+        // Check for local changes even between ticks. A remote slider must not undo a button press.
+        if (sameOutput() && local.equals(read())) apply(g.level());
+        else if (selected != 0) leave("You changed your volume. Matching stopped.");
     }
 
     private boolean sameOutput() {
         if (output.equals(latency.outputId())) return true;
-        stop("Your audio output changed. Turn this back on when ready.");
+        leave("Your audio output changed. Matching stopped.");
         return false;
     }
 
-    private boolean stillMatching() {
-        if (!sameOutput()) return false;
-        if (local.equals(read())) return true;
-        stop("You changed your volume. Turn matching back on when ready.");
-        return false;
-    }
-
-    /** Called from the existing room clock, including while the screen is off. */
     void check() {
-        if (!enabled() || SystemClock.elapsedRealtime() < nextCheck) return;
+        if (selected == 0 || SystemClock.elapsedRealtime() < nextCheck) return;
         nextCheck = SystemClock.elapsedRealtime() + 500;
-        if (!hosting()) { stillMatching(); return; }
         if (!sameOutput()) return;
         RoomVolume current = read();
-        if (!current.equals(local)) {
+        if (current.equals(local)) return;
+        if (hosting() && selected().control() && current.shared()) {
             local = current;
-            publish();
-        }
+            host.volumes.adjust(null, selected, current);
+            receive(host.volumes.view());
+        } else leave("You changed your volume. Matching stopped.");
     }
 }

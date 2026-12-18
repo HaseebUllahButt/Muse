@@ -11,7 +11,7 @@ public final class GuestCore implements Conn.Handler {
         /** Connected; the host must allow us. code shows on both phones. */
         void onWaiting(int code);
         void onJoined(String room);
-        default void onVolume(RoomVolume volume) {}
+        default void onVolumeGroups(List<VolumeGroups.Group> groups) {}
         default void onVoice(int speaker, String name, short[] pcm) {}
         default void onVoice(int speaker, String name, short[] pcm, boolean ends) { onVoice(speaker, name, pcm); }
         default void onVoiceEnd(int speaker) {}
@@ -228,7 +228,7 @@ public final class GuestCore implements Conn.Handler {
             throw e;
         }
         finally { locked.set(true); guard.interrupt(); }
-        conn.send(new Msg("hello").put("logs", true).put("voice", true).put("voiceEnd", true).put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
+        conn.send(new Msg("hello").put("volumeGroups", true).put("logs", true).put("voice", true).put("voiceEnd", true).put("v", HostCore.VERSION).put("name", name).put("id", id).put("fport", filePort)
                 .put("resume", previous == null ? null : conn.resumeProof(previous.ticket))
                 .put("slow", slow).put("rid", previous == null ? null : previous.roomId));
         conn.setIdleLimit(10_000);                         // the host answers every ping
@@ -243,7 +243,11 @@ public final class GuestCore implements Conn.Handler {
 
     public void sendCmd(String cmd, int arg) { send(new Msg("cmd").put("c", cmd).put("arg", arg)); }
 
-    public void matchingVolume(boolean on) { send(new Msg("volumeMatch").put("on", on)); }
+    public void joinVolume(int id) { send(new Msg("volumeMatch").put("on", id != 0).put("group", id)); }
+
+    public void setVolume(int id, RoomVolume level) {
+        send(new Msg("volumeSet").put("group", id).put("step", level.step()).put("max", level.max()));
+    }
 
     public void primed(long request, int leadMs) { send(new Msg("primed").put("id", request).put("lead", leadMs)); }
 
@@ -451,7 +455,12 @@ public final class GuestCore implements Conn.Handler {
                 token = m.str("tok");
                 events.onJoined(m.str("room"));
                 break;
-            case "volume": events.onVolume(RoomVolume.read(m)); break;
+            case "volumeGroups": events.onVolumeGroups(VolumeGroups.read(m)); break;
+            case "volume":
+                RoomVolume v = RoomVolume.read(m);
+                events.onVolumeGroups(v.shared() ? java.util.Collections.singletonList(
+                        new VolumeGroups.Group(1, "Main", v, "Host", false, "")) : java.util.Collections.emptyList());
+                break;
             case "track": events.onTrack(TrackInfo.from(m)); break;
             case "next": events.onNext(TrackInfo.from(m)); break;
             case "prime": events.onPrime(m.str("key"), m.integer("pos"), m.lng("id")); break;

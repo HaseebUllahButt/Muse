@@ -126,14 +126,18 @@ In **Huddle settings**, use **Ask before people join** to review new listeners.
 Once everyone has joined, turn on **Hide this Huddle**. Current listeners stay connected.
 Turn it off to let more people find and join the session.
 
-### Match the host’s volume
+### Share volume in groups
 
-The host can turn on **Share volume** in Huddle and use the slider or the phone’s volume buttons.
-Each guest chooses whether to follow. Matching starts off each time you join.
+1. Tap **Share** as the host. The Main group starts at your current media volume.
+2. Tap **New group** to add a separate slider for another group, such as Patio.
+3. Tap **Choose** as a guest. Check the level and who controls it before you tap **Join**.
+4. Tap **Switch** to change groups or **Leave** to keep your current volume and listen independently.
 
-1. Check the host’s level before you agree.
-2. Turn on **Match host volume** to let the host change your phone’s media volume.
-3. Change your own volume or turn the switch off to stop matching. Your phone keeps the last level.
+The host can open **Manage** and tap **Give control** to pick a guest in that group.
+The guest gets that group's slider. The host can tap **Take back control** at any time.
+Control returns to the host when that guest leaves the group.
+Each guest starts with independent volume. A guest's volume buttons stop matching.
+The host's volume buttons adjust the group the host follows and controls.
 
 Muse uses the nearest volume step on each phone. Different speakers can still sound louder or quieter.
 

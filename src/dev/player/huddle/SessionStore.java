@@ -61,19 +61,26 @@ final class SessionStore {
         });
     }
 
-    // Some Xiaomi cleaners block service restarts. Only resume on open after that specific kill.
+    // An Android update can close a live guest session without restarting the service.
+    private boolean updatedSinceSave(Context app) {
+        try {
+            long update = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).lastUpdateTime;
+            return update >= file.getBaseFile().lastModified();
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) { return false; }
+    }
+
     Properties read(Context app, boolean serviceRestart) {
         if (checked || !file.getBaseFile().exists()) return null;
         try {
-            if (!serviceRestart) {
+            Properties data = new Properties();
+            try (var in = file.openRead()) { data.load(in); }
+            if (!serviceRestart && (data.containsKey("hosting") || !updatedSinceSave(app))) {
                 if (Build.VERSION.SDK_INT < 30) return null;
                 var exits = app.getSystemService(ActivityManager.class)
                         .getHistoricalProcessExitReasons(app.getPackageName(), 0, 1);
                 if (exits.isEmpty() || !"OneKeyClean".equals(exits.get(0).getDescription())) return null;
             }
             checked = true;
-            Properties data = new Properties();
-            try (var in = file.openRead()) { data.load(in); }
             long age = SystemClock.elapsedRealtime() - Long.parseLong(data.getProperty("time"));
             if (boot >= 0 && Integer.toString(boot).equals(data.getProperty("boot"))
                     && age >= 0 && age < 90000 && !data.getProperty("room", "").isEmpty()) return data;

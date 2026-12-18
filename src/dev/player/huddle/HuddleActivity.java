@@ -26,6 +26,9 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.VolumeGroups;
+import dev.player.huddle.core.VolumeGroups.Group;
 import dev.player.library.Folder;
 import dev.player.playlists.HuddleHistory;
 import dev.player.playlists.PlaylistStore;
@@ -193,6 +196,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     @Override public void onBackPressed() { backToPlayer(); }
 
     @Override protected void onDestroy() {
+        if (volumeControls != null) volumeControls.close();
         if (locationPrompt != null) locationPrompt.close();
         if (invitePrompt != null) invitePrompt.dialog.dismiss();
         if (waves != null) waves.shutdown();
@@ -288,7 +292,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             updateBanner(msg);
         }
         if (chooser != null) chooser.refresh();
-        if (volumeControls != null && volumeControls.volume == huddle.volume) {
+        if (volumeControls != null && volumeControls.volume != huddle.volume) {
+            volumeControls.close();
+            volumeControls = null;
+        }
+        if (volumeControls != null) {
             volumeControls.refresh();
             if (volumeControls.dragging) return;
         }
@@ -297,7 +305,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         if (force || !sig.equals(shownSig)) {
             scrubbing = false;
             timeline = null;
-            volumeControls = null;
             if (chooser != null && !huddle.canControl()) chooser.dismiss();
             shownSig = sig;
             body.removeAllViews();
@@ -821,67 +828,251 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView info = text("Anyone here can play a song for everyone.", 13, GREY, false);
         info.setGravity(Gravity.CENTER);
         body.addView(info, matchWrap(0, 0, 0, 24));
-        if (huddle.volume != null) volumeControls = new VolumeControls(huddle.volume);
+        if (huddle.volume != null) {
+            if (volumeControls == null) volumeControls = new VolumeControls(huddle.volume);
+            body.addView(volumeControls.panel, matchWrap(0, 0, 0, 16));
+        }
     }
 
+    /** Keep one compact row in the room. The full set of controls opens on demand. */
     private final class VolumeControls {
         final HuddleVolume volume;
         final LinearLayout panel = card(CARD);
-        final Switch toggle = settingSwitch();
+        final TextView title = text("", 16, WHITE, true);
         final TextView detail = text("", 14, GREY, false);
-        final SeekBar slider = new SeekBar(HuddleActivity.this);
+        final TextView action = pill("", WHITE, background);
+        final SeekBar quick;
+        final LinearLayout list = new LinearLayout(HuddleActivity.this);
+        AlertDialog sheet, prompt;
         boolean dragging;
+        List<Group> drawn;
+        int drawnSelection = -1;
+        String drawnNote;
 
         VolumeControls(HuddleVolume volume) {
             this.volume = volume;
-            panel.setPadding(px(18), px(6), px(18), px(16));
-            toggle.setTextColor(WHITE);
-            toggle.setTextSize(16);
-            toggle.setTypeface(Typeface.DEFAULT_BOLD);
-            toggle.setSwitchPadding(px(10));
-            toggle.setMinHeight(px(48));
-            toggle.setOnCheckedChangeListener((v, checked) -> {
-                if (volume != huddle.volume || checked == volume.enabled()) return;
-                volume.enable(checked);
-                refresh();
-            });
-            panel.addView(toggle, matchWrap(0, 0, 0, 0));
-            slider.setContentDescription("Shared media volume");
-            slider.setProgressTintList(ColorStateList.valueOf(WHITE));
-            slider.setThumbTintList(ColorStateList.valueOf(WHITE));
-            slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF444444));
-            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            LinearLayout header = row();
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            action.setMinHeight(px(44));
+            action.setGravity(Gravity.CENTER);
+            header.addView(action, wrap(8, 0, 0, 0));
+            panel.addView(header);
+            panel.addView(detail, matchWrap(0, 6, 0, 0));
+            quick = slider(0, title);
+            panel.addView(quick, matchWrap(0, 4, 0, 0, px(48)));
+            tap(header, this::open);
+            tap(action, this::open);
+            list.setOrientation(LinearLayout.VERTICAL);
+            refresh();
+        }
+
+        int selection() { return volume.selected() == null ? 0 : volume.selected().id(); }
+
+        String label(Group group) { return group.name() + " · " + group.level().onScale(100) + "%"; }
+
+        SeekBar slider(int groupId, TextView caption) {
+            SeekBar bar = new SeekBar(HuddleActivity.this);
+            bar.setProgressTintList(ColorStateList.valueOf(WHITE));
+            bar.setThumbTintList(ColorStateList.valueOf(WHITE));
+            bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF444444));
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 public void onProgressChanged(SeekBar bar, int step, boolean user) {
-                    if (user && volume == huddle.volume) {
-                        volume.slide(step);
-                        refresh();
+                    if (!user || volume != huddle.volume) return;
+                    int id = groupId == 0 ? selection() : groupId;
+                    for (Group g : volume.groups()) if (g.id() == id) {
+                        caption.setText(g.name() + " · " + Math.round(step * 100f / bar.getMax()) + "%");
+                        volume.slide(id, step);
+                        break;
                     }
+                    if (!dragging) refresh();
                 }
                 public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
                 public void onStopTrackingTouch(SeekBar bar) { dragging = false; refresh(); }
             });
-            panel.addView(slider, matchWrap(0, 0, 0, 4, px(48)));
-            panel.addView(detail);
-            body.addView(panel, matchWrap(0, 0, 0, 16));
-            refresh();
+            return bar;
+        }
+
+        void position(SeekBar bar, Group g) {
+            bar.setContentDescription(g.name() + " volume");
+            bar.setMax(volume.steps(g.id()));
+            bar.setProgress(g.level().onScale(bar.getMax()));
         }
 
         void refresh() {
-            panel.setVisibility(volume.visible() ? View.VISIBLE : View.GONE);
-            if (!volume.visible()) return;
-            toggle.setChecked(volume.enabled());
-            String label = volume.hosting() ? "Share volume" : "Match host volume";
-            if (volume.level().shared()) label += " · " + volume.level().onScale(100) + "%";
-            if (!label.contentEquals(toggle.getText())) toggle.setText(label);
-            String hint = volume.hint();
-            if (!hint.contentEquals(detail.getText())) detail.setText(hint);
-            boolean show = volume.hosting() && volume.enabled();
-            slider.setVisibility(show ? View.VISIBLE : View.GONE);
-            if (!show) dragging = false;
-            else if (!dragging) {
-                slider.setMax(volume.level().max());
-                slider.setProgress(volume.level().step());
+            if (dragging) return;
+            boolean empty = volume.groups().isEmpty();
+            panel.setVisibility(volume.hosting() || !empty ? View.VISIBLE : View.GONE);
+            if (empty) close();
+            if (drawn == volume.groups() && drawnSelection == selection() && volume.note().equals(drawnNote)) return;
+            drawn = volume.groups();
+            drawnSelection = selection();
+            drawnNote = volume.note();
+            Group mine = volume.selected();
+            title.setText(mine == null ? "Shared volume" : label(mine));
+            action.setText(empty ? "Share" : volume.hosting() ? "Manage" : mine == null ? "Choose" : "Groups");
+            String hint = drawnNote;
+            if (hint.isEmpty()) {
+                if (empty) hint = "Start at your current volume. Guests choose whether to match.";
+                else if (mine == null) hint = "Your volume is independent. Join a group to match it.";
+                else if (mine.control()) hint = "You control this group.";
+                else hint = mine.controller() + " controls this group. Change your volume to leave it.";
             }
+            detail.setText(hint);
+            boolean control = mine != null && mine.control();
+            quick.setVisibility(control ? View.VISIBLE : View.GONE);
+            if (control) position(quick, mine);
+            if (sheet != null) drawGroups();
+        }
+
+        void open() {
+            if (volume != huddle.volume || sheet != null) return;
+            if (volume.hosting() && volume.groups().isEmpty()) volume.create("Main");
+            refresh();
+            LinearLayout pane = card(CARD);
+            pane.addView(text("Volume groups", 21, WHITE, true));
+            pane.addView(text(volume.hosting()
+                    ? "Each guest chooses a group. Give control to someone in that group or keep it yourself."
+                    : "Join one group to match its media volume. The host or their chosen listener can change it. Your volume buttons stop matching.",
+                    14, GREY, false), matchWrap(0, 6, 0, 12));
+            ScrollView scroll = new ScrollView(HuddleActivity.this);
+            scroll.addView(list);
+            pane.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
+            if (volume.hosting()) {
+                TextView add = button("New group", false, this::createGroup);
+                pane.addView(add, matchWrap(0, 10, 0, 0));
+            }
+            sheet = dialog().setView(pane).setPositiveButton("Done", null).create();
+            sheet.setOnDismissListener(d -> {
+                scroll.removeView(list);
+                sheet = null;
+                dragging = false;
+            });
+            drawGroups();
+            sheet.show();
+            android.view.Window w = sheet.getWindow();
+            w.setGravity(Gravity.BOTTOM);
+            w.setBackgroundDrawable(round(CARD, 20));
+            w.setLayout(-1, -2);
+            sheet.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(WHITE);
+        }
+
+        AlertDialog.Builder dialog() {
+            return new AlertDialog.Builder(HuddleActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        }
+
+        void close() {
+            if (prompt != null) prompt.dismiss();
+            if (sheet != null) sheet.dismiss();
+        }
+
+        void drawGroups() {
+            list.removeAllViews();
+            if (!volume.note().isEmpty()) list.addView(text(volume.note(), 14, WARN, false), matchWrap(0, 0, 0, 10));
+            for (Group g : volume.groups()) {
+                boolean joined = g.id() == selection();
+                LinearLayout box = card(CARD2);
+                box.setPadding(px(14), px(10), px(14), px(12));
+                LinearLayout head = row();
+                TextView name = text(label(g), 16, WHITE, true);
+                head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView join = pill(joined ? "Leave" : selection() == 0 ? "Join" : "Switch",
+                        joined ? CARD : WHITE, joined ? WHITE : background);
+                join.setGravity(Gravity.CENTER);
+                join.setMinHeight(px(44));
+                join.setContentDescription(join.getText() + " " + g.name() + " volume group");
+                tap(join, () -> {
+                    if (volume != huddle.volume) return;
+                    if (joined) volume.leave(""); else volume.join(g.id());
+                    refresh();
+                });
+                head.addView(join, wrap(8, 0, 0, 0));
+                box.addView(head);
+                boolean control = g.control() && (volume.hosting() || joined);
+                box.addView(text(control ? "You control this group" : "Controlled by " + g.controller(),
+                        14, WHITE, false), matchWrap(0, 4, 0, 2));
+                String names = g.listeners();
+                if (!names.isEmpty() || volume.hosting())
+                    box.addView(text(names.isEmpty() ? "No listeners yet" : names, 13, GREY, false));
+                if (control) {
+                    SeekBar bar = slider(g.id(), name);
+                    position(bar, g);
+                    box.addView(bar, matchWrap(0, 2, 0, 0, px(48)));
+                }
+                if (volume.hosting()) {
+                    LinearLayout tools = row();
+                    TextView handoff = text(g.control() ? "Give control" : "Take back control", 14, WHITE, true);
+                    handoff.setGravity(Gravity.CENTER_VERTICAL);
+                    tap(handoff, () -> {
+                        if (g.control()) chooseController(g);
+                        else { volume.delegate(g.id(), null); refresh(); }
+                    });
+                    tools.addView(handoff, new LinearLayout.LayoutParams(0, px(44), 1));
+                    TextView end = text("End group", 14, GREY, true);
+                    end.setGravity(Gravity.CENTER);
+                    tap(end, () -> endGroup(g));
+                    tools.addView(end, new LinearLayout.LayoutParams(-2, px(44)));
+                    box.addView(tools);
+                }
+                list.addView(box, matchWrap(0, 0, 0, 10));
+            }
+            if (volume.hosting() && volume.groups().size() > 1)
+                list.addView(button("Stop all volume sharing", true, () -> endGroup(null)));
+        }
+
+        void chooseController(Group g) {
+            List<HostCore.Member> candidates = volume.candidates(g.id());
+            if (candidates.isEmpty()) {
+                prompt = dialog().setTitle("Give control").setMessage("Ask a guest to join " + g.name()
+                        + " in Volume groups first.").setPositiveButton("OK", null).show();
+                return;
+            }
+            String[] names = new String[candidates.size()];
+            for (int i = 0; i < names.length; i++) {
+                HostCore.Member m = candidates.get(i);
+                names[i] = m.name;
+                for (HostCore.Member other : candidates) if (other != m && other.name.equals(m.name))
+                    names[i] = m.name + " · " + String.format("%04d", m.code());
+            }
+            prompt = dialog().setTitle("Give control of " + g.name() + " to")
+                    .setItems(names, (d, which) -> {
+                        if (volume == huddle.volume) volume.delegate(g.id(), candidates.get(which));
+                        refresh();
+                    }).setNegativeButton("Cancel", null).show();
+        }
+
+        void createGroup() {
+            if (volume.groups().size() >= VolumeGroups.LIMIT) {
+                prompt = dialog().setMessage("End a group before adding another.").setPositiveButton("OK", null).show();
+                return;
+            }
+            EditText input = new EditText(HuddleActivity.this);
+            input.setHint("Group name");
+            input.setSingleLine();
+            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
+            input.setTextColor(WHITE);
+            input.setHintTextColor(GREY);
+            LinearLayout box = card(CARD);
+            box.addView(input);
+            prompt = dialog().setTitle("New volume group").setView(box)
+                    .setPositiveButton("Create", null).setNegativeButton("Cancel", null).show();
+            prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (volume != huddle.volume) return;
+                if (!volume.create(input.getText().toString())) { input.setError("Choose a different name."); return; }
+                prompt.dismiss();
+                refresh();
+                list.post(() -> {
+                    if (list.getParent() instanceof ScrollView scroll) scroll.fullScroll(View.FOCUS_DOWN);
+                });
+            });
+        }
+
+        void endGroup(Group g) {
+            prompt = dialog().setTitle(g == null ? "Stop all volume sharing?" : "End " + g.name() + "?")
+                    .setMessage("Everyone keeps their current volume and stays in the Huddle.")
+                    .setPositiveButton("Stop", (d, which) -> {
+                        if (volume == huddle.volume) volume.end(g == null ? 0 : g.id());
+                        refresh();
+                    }).setNegativeButton("Cancel", null).show();
         }
     }
 
