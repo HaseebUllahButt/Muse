@@ -12,6 +12,7 @@ import android.util.Log;
 import dev.player.huddle.core.Msg;
 import dev.player.huddle.core.RouteRace;
 import dev.player.huddle.core.RoomGroup;
+import dev.player.huddle.core.RoomVolume;
 import dev.player.playlists.HuddleHistory;
 import dev.player.playlists.PlaylistStore;
 import dev.player.huddle.core.Link;
@@ -76,6 +77,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final Player player;
     final Talk talk;
     final Latency latency;
+    HuddleVolume volume;
     final Discovery discovery;
     private final Hotspot hotspot;
     private boolean testNoWifi, requestingHotspot, directUpgrade, upgrading;
@@ -473,6 +475,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             room = myName();
             loadIndex();
             role = HOSTING;
+            volume = new HuddleVolume(app, latency, host, null);
             talk.reset(host);
             lastMessage = "";
             discovery.stopScan();
@@ -1013,6 +1016,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Ends hosting or leaves the session. */
     public void leave() {
+        volume = null;
         if (role == IDLE) store.clear();
         talk.reset(null);
         if (reconnecting()) reportFailure = true;
@@ -1616,6 +1620,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         private int lastCount;
         @Override public void run() {
             if (role != HOSTING) return;
+            volume.check();
             host.expireMissing(System.nanoTime());
             int count = connectedCount();
             if (count != lastCount) { lastCount = count; fire(); }
@@ -2147,11 +2152,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> { if (role == JOINING) { endRace(); pendingFail = null; waitCode = code; lastMessage = ""; fire(); } });
         }
 
+        @Override public void onVolume(RoomVolume level) {
+            post(() -> {
+                if (role == JOINED) volume.receive(level);
+            });
+        }
+
         @Override public void onJoined(String r) {
             post(() -> {
                 if (role != JOINING) return;
                 endRace();
                 role = JOINED;
+                volume = new HuddleVolume(app, latency, null, guest);
                 joinAttempt++;
                 talk.reset(source);
                 pendingFail = null;
@@ -2283,6 +2295,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void onLeft(String why) {
             post(() -> {
                 if (role != JOINED && role != JOINING) return;
+                volume = null;
                 talk.reset(null);
                 guest = null;
                 pendingOffers.clear();
@@ -2538,6 +2551,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private final Runnable guestTick = new Runnable() {
         @Override public void run() {
             if (role != JOINED) return;
+            volume.check();
             if (haveState && System.nanoTime() - lastStateNs > 3_500_000_000L && guestWarming == 0) refreshTiming();
             follow();
             main.postDelayed(this, inSync ? 250 : TICK_MS);    // check less often once in time: saves battery

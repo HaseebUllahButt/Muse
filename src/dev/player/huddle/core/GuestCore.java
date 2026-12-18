@@ -11,6 +11,7 @@ public final class GuestCore implements Conn.Handler {
         /** Connected; the host must allow us. code shows on both phones. */
         void onWaiting(int code);
         void onJoined(String room);
+        default void onVolume(RoomVolume volume) {}
         default void onVoice(int speaker, String name, short[] pcm) {}
         default void onVoice(int speaker, String name, short[] pcm, boolean ends) { onVoice(speaker, name, pcm); }
         default void onVoiceEnd(int speaker) {}
@@ -242,6 +243,8 @@ public final class GuestCore implements Conn.Handler {
 
     public void sendCmd(String cmd, int arg) { send(new Msg("cmd").put("c", cmd).put("arg", arg)); }
 
+    public void matchingVolume(boolean on) { send(new Msg("volumeMatch").put("on", on)); }
+
     public void primed(long request, int leadMs) { send(new Msg("primed").put("id", request).put("lead", leadMs)); }
 
     public void buffered(String key) { send(new Msg("buffered").put("key", key)); }
@@ -448,6 +451,7 @@ public final class GuestCore implements Conn.Handler {
                 token = m.str("tok");
                 events.onJoined(m.str("room"));
                 break;
+            case "volume": events.onVolume(RoomVolume.read(m)); break;
             case "track": events.onTrack(TrackInfo.from(m)); break;
             case "next": events.onNext(TrackInfo.from(m)); break;
             case "prime": events.onPrime(m.str("key"), m.integer("pos"), m.lng("id")); break;

@@ -69,6 +69,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private SongWave timeline;
     private WaveformExtractor waves;
     private boolean scrubbing;
+    private VolumeControls volumeControls;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -287,11 +288,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             updateBanner(msg);
         }
         if (chooser != null) chooser.refresh();
+        if (volumeControls != null && volumeControls.volume == huddle.volume) {
+            volumeControls.refresh();
+            if (volumeControls.dragging) return;
+        }
         String sig = signature();
         if (scrubbing && timeline != null && huddle.sessionSong() == timeline.getTag()) return;
         if (force || !sig.equals(shownSig)) {
             scrubbing = false;
             timeline = null;
+            volumeControls = null;
             if (chooser != null && !huddle.canControl()) chooser.dismiss();
             shownSig = sig;
             body.removeAllViews();
@@ -815,6 +821,68 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView info = text("Anyone here can play a song for everyone.", 13, GREY, false);
         info.setGravity(Gravity.CENTER);
         body.addView(info, matchWrap(0, 0, 0, 24));
+        if (huddle.volume != null) volumeControls = new VolumeControls(huddle.volume);
+    }
+
+    private final class VolumeControls {
+        final HuddleVolume volume;
+        final LinearLayout panel = card(CARD);
+        final Switch toggle = settingSwitch();
+        final TextView detail = text("", 14, GREY, false);
+        final SeekBar slider = new SeekBar(HuddleActivity.this);
+        boolean dragging;
+
+        VolumeControls(HuddleVolume volume) {
+            this.volume = volume;
+            panel.setPadding(px(18), px(6), px(18), px(16));
+            toggle.setTextColor(WHITE);
+            toggle.setTextSize(16);
+            toggle.setTypeface(Typeface.DEFAULT_BOLD);
+            toggle.setSwitchPadding(px(10));
+            toggle.setMinHeight(px(48));
+            toggle.setOnCheckedChangeListener((v, checked) -> {
+                if (volume != huddle.volume || checked == volume.enabled()) return;
+                volume.enable(checked);
+                refresh();
+            });
+            panel.addView(toggle, matchWrap(0, 0, 0, 0));
+            slider.setContentDescription("Shared media volume");
+            slider.setProgressTintList(ColorStateList.valueOf(WHITE));
+            slider.setThumbTintList(ColorStateList.valueOf(WHITE));
+            slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF444444));
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                public void onProgressChanged(SeekBar bar, int step, boolean user) {
+                    if (user && volume == huddle.volume) {
+                        volume.slide(step);
+                        refresh();
+                    }
+                }
+                public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
+                public void onStopTrackingTouch(SeekBar bar) { dragging = false; refresh(); }
+            });
+            panel.addView(slider, matchWrap(0, 0, 0, 4, px(48)));
+            panel.addView(detail);
+            body.addView(panel, matchWrap(0, 0, 0, 16));
+            refresh();
+        }
+
+        void refresh() {
+            panel.setVisibility(volume.visible() ? View.VISIBLE : View.GONE);
+            if (!volume.visible()) return;
+            toggle.setChecked(volume.enabled());
+            String label = volume.hosting() ? "Share volume" : "Match host volume";
+            if (volume.level().shared()) label += " · " + volume.level().onScale(100) + "%";
+            if (!label.contentEquals(toggle.getText())) toggle.setText(label);
+            String hint = volume.hint();
+            if (!hint.contentEquals(detail.getText())) detail.setText(hint);
+            boolean show = volume.hosting() && volume.enabled();
+            slider.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (!show) dragging = false;
+            else if (!dragging) {
+                slider.setMax(volume.level().max());
+                slider.setProgress(volume.level().step());
+            }
+        }
     }
 
     private void nowPlaying(LinearLayout c, Song s) {

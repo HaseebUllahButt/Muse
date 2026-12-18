@@ -97,6 +97,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public volatile long primed;
         public volatile int leadMs;
         public volatile int progress = -1, errMs;
+        public volatile boolean matchingVolume;
         private volatile long statusAt, disconnectedAt;
         public String displayStatus(long now) {
             if (!conn.responding(now)) return "silent";
@@ -192,6 +193,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     private volatile Msg direct;
     private volatile int bluetoothPort;
     private volatile Msg track = new Msg("track"), next = new Msg("next"), state;
+    private volatile RoomVolume volume = RoomVolume.OFF;
 
     public HostCore(String roomName, String roomId, Files.Source files, Events events) throws IOException {
         this(roomName, roomId, files, events, roomId);
@@ -234,6 +236,13 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public int port() { return server.port(); }
+
+    public synchronized void shareVolume(RoomVolume level) {
+        if (level.equals(volume)) return;
+        volume = level;
+        if (!level.shared()) for (Member m : members) m.matchingVolume = false;
+        broadcast(level.message());
+    }
 
     /** Takes a guest link that arrived over Bluetooth. */
     public void acceptLink(Link l) { server.accept(l); }
@@ -352,10 +361,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 .put("rid", roomId).put("bt", bluetoothPort).put("tok", m.token).put("htok", hostToken));
         broadcast(group.message());
         if (direct != null && !m.conn.link.invited()) m.conn.send(direct);
-        m.conn.send(track);
-        m.conn.send(next);
-        Msg s = state;
-        if (s != null) m.conn.send(s);
+        refreshPlayer(m.conn);
         sendMembers();
     }
 
@@ -423,6 +429,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         link.send(next);
         Msg latest = state;
         if (latest != null) link.send(latest);
+        link.send(volume.message());
     }
 
     private record Request(Member member, CompletableFuture<Conn> link, BooleanSupplier cancelled) {
@@ -669,6 +676,9 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 who.progress = m.has("p") ? m.integer("p") : -1;
                 who.errMs = m.integer("err");
                 events.onMembersChanged();
+                break;
+            case "volumeMatch":
+                who.matchingVolume = volume.shared() && m.bool("on");
                 break;
             case "cmd":
                 events.onCommand(who, m.str("c"), m.integer("arg"));

@@ -6,6 +6,7 @@ import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.HostCore;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.huddle.core.RoomGroup;
+import dev.player.huddle.core.RoomVolume;
 import dev.player.huddle.core.Voice;
 import dev.player.huddle.core.VoiceMix;
 import java.io.File;
@@ -40,6 +41,32 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     private final LinkedBlockingQueue<Integer> positions = new LinkedBlockingQueue<>();
     public void onGroup(RoomGroup group) { received = group; }
     public void onMembers(List<String> names, int self) { positions.add(self); }
+    private final LinkedBlockingQueue<RoomVolume> levels = new LinkedBlockingQueue<>();
+    public void onVolume(RoomVolume level) { levels.add(level); }
+
+    private void expectVolume(RoomVolume expected) throws Exception {
+        RoomVolume actual = levels.poll(3, TimeUnit.SECONDS);
+        if (!expected.equals(actual)) throw new AssertionError("Expected " + expected + ", got " + actual);
+    }
+
+    private void checkVolume() throws Exception {
+        HostCore host = new HostCore("Host", "volume", (k, w) -> null, this);
+        try {
+            RoomVolume quiet = new RoomVolume(4, 15);
+            host.shareVolume(quiet);
+            connect(host, null);
+            expect("joined");
+            expectVolume(quiet);
+            if (quiet.onScale(25) != 7 || host.members.get(0).matchingVolume) throw new AssertionError("Volume on join");
+            host.shareVolume(new RoomVolume(0, 15));
+            host.shareVolume(new RoomVolume(15, 15));
+            host.shareVolume(RoomVolume.OFF);
+            expectVolume(new RoomVolume(0, 15));
+            expectVolume(new RoomVolume(15, 15));
+            expectVolume(RoomVolume.OFF);
+            System.out.println("Room volume on join, scale conversion, mute, full and off passed");
+        } finally { host.close(); }
+    }
 
     public void onVoice(HostCore host, int id, String name, short[] pcm) { onVoice(id, name, pcm); }
     public void onVoice(int id, String name, short[] pcm) { messages.add(name + " " + pcm[0]); }
@@ -437,6 +464,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
 
     public static void main(String[] args) throws Exception {
         checkTiming();
+        new ReconnectTest().checkVolume();
         new ReconnectTest().checkTalk();
         new ReconnectTest().checkGroups();
         new ReconnectTest().run();

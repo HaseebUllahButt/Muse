@@ -126,6 +126,17 @@ In **Huddle settings**, use **Ask before people join** to review new listeners.
 Once everyone has joined, turn on **Hide this Huddle**. Current listeners stay connected.
 Turn it off to let more people find and join the session.
 
+### Match the host’s volume
+
+The host can turn on **Share volume** in Huddle and use the slider or the phone’s volume buttons.
+Each guest chooses whether to follow. Matching starts off each time you join.
+
+1. Check the host’s level before you agree.
+2. Turn on **Match host volume** to let the host change your phone’s media volume.
+3. Change your own volume or turn the switch off to stop matching. Your phone keeps the last level.
+
+Muse uses the nearest volume step on each phone. Different speakers can still sound louder or quieter.
+
 ## Save shared music
 
 Muse creates one folder in **Library → Shared songs** when you save the first song.
