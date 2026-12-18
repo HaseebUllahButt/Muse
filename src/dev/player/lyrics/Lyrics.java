@@ -73,7 +73,7 @@ public final class Lyrics {
     }
 
     private static synchronized LyricsCache cache(Context c) {
-        if (cache == null) cache = new LyricsCache(c);
+        if (cache == null) cache = new LyricsCache(c.getFilesDir());
         return cache;
     }
 
@@ -91,16 +91,18 @@ public final class Lyrics {
             Result local = forceOnline ? null : local(s);
             if (local != null) { deliver(s, local, cb); return; }
             if (!forceOnline) {
-                LyricsDoc received = LrcParser.parseTimed(receivedText(app, s));
+                String text = receivedText(app, s);
+                if (text != null) LyricsFile.save(s.path, text);
+                LyricsDoc received = LrcParser.parseTimed(text);
                 if (received != null) { deliver(s, new Result(FOUND, SRC_FILE, received, false), cb); return; }
             }
             OnlineKey k = new OnlineKey(s);
             if (!forceOnline) {
-                Result cached = fromCache(app, k);
+                Result cached = fromCache(app, s, k);
                 if (cached != null) { deliver(s, cached, cb); return; }
                 if (!online) { deliver(s, new Result(NOT_FOUND, SRC_NONE, null, false), cb); return; }
             }
-            NET.execute(() -> deliver(s, fetch(app, k, forceOnline), cb));
+            NET.execute(() -> deliver(s, fetch(app, s, k, forceOnline), cb));
         });
     }
 
@@ -143,7 +145,7 @@ public final class Lyrics {
 
     /** No network request or parsing on the playback path. */
     public static File forSharing(Context c, Song song) {
-        File local = sidecar(song.path);
+        File local = LyricsFile.find(song.path);
         if (local != null) return local;
         File file = cache(c).lyricsFile(new OnlineKey(song).key);
         return file.isFile() && file.length() > 0 && file.length() < (1 << 20) ? file : null;
@@ -178,6 +180,7 @@ public final class Lyrics {
         LyricsDoc doc = LrcParser.parse(text);
         if (doc == null) return false;
         cache(c).put(receivedKey(c, song), LyricsCache.FOUND, text);
+        LyricsFile.save(song.path, text);
         if (doc.synced) synchronized (HAS) { HAS.put(song.path, true); }
         return true;
     }
@@ -204,24 +207,13 @@ public final class Lyrics {
 
     /** Text of "song.lrc" next to "song.ext", or null. */
     static String readLrc(String path) {
-        File f = sidecar(path);
+        File f = LyricsFile.find(path);
         if (f == null) return null;
         try {
             return decode(readAll(f));
         } catch (IOException | SecurityException e) {
             return null;
         }
-    }
-
-    private static File sidecar(String path) {
-        if (path == null) return null;
-        int dot = path.lastIndexOf('.'), slash = path.lastIndexOf('/');
-        String base = dot > slash ? path.substring(0, dot) : path;
-        for (String ext : new String[] {".lrc", ".LRC", ".Lrc"}) {
-            File f = new File(base + ext);
-            if (f.isFile() && f.length() > 0 && f.length() < (1 << 20)) return f;
-        }
-        return null;
     }
 
     private static byte[] readAll(File f) throws IOException {
@@ -260,23 +252,25 @@ public final class Lyrics {
         }
     }
 
-    private static Result fromCache(Context app, OnlineKey k) {
+    private static Result fromCache(Context app, Song s, OnlineKey k) {
         LyricsCache.Entry e = cache(app).get(k.key);
         if (e == null) return null;
         switch (e.kind) {
             case LyricsCache.FOUND: {
                 LyricsDoc d = LrcParser.parseTimed(e.text);
-                return d == null ? null : new Result(FOUND, SRC_ONLINE, d, true);
+                if (d == null) return null;
+                LyricsFile.save(s.path, e.text);
+                return new Result(FOUND, SRC_ONLINE, d, true);
             }
             case LyricsCache.INSTRUMENTAL: return new Result(INSTRUMENTAL, SRC_ONLINE, null, true);
             default: return new Result(NOT_FOUND, SRC_ONLINE, null, true);
         }
     }
 
-    private static Result fetch(Context app, OnlineKey k, boolean force) {
+    private static Result fetch(Context app, Song s, OnlineKey k, boolean force) {
         if (!force) {
             // Another request may have filled the cache while this one waited.
-            Result again = fromCache(app, k);
+            Result again = fromCache(app, s, k);
             if (again != null) return again;
         }
         try {
@@ -288,6 +282,7 @@ public final class Lyrics {
                 return new Result(instrumental ? INSTRUMENTAL : NOT_FOUND, SRC_ONLINE, null, true);
             }
             cache(app).put(k.key, LyricsCache.FOUND, h.synced);
+            LyricsFile.save(s.path, h.synced);
             return new Result(FOUND, SRC_ONLINE, d, true);
         } catch (IOException | RuntimeException e) {
             return new Result(ERROR, SRC_ONLINE, null, true);

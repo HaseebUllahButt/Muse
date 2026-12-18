@@ -45,7 +45,12 @@ Swipe up on **Now Playing** for lyrics. Muse highlights the current line
 and follows the song. Tap a line to jump to it. Swipe down anywhere to close Lyrics.
 
 Muse uses timed lyrics from the song file or a matching `.lrc` file.
-If online lyrics are on, Muse can also look up timing on LRCLIB.
+If online lyrics are on, Muse checks the song details and length on LRCLIB.
+Muse keeps downloaded and shared lyrics for offline use. It also saves a matching
+`.lrc` file beside the song when Android allows it. Existing files stay untouched.
+
+Tap **Timing** and choose **Earlier** or **Later** to move the lyrics by 0.1 seconds.
+Muse remembers the change for that song. Tap **Reset** to use the original timing.
 When only line times are available, Muse estimates the word times within each line.
 Songs without timing do not show lyrics.
 

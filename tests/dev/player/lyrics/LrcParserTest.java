@@ -31,6 +31,8 @@ public final class LrcParserTest {
         eq("mm:ss.xx", 83450, LrcParser.time("01:23.45"));
         eq("mm:ss.xxx", 83456, LrcParser.time("01:23.456"));
         eq("mm:ss:xx", 83450, LrcParser.time("01:23:45"));
+        eq("mm:ss:xxx", 83456, LrcParser.time("01:23:456"));
+        eq("leading zero ms", 83008, LrcParser.time("01:23:008"));
         eq("m:ss.xx", 3450, LrcParser.time("0:03.45"));
         eq("h:mm:ss.xx", 3723450, LrcParser.time("1:02:03.45"));
         eq("long minutes", 6000000, LrcParser.time("100:00.00"));
@@ -120,6 +122,7 @@ public final class LrcParserTest {
         eq("A, gap, B", 3, d.lines.size());
         check("middle is gap", d.lines.get(1).isGap());
         eq("trailing gap dropped", "B", d.lines.get(2).text);
+        eq("last line ends at trailing cue", 20000, d.lines.get(2).end);
     }
 
     static void indexAt() {

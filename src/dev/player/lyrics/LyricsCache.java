@@ -1,7 +1,5 @@
 package dev.player.lyrics;
 
-import android.content.Context;
-
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -28,13 +26,15 @@ final class LyricsCache {
 
     private final File dir;
 
-    LyricsCache(Context c) {
-        dir = new File(c.getApplicationContext().getFilesDir(), "lyrics");
+    LyricsCache(File filesDir) {
+        dir = new File(filesDir, "lyrics");
     }
+
+    private static String norm(String s) { return s == null ? "" : s.trim().toLowerCase(java.util.Locale.ROOT); }
 
     /** Stable key for a song's online lookup. */
     static String key(String artist, String title, String album, int durationS) {
-        String raw = LrcLib.norm(artist) + "\n" + LrcLib.norm(title) + "\n" + LrcLib.norm(album) + "\n" + durationS;
+        String raw = norm(artist) + "\n" + norm(title) + "\n" + norm(album) + "\n" + durationS;
         try {
             byte[] h = MessageDigest.getInstance("SHA-1").digest(raw.getBytes(StandardCharsets.UTF_8));
             StringBuilder b = new StringBuilder();
@@ -52,10 +52,12 @@ final class LyricsCache {
     synchronized Entry get(String key) {
         File f = new File(dir, key);
         try {
-            if (!f.isFile()) {
-                f = lyricsFile(key);
-                if (f.isFile()) return new Entry(FOUND, f.lastModified(),
-                        new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+            File lyrics = lyricsFile(key);
+            if (lyrics.isFile()) {
+                String text = new String(Files.readAllBytes(lyrics.toPath()), StandardCharsets.UTF_8);
+                // A later failed search must not hide saved timing. Plain text can still need a search.
+                if (!f.isFile() || LrcParser.parseTimed(text) != null)
+                    return new Entry(FOUND, lyrics.lastModified(), text);
             }
             if (!f.isFile()) return null;
             String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
@@ -97,16 +99,24 @@ final class LyricsCache {
         if (!tmp.renameTo(kind == FOUND ? lyrics : status)) { tmp.delete(); return; }
         // An unsuccessful timing lookup must preserve the original text for sharing.
         if (kind == FOUND) status.delete();
-        trim();
+        else trim();
     }
 
     synchronized void remove(String key) { new File(dir, key).delete(); lyricsFile(key).delete(); }
 
-    /** Keeps the folder from growing without end: drops the oldest files past MAX_FILES. */
+    /** Only discard lookup results without lyrics. Keep old downloads until converted too. */
     private void trim() {
-        File[] files = dir.listFiles();
+        File[] files = dir.listFiles((folder, name) -> !name.endsWith(".lrc"));
         if (files == null || files.length <= MAX_FILES) return;
         java.util.Arrays.sort(files, (x, y) -> Long.compare(x.lastModified(), y.lastModified()));
-        for (int i = 0; i < files.length - MAX_FILES; i++) files[i].delete();
+        int excess = files.length - MAX_FILES;
+        for (File file : files) {
+            if (excess <= 0) break;
+            // Old downloads start with "found", status files with "none" or "instrumental".
+            try (var in = new java.io.FileInputStream(file)) {
+                int first = in.read();
+                if ((first == 'n' || first == 'i') && file.delete()) excess--;
+            } catch (IOException ignored) {}
+        }
     }
 }

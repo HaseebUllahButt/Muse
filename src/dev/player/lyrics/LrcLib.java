@@ -14,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -28,9 +27,6 @@ final class LrcLib {
     private static final String USER_AGENT = "Player/1.0";
     private static final int CONNECT_TIMEOUT_MS = 8000, READ_TIMEOUT_MS = 12000;
     private static final int MAX_BODY = 4 << 20;
-    /** Allowed difference between our length and LRCLIB's, in seconds. */
-    private static final int DURATION_SLACK_S = 4;
-
     /** Debug hook for the test screen: pretend the network is down. */
     static volatile boolean simulateOffline;
 
@@ -46,8 +42,8 @@ final class LrcLib {
     static Hit find(String artist, String title, String album, int durationS) throws IOException {
         if (simulateOffline) throw new IOException("offline (simulated)");
         if (!notBlank(title)) return null;
-        String cleanTitle = cleanTitle(title);
-        String mainArtist = artist == null ? null : mainArtist(artist);
+        String cleanTitle = LyricsMatch.cleanTitle(title);
+        String mainArtist = artist == null ? null : LyricsMatch.mainArtist(artist);
 
         // A different release of the same recording may include timing.
         if (notBlank(artist) && notBlank(album) && durationS > 0) {
@@ -63,12 +59,17 @@ final class LrcLib {
         } else {
             // Titles taken from file names often look like "Artist - Title".
             int dash = cleanTitle.indexOf(" - ");
-            if (dash > 0) queries.add("track_name=" + enc(cleanTitle.substring(dash + 3)) + "&artist_name=" + enc(cleanTitle.substring(0, dash)));
+            if (dash > 0) {
+                artist = cleanTitle.substring(0, dash);
+                title = cleanTitle.substring(dash + 3);
+                queries.add("track_name=" + enc(title) + "&artist_name=" + enc(artist));
+            }
             queries.add("q=" + enc(cleanTitle));
         }
+        LyricsMatch match = new LyricsMatch(artist, title, album, durationS);
         for (String q : queries) {
             if (!tried.add(q)) continue;
-            Hit h = search(q, durationS);
+            Hit h = search(q, match);
             if (h != null) return h;
         }
         return null;
@@ -81,13 +82,14 @@ final class LrcLib {
         if (r.code == 404) return null;
         if (r.code != 200) throw new IOException("HTTP " + r.code);
         try {
-            return hit(new JSONObject(r.body));
+            JSONObject o = new JSONObject(r.body);
+            return score(new LyricsMatch(artist, title, album, durationS), o) < 0 ? null : hit(o);
         } catch (JSONException e) {
             return null;
         }
     }
 
-    private static Hit search(String query, int durationS) throws IOException {
+    private static Hit search(String query, LyricsMatch match) throws IOException {
         Response r = http(BASE + "search?" + query);
         if (r.code == 404) return null;
         if (r.code != 200) throw new IOException("HTTP " + r.code);
@@ -104,14 +106,17 @@ final class LrcLib {
             if (o == null) continue;
             Hit h = hit(o);
             if (h == null) continue;
-            double d = o.optDouble("duration", 0);
-            int diff = durationS > 0 && d > 0 ? (int) Math.round(Math.abs(d - durationS)) : -1;
-            // A longer edit can have the same words but different timing.
-            if (durationS > 0 && (diff < 0 || diff > DURATION_SLACK_S)) continue;
-            int score = (notBlank(h.synced) ? 100 : 0) - (diff < 0 ? 10 : diff * 8) - i;
+            int score = score(match, o);
+            if (score < 0) continue;
+            if (notBlank(h.synced)) score += 10000;
             if (score > bestScore) { bestScore = score; best = h; }
         }
         return best;
+    }
+
+    private static int score(LyricsMatch match, JSONObject o) {
+        return match.score(str(o, "artistName"), str(o, "trackName"), str(o, "albumName"),
+                o.optDouble("duration", 0));
     }
 
     private static Hit hit(JSONObject o) {
@@ -126,26 +131,6 @@ final class LrcLib {
         if (o.isNull(k)) return null;
         String s = o.optString(k, null);
         return notBlank(s) ? s : null;
-    }
-
-    // ---------------------------------------------------------------- names
-
-    /** Drops video/quality noise: "(Official Video)", "[HD]", "(256k)", "｜ Channel", underscores... */
-    static String cleanTitle(String t) {
-        String s = t.replace('_', ' ');
-        s = s.replaceAll("(?i)\\.(mp3|m4a|flac|opus|ogg|wav)$", "");
-        s = s.replaceAll("[｜|].*$", "");
-        s = s.replaceAll("(?i)[(\\[][^)\\]]*(official|video|audio|lyric|visuali[sz]er|\\bhd\\b|\\b4k\\b|\\d+k\\)|full version|remaster)[^)\\]]*[)\\]]", " ");
-        s = s.replaceAll("(?i)\\(\\d+k\\)", " ");
-        s = s.replaceAll("(?i)\\s(feat\\.?|ft\\.?)\\s.*$", "");
-        s = s.replaceAll("\\s+", " ").trim();
-        return s.isEmpty() ? t.trim() : s;
-    }
-
-    /** First artist of "A, B & C" / "A feat. B" / "A; B". */
-    static String mainArtist(String a) {
-        String s = a.split("(?i)\\s*(,|;|&|/|\\sx\\s|\\sfeat\\.?\\s|\\sft\\.?\\s|\\sand\\s)\\s*")[0].trim();
-        return s.isEmpty() ? a.trim() : s;
     }
 
     // ---------------------------------------------------------------- http
@@ -195,6 +180,4 @@ final class LrcLib {
     }
 
     static boolean notBlank(String s) { return s != null && !s.trim().isEmpty(); }
-
-    static String norm(String s) { return s == null ? "" : s.trim().toLowerCase(Locale.ROOT); }
 }

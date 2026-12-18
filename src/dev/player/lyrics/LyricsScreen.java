@@ -65,7 +65,10 @@ public class LyricsScreen extends FrameLayout {
     private final TextView msgTitle, msgBody, msgButton;
     private final LinearLayout header;
     private final TextView title, artist;
-    private final View close;
+    private final TextView timing, adjustment;
+    private final LinearLayout timingBar;
+    private String timingKey;
+    private int delayMs;
 
     private Song song;
     private int gen;
@@ -95,10 +98,14 @@ public class LyricsScreen extends FrameLayout {
         }
 
         lyrics = new LyricsView(c, new LyricsView.Clock() {
-            @Override public int position() { return source.position(); }
+            @Override public int position() { return source.position() - delayMs; }
             @Override public boolean playing() { return source.playing(); }
         }, new LyricsView.Listener() {
-            @Override public void onSeek(int ms) { source.seekTo(ms); }
+            @Override public void onSeek(int ms) {
+                int target = Math.max(0, ms + delayMs);
+                if (song != null && song.duration > 0) target = Math.min(song.duration, target);
+                source.seekTo(target);
+            }
             @Override public void onTextScale(float s) { Prefs.get(getContext()).edit().putFloat(PREF_TEXT_SCALE, s).apply(); }
         });
         lyrics.setTextScale(Prefs.decimal(c, PREF_TEXT_SCALE, 1f), false);
@@ -152,7 +159,6 @@ public class LyricsScreen extends FrameLayout {
         x.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), null, new GradientDrawable() {{ setShape(OVAL); setColor(0xFFFFFFFF); }}));
         x.setContentDescription("Close lyrics");
         x.setOnClickListener(v -> { if (this.onClose != null) this.onClose.run(); });
-        close = x;
         header.addView(x, new LinearLayout.LayoutParams(Ui.dpi(48), Ui.dpi(48)));
         LinearLayout names = new LinearLayout(c);
         names.setOrientation(LinearLayout.VERTICAL);
@@ -166,15 +172,63 @@ public class LyricsScreen extends FrameLayout {
         names.addView(artist);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, -2, 1);
         nlp.leftMargin = Ui.dpi(8);
-        nlp.rightMargin = Ui.dpi(56); // balance the close button so long titles stay clear of the edge
+        nlp.rightMargin = Ui.dpi(8);
         header.addView(names, nlp);
+        timing = control("Timing", v -> showTiming(timingBarVisible() ? GONE : VISIBLE));
+        timing.setVisibility(INVISIBLE);
+        header.addView(timing, new LinearLayout.LayoutParams(-2, Ui.dpi(48)));
         addView(header, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        timingBar = new LinearLayout(c);
+        timingBar.setGravity(Gravity.CENTER);
+        timingBar.setVisibility(GONE);
+        timingBar.addView(control("Earlier", v -> adjust(delayMs - 100)));
+        adjustment = text(c, 15, Ui.TEXT_PRIMARY, true);
+        adjustment.setGravity(Gravity.CENTER);
+        timingBar.addView(adjustment, new LinearLayout.LayoutParams(Ui.dpi(80), -2));
+        timingBar.addView(control("Later", v -> adjust(delayMs + 100)));
+        timingBar.addView(control("Reset", v -> adjust(0)));
+        addView(timingBar, new FrameLayout.LayoutParams(-1, Ui.dpi(48), Gravity.TOP));
 
         setOnApplyWindowInsetsListener((v, in) -> {
             applyInsets(in);
             return in;
         });
         applyPadding();
+    }
+
+    private TextView control(String label, OnClickListener click) {
+        TextView button = text(getContext(), 15, Ui.TEXT_PRIMARY, true);
+        button.setText(label);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(Ui.dpi(12), 0, Ui.dpi(12), 0);
+        button.setMinHeight(Ui.dpi(48));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Ui.RIPPLE), null, null));
+        button.setOnClickListener(click);
+        return button;
+    }
+
+    private boolean timingBarVisible() { return timingBar.getVisibility() == VISIBLE; }
+
+    private void showTiming(int visibility) {
+        timingBar.setVisibility(visibility);
+        timing.setText(visibility == VISIBLE ? "Done" : "Timing");
+        applyPadding();
+    }
+
+    private void adjust(int ms) {
+        if (song == null) return;
+        delayMs = Math.max(-30000, Math.min(30000, ms));
+        var edit = getContext().getSharedPreferences("lyrics_timing", Context.MODE_PRIVATE).edit();
+        if (delayMs == 0) edit.remove(timingKey);
+        else edit.putInt(timingKey, delayMs);
+        edit.apply();
+        updateTiming();
+    }
+
+    private void updateTiming() {
+        adjustment.setText(delayMs == 0 ? "0.0 s" : String.format(java.util.Locale.ROOT, "%+.1f s", delayMs / 1000f));
+        lyrics.timingChanged();
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -208,6 +262,9 @@ public class LyricsScreen extends FrameLayout {
         int side = Ui.dpi(28);
         header.setPadding(Ui.dpi(8), statusTop + Ui.dpi(6), Ui.dpi(8), Ui.dpi(6));
         int headerH = statusTop + Ui.dpi(6 + 48 + 6);
+        ((FrameLayout.LayoutParams) timingBar.getLayoutParams()).topMargin = headerH;
+        timingBar.requestLayout();
+        if (timingBarVisible()) headerH += Ui.dpi(48);
         lyrics.setPadding(side, headerH, side, navBottom + Ui.dpi(8));
         shimmer.setPadding(side, headerH + Ui.dpi(120), side, navBottom);
         ((FrameLayout.LayoutParams) message.getLayoutParams()).bottomMargin = Ui.dpi(48);
@@ -220,6 +277,8 @@ public class LyricsScreen extends FrameLayout {
         Song s = source.current();
         if (s != null && song != null && s.id == song.id && s.path.equals(song.path)) { load(false); return; }
         song = s;
+        showTiming(GONE);
+        timing.setVisibility(INVISIBLE);
         gen++;
         removeCallbacks(showLoading);
         if (s == null) {
@@ -230,6 +289,9 @@ public class LyricsScreen extends FrameLayout {
             showMessage(Icons.SONG, "Nothing playing", "Play a song to see its lyrics.", null, null);
             return;
         }
+        timingKey = s.sharedKey(getContext());
+        delayMs = getContext().getSharedPreferences("lyrics_timing", Context.MODE_PRIVATE).getInt(timingKey, 0);
+        updateTiming();
         title.setText(s.title);
         artist.setText(s.artist);
         if (blur != null) ArtLoader.get(getContext()).load(s, BG_ART_PX, b -> { if (song == s) blur.setArt(s.id, b, false); });
@@ -256,6 +318,7 @@ public class LyricsScreen extends FrameLayout {
         boolean onlineOn = Prefs.bool(getContext(), Prefs.LYRICS_ONLINE, true);
         switch (r.status) {
             case Lyrics.FOUND:
+                timing.setVisibility(VISIBLE);
                 message.setVisibility(GONE);
                 lyrics.setDoc(r.doc, footer(r.source), song.duration);
                 lyrics.setTranslationY(Ui.dp(24));
@@ -294,6 +357,8 @@ public class LyricsScreen extends FrameLayout {
         removeCallbacks(showLoading);
         fadeOut(shimmer);
         fadeOut(lyrics);
+        timing.setVisibility(INVISIBLE);
+        showTiming(GONE);
         msgIcon.setImageDrawable(Icons.make(getContext(), icon, 0x99FFFFFF, 44));
         msgTitle.setText(t);
         msgBody.setVisibility(body.isEmpty() ? GONE : VISIBLE);

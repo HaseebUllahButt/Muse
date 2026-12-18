@@ -14,10 +14,10 @@ javac -nowarn --release 17 -d "$OUT" \
   tests/dev/player/huddle/core/StreamingTest.java \
   src/dev/player/updates/Release.java tests/dev/player/updates/ReleaseTest.java \
   src/dev/player/tags/{Tags,Bin,Id3,Vorbis,Mp4,Mpeg,Mp3Seek,Riff,TagParser}.java \
-  src/dev/player/lyrics/{LyricsDoc,LrcParser}.java \
+  src/dev/player/lyrics/{LyricsDoc,LrcParser,LyricsFile,LyricsCache,LyricsMatch}.java \
   src/dev/player/library/SongName.java tests/dev/player/library/SongNameTest.java \
   src/dev/player/library/SharedSender.java tests/dev/player/library/SharedSenderTest.java \
-  tests/dev/player/tags/TagParserTest.java tests/dev/player/lyrics/LrcParserTest.java
+  tests/dev/player/tags/TagParserTest.java tests/dev/player/lyrics/{LrcParserTest,LyricsStorageTest,LyricsMatchTest}.java
 java -cp "$OUT" dev.player.huddle.ReconnectTest
 java -cp "$OUT" dev.player.huddle.NetTest
 java -cp "$OUT" dev.player.huddle.core.RouteTest
@@ -30,5 +30,7 @@ java -cp "$OUT" dev.player.updates.ReleaseTest
 java -cp "$OUT" dev.player.library.SongNameTest
 java -cp "$OUT" dev.player.library.SharedSenderTest
 echo "== LrcParserTest"; java -cp "$OUT" dev.player.lyrics.LrcParserTest
+java -cp "$OUT" dev.player.lyrics.LyricsStorageTest
+java -cp "$OUT" dev.player.lyrics.LyricsMatchTest
 echo "== TagParserTest"; java -cp "$OUT" dev.player.tags.TagParserTest
 rm -rf "$OUT"

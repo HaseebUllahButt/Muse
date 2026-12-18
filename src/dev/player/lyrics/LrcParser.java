@@ -116,12 +116,13 @@ public final class LrcParser {
             out.add(new LyricsDoc.Line(time, text, t.starts, wt));
             ends[out.size() - 1] = t.end < 0 ? -1 : (int) Math.max(0, t.end - offset);
         }
-        // Drop a trailing gap and compute line ends.
-        while (!out.isEmpty() && out.get(out.size() - 1).isGap()) out.remove(out.size() - 1);
+        // Hide the trailing gap but keep its cue so the last word stops before the outro.
+        int lastEnd = Integer.MAX_VALUE;
+        if (!out.isEmpty() && out.get(out.size() - 1).isGap()) lastEnd = out.remove(out.size() - 1).time;
         if (out.isEmpty()) return null;
         for (int i = 0; i < out.size(); i++) {
             LyricsDoc.Line l = out.get(i);
-            int next = i + 1 < out.size() ? out.get(i + 1).time : Integer.MAX_VALUE;
+            int next = i + 1 < out.size() ? out.get(i + 1).time : lastEnd;
             l.end = ends[i] > l.time ? Math.min(ends[i], next) : next;
         }
         return new LyricsDoc(true, out);
@@ -143,7 +144,7 @@ public final class LrcParser {
 
     // ---------------------------------------------------------------- pieces
 
-    /** Parses "mm:ss", "mm:ss.xx", "mm:ss.xxx", "mm:ss:xx" or "h:mm:ss.xx". Returns ms or -1. */
+    /** Parses "mm:ss", fractions after a dot or colon, and "h:mm:ss.xx". Returns ms or -1. */
     static int time(String tag) {
         int n = tag.length();
         if (n < 3 || n > 14) return -1;
@@ -162,7 +163,7 @@ public final class LrcParser {
             }
             if (digits == 0) return -1;
             if (count >= 4) return -1;
-            if (frac) fracDigits = digits;
+            fracDigits = digits;
             parts[count++] = cur;
             cur = 0;
             digits = 0;
@@ -183,9 +184,9 @@ public final class LrcParser {
             if (parts[1] > 59) return -1;
             ms = parts[0] * 60000 + parts[1] * 1000;
         } else if (count == 3) {
-            // mm:ss:xx (centiseconds), a common variant
-            if (parts[1] > 59) return -1;
-            ms = parts[0] * 60000 + parts[1] * 1000 + parts[2] * 10;
+            // mm:ss:xx uses centiseconds, mm:ss:xxx uses milliseconds.
+            if (parts[1] > 59 || fracDigits > 3) return -1;
+            ms = parts[0] * 60000 + parts[1] * 1000 + parts[2] * (fracDigits == 3 ? 1 : 10);
         } else {
             return -1;
         }

@@ -87,9 +87,6 @@ final class LyricsView extends View {
     private boolean user, touching, scaling;
     private long userUntil;
     private float userBlend;
-    // Smoothed position.
-    private int lastRp = -1;
-    private long lastRpAt;
     private int seekMs = -1;
     private long seekUntil;
     private long lastFrame;
@@ -171,7 +168,7 @@ final class LyricsView extends View {
         userBlend = 0;
         animStart = -1;
         seekMs = -1;
-        lastRp = flashIdx = -1;
+        flashIdx = -1;
         scroller.forceFinished(true);
         if (doc != null) {
             List<LyricsDoc.Line> ls = doc.lines;
@@ -301,13 +298,15 @@ final class LyricsView extends View {
 
     // ---------------------------------------------------------------- time
 
+    void timingChanged() {
+        seekMs = -1;
+        invalidate();
+    }
+
     private int position() {
-        int rp = clock.position();
-        long now = SystemClock.uptimeMillis();
-        if (rp != lastRp) { lastRp = rp; lastRpAt = now; }
-        int pos = clock.playing() ? lastRp + (int) Math.min(now - lastRpAt, 300) : rp;
+        int pos = clock.position();
         if (seekMs >= 0) {
-            if (now < seekUntil && pos < seekMs - 50) pos = seekMs;
+            if (SystemClock.uptimeMillis() < seekUntil && pos < seekMs - 50) pos = seekMs;
             else seekMs = -1;
         }
         return pos;
