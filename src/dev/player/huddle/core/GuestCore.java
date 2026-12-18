@@ -349,6 +349,8 @@ public final class GuestCore implements Conn.Handler {
         private final Conn owner = conn;
         private volatile boolean cancelled;
         private volatile Link active;
+        private boolean failedLink;
+        public boolean failedLink() { return failedLink; }
 
         private Download(String key) { this.key = key; }
 
@@ -386,7 +388,11 @@ public final class GuestCore implements Conn.Handler {
                 }, this::cancelled);
             } catch (IOException e) {
                 if (cancelled()) return false;
-                if (!retry) { System.err.println("huddle fetch: " + e); return false; }
+                if (!retry) {
+                    failedLink = true;
+                    System.err.println("huddle fetch: " + e);
+                    return false;
+                }
                 Diag.log("transfer", "retry on Wi-Fi " + e.getClass().getSimpleName());
                 retry = false;
                 System.err.println("huddle fetch: retrying on Wi-Fi after " + e.getClass().getSimpleName());

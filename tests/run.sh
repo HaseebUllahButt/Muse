@@ -8,6 +8,7 @@ javac -nowarn --release 17 -d "$OUT" \
   src/dev/player/huddle/core/*.java tests/dev/player/huddle/ReconnectTest.java \
   src/dev/player/huddle/Net.java tests/dev/player/huddle/NetTest.java \
   tests/dev/player/huddle/core/RouteTest.java \
+  tests/dev/player/huddle/core/{TransferHealthTest,ClockHealthTest}.java \
   tests/dev/player/huddle/core/JoinRaceTest.java \
   tests/dev/player/huddle/core/LogTest.java \
   tests/dev/player/huddle/core/StreamingTest.java \
@@ -20,6 +21,8 @@ javac -nowarn --release 17 -d "$OUT" \
 java -cp "$OUT" dev.player.huddle.ReconnectTest
 java -cp "$OUT" dev.player.huddle.NetTest
 java -cp "$OUT" dev.player.huddle.core.RouteTest
+java -cp "$OUT" dev.player.huddle.core.TransferHealthTest
+java -cp "$OUT" dev.player.huddle.core.ClockHealthTest
 java -cp "$OUT" dev.player.huddle.core.JoinRaceTest
 java -cp "$OUT" dev.player.huddle.core.LogTest
 java -cp "$OUT" dev.player.huddle.core.StreamingTest
