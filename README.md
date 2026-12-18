@@ -89,7 +89,9 @@ Song transfers and voice use mobile data when you connect through a mobile netwo
 
 Press and hold the microphone in Huddle or on the player. If Android asks for microphone
 access, allow it and hold the button again. Everyone with voice support hears you.
-The music gets quieter while anyone talks. Release the button to stop sending your voice.
+Your music gets quieter when the microphone starts. Other phones wait for 60 milliseconds
+of audible voice before lowering their music. A short gap keeps the volume steady.
+Release the button to stop sending your voice.
 The music returns to its previous volume after the last person stops.
 Muse sends voice through the host over the encrypted Huddle connections. It does not save voice clips.
 

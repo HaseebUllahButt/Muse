@@ -41,6 +41,7 @@ final class Talk {
     private Object room;
     private volatile VoiceMix mix;
     private String remote = "";
+    private boolean remoteAudible;
     // What each speaker's link looks like (longest gap between frames), kept from one talk to the next.
     private final Map<Integer, Integer> gaps = new ConcurrentHashMap<>();
 
@@ -56,7 +57,7 @@ final class Talk {
     String speaker() { return remote; }
 
     private void update() {
-        player.dimForVoice(held() || !remote.isEmpty());
+        player.dimForVoice(live() || remoteAudible);
         changed.run();
     }
 
@@ -86,6 +87,7 @@ final class Talk {
         live = false;
         mix = null;
         remote = "";
+        remoteAudible = false;
         gaps.clear();
         player.dimForVoice(false);
     }
@@ -129,7 +131,7 @@ final class Talk {
                     main.post(() -> {
                         if (press != token) return;
                         live = true;
-                        changed.run();
+                        update();
                     });
                 }
                 level.apply(frame);
@@ -185,6 +187,7 @@ final class Talk {
         AudioTrack track = null;
         long started = SystemClock.elapsedRealtime();
         String previous = "";
+        boolean dimmed = false;
         try {
             if (mix != session) return;
             int channel = AudioFormat.CHANNEL_OUT_MONO, format = AudioFormat.ENCODING_PCM_16BIT;
@@ -209,11 +212,14 @@ final class Talk {
             while (mix == session) {
                 String name = next(session, frame);
                 if (name == null) break;
-                if (!name.equals(previous)) {
+                boolean audible = session.shouldDim();
+                if (!name.equals(previous) || audible != dimmed) {
                     previous = name;
+                    dimmed = audible;
                     main.post(() -> {
                         if (mix != session) return;
                         remote = name;
+                        remoteAudible = audible;
                         update();
                     });
                 }
@@ -232,6 +238,7 @@ final class Talk {
             main.post(() -> {
                 if (mix != null || remote.isEmpty()) return;
                 remote = "";
+                remoteAudible = false;
                 update();
             });
         }

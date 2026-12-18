@@ -21,6 +21,9 @@ public final class VoiceMix {
     /** A speaker that sends voiceEnd is kept this long through a silent link. */
     static final int HOLD = 2500;
     private static final int FRAME_MS = 1000 * Voice.SAMPLES / Voice.RATE;
+    private static final int START_FRAMES = 60 / FRAME_MS;
+    // Quiet input can still be amplified by 1.5 on the sending phone.
+    private static final double MIN_LEVEL = VoiceGain.QUIET * 1.5;
     private final int prebuffer, trim, capacity, timeout, drain;
     private final Map<Integer, Integer> gaps;
     public VoiceMix() { this(false); }
@@ -44,6 +47,16 @@ public final class VoiceMix {
         int gap;                 // longest recent wait between two frames, in ms
         int run;                 // frames that came in at once, the size of the current burst
         boolean flowing, ended, ends;
+        int audible;
+
+        // Count frames actually played, never queued or discarded frames. Once speech
+        // starts, keep one level through gaps until this speaker finishes or expires.
+        void listen(short[] frame) {
+            if (audible == START_FRAMES) return;
+            long energy = 0;
+            if (frame != null) for (short sample : frame) energy += sample * sample;
+            audible = energy >= Voice.SAMPLES * MIN_LEVEL * MIN_LEVEL ? audible + 1 : 0;
+        }
     }
     private final LinkedHashMap<Integer, Talker> active = new LinkedHashMap<>();
     private final int[] sum = new int[Voice.SAMPLES];
@@ -106,10 +119,11 @@ public final class VoiceMix {
             int extra = extra(t);
             if (!t.flowing && (t.frames.size() >= prebuffer + extra
                     || !t.frames.isEmpty() && nowMs - t.last > Math.max(drain, t.gap + 20))) t.flowing = true;
-            if (!t.flowing) continue;
+            if (!t.flowing) { t.listen(null); continue; }
             // On a bursty link the queue swings by one burst; trim only above that.
             if (t.frames.size() > trim + 2 * extra) { t.frames.removeFirst(); dropped++; }
             short[] frame = t.frames.pollFirst();
+            t.listen(frame);
             if (frame == null) { t.flowing = false; underruns++; continue; }
             frames++;
             for (int i = 0; i < sum.length; i++) sum[i] += frame[i];
@@ -117,6 +131,11 @@ public final class VoiceMix {
         for (int i = 0; i < sum.length; i++) out[i] = (short) Math.max(-32768, Math.min(32767, sum[i]));
         String first = active.values().iterator().next().name;
         return active.size() == 1 ? first : first + " +" + (active.size() - 1);
+    }
+
+    public synchronized boolean shouldDim() {
+        for (Talker t : active.values()) if (t.audible == START_FRAMES) return true;
+        return false;
     }
 
     /** Counts for the log: frames played, gaps waited for, frames dropped to cut delay, longest link gap

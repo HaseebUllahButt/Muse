@@ -152,6 +152,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         while (mix.read(out, 1010) != null && out[0] != 0) queued++;
         if (queued > 7) throw new AssertionError("A late burst kept a long delay: " + queued);
         checkBurstyTalk(a);
+        checkVoiceVolume(decoded);
         dev.player.huddle.core.VoiceGain level = new dev.player.huddle.core.VoiceGain();
         short[] quiet = new short[Voice.SAMPLES], loud = new short[Voice.SAMPLES], hiss = new short[Voice.SAMPLES];
         for (int round = 0; round < 60; round++) {
@@ -213,31 +214,68 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         } finally { host.close(); }
     }
 
+    private static void checkVoiceVolume(short[] speech) {
+        VoiceMix mix = new VoiceMix();
+        short[] out = new short[Voice.SAMPLES], quiet = new short[Voice.SAMPLES];
+        java.util.Arrays.fill(quiet, (short) 100);
+        // A single packet can keep a speaker listed for 2.5 seconds without a release.
+        for (int burst = 0; burst < 21; burst++) {
+            long now = burst * 3200L;
+            mix.offer(1, "A", speech, now, true);
+            for (int ms = 0; ms <= 2600; ms += 20) {
+                mix.read(out, now + ms);
+                if (mix.shouldDim()) throw new AssertionError("Isolated packet lowered music");
+            }
+        }
+        // A quiet open mic must neither start dimming nor keep another person's fade active.
+        for (int i = 0; i < 35; i++) {
+            long now = 70000 + i * 20L;
+            mix.offer(2, "B", quiet, now, true);
+            if (i >= 10 && i < 15) mix.offer(3, "C", speech, now, true);
+            if (i == 30) mix.end(3);
+            mix.read(out, now);
+            if (mix.shouldDim() != (i >= 13 && i < 30))
+                throw new AssertionError("Wrong music level at frame " + i);
+        }
+        for (int i = 0; i < 5; i++) {
+            mix.offer(2, "B", speech, 71000 + i * 20L, true);
+            mix.read(out, 71000 + i * 20L);
+        }
+        mix.read(out, 71200);
+        if (!mix.shouldDim()) throw new AssertionError("Speech did not lower music");
+        mix.read(out, 74000);
+        if (mix.shouldDim()) throw new AssertionError("Lost speaker kept music quiet");
+    }
+
     // A host that shares its radio between two channels delivers 20 frames at once every 400 ms.
     // Measured on an Infinix X695: the listener ended the talk at every gap and showed it again.
     private static void checkBurstyTalk(short[] a) {
         java.util.Map<Integer, Integer> gaps = new java.util.HashMap<>();
         short[] out = new short[Voice.SAMPLES];
         VoiceMix first = new VoiceMix(false, gaps);
-        int changes = 0, silent = 0;
+        int changes = 0, silent = 0, fades = 0;
+        boolean dimmed = false;
         String shown = "";
         long now = 0;
         for (int burst = 0; burst < 8; burst++) {
             for (int i = 0; i < 20; i++) first.offer(5, "S", a, now, true);
             for (int i = 0; i < 20; i++, now += 20) {
                 String name = first.read(out, now);
+                if (first.shouldDim() != dimmed) { fades++; dimmed = first.shouldDim(); }
                 if (name == null) name = "";
                 if (!name.equals(shown)) { changes++; shown = name; }
                 if (burst >= 3 && out[0] == 0) silent++;
             }
         }
         if (changes != 1) throw new AssertionError("Talk label flickered on a bursty link: " + changes);
+        if (fades != 1) throw new AssertionError("Music changed level " + fades + " times during speech");
         if (silent > 0) throw new AssertionError("Speech still cut after learning the link: " + silent + " frames");
         // Letting go: the rest plays, then the talk ends at once, not after a timeout.
         first.end(5);
         int left = 0;
         while (first.read(out, now += 20) != null) left++;
         if (left == 0 || left > VoiceMix.MAX_WAIT + 1) throw new AssertionError("End did not finish the talk: " + left);
+        if (first.shouldDim()) throw new AssertionError("Music stayed quiet after release");
         // The next talk already knows the link and plays smoothly from its second burst.
         VoiceMix next = new VoiceMix(false, gaps);
         silent = 0;
