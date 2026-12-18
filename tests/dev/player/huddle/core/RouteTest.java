@@ -16,6 +16,8 @@ import static dev.player.huddle.core.RouteRace.Path.*;
 /** Real encrypted sockets with simulated radio properties. */
 public final class RouteTest implements HostCore.Events, GuestCore.Events {
     private final CountDownLatch joined = new CountDownLatch(1);
+    private final CountDownLatch wifiVolume = new CountDownLatch(1);
+    private final RoomVolume level = new RoomVolume(6, 15, -23.5f);
     private final LinkedBlockingQueue<Msg> offers = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<String> tracks = new LinkedBlockingQueue<>();
     private HostCore host;
@@ -95,6 +97,9 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
     public void onNext(TrackInfo t) {}
     public void onState(String k, boolean playing, long pos, long at) {}
     public void onMembers(List<String> names, int self) {}
+    public void onVolumeGroups(List<VolumeGroups.Group> groups) {
+        if (member.lan && groups.size() == 1 && groups.get(0).level().equals(level)) wifiVolume.countDown();
+    }
     public void onHotspot(GuestCore guest, Msg offer) { offers.add(offer); }
     public void onInternet(Msg offer) { offers.add(offer); }
     public void onFallback(GuestCore guest) { offers.add(new Msg("fallback")); }
@@ -112,6 +117,7 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
 
     private void upgrades() throws Exception {
         host = new HostCore("Host", "session", (k, w) -> null, this);
+        host.volumes.add("Main", level);
         GuestCore guest = new GuestCore("Guest", 0, () -> pair(false), this);
         try {
             guest.connect("Guest", "listener", 0);
@@ -134,6 +140,8 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
             check(reply().type.equals("fallback") && guest.internet(), "Restore working internet");
             guest.requestRoutes(4);
             check(guest.upgrade(local, reply().str("ticket"), true), "Promote to shared Wi-Fi");
+            // The upgrade reply arrives before the host switches links and sends the room settings.
+            check(wifiVolume.await(3, TimeUnit.SECONDS), "Shared volume after Wi-Fi upgrade");
             check(host.members.size() == 1 && host.members.get(0) == member && member.lan, "Keep one listener");
             List<Link> links = DirectChannel.listeners(host);
             check(DirectChannel.sharedOnly(links, loopback), "Match the local socket to Wi-Fi");

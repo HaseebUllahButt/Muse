@@ -128,18 +128,24 @@ Turn it off to let more people find and join the session.
 
 ### Share volume in groups
 
-1. Tap **Share** as the host. The Main group starts at your current media volume.
+Open **Huddle settings** and tap **Volume groups** while hosting or listening.
+
+1. Tap **Share my current volume** as the host to start the Main group.
 2. Tap **New group** to add a separate slider for another group, such as Patio.
-3. Tap **Choose** as a guest. Check the level and who controls it before you tap **Join**.
+3. Check the level and who controls it before you tap **Join** as a guest.
 4. Tap **Switch** to change groups or **Leave** to keep your current volume and listen independently.
 
-The host can open **Manage** and tap **Give control** to pick a guest in that group.
+The host can tap **Give control** to pick a guest in that group.
 The guest gets that group's slider. The host can tap **Take back control** at any time.
 Control returns to the host when that guest leaves the group.
-Each guest starts with independent volume. A guest's volume buttons stop matching.
-The host's volume buttons adjust the group the host follows and controls.
+Only the group slider changes the shared level. Each phone starts with independent volume.
+Use your volume buttons to lower or mute your phone without leaving the group.
+Tap **Match group again** to remove your personal limit.
 
-Muse uses the nearest volume step on each phone. Different speakers can still sound louder or quieter.
+On Android 9 and later, Muse uses the volume levels Android reports for each audio output.
+It turns the music down between steps to match the group's target in decibels (dB).
+If either phone lacks this information, Muse uses the nearest volume percentage.
+The dB number shows the change from full volume. Different speakers and headphones can still sound louder or quieter.
 
 ## Save shared music
 

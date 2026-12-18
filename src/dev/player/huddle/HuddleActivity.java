@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -27,6 +28,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.RoomVolume;
 import dev.player.huddle.core.VolumeGroups;
 import dev.player.huddle.core.VolumeGroups.Group;
 import dev.player.library.Folder;
@@ -193,6 +195,15 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         else maybeAskBattery();
     }
 
+    private boolean atVolumeLimit(int key) {
+        return key == KeyEvent.KEYCODE_VOLUME_UP && huddle != null && huddle.volume != null
+                && huddle.volume.atGroupLimit();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        return atVolumeLimit(event.getKeyCode()) || super.dispatchKeyEvent(event);
+    }
+
     @Override public void onBackPressed() { backToPlayer(); }
 
     @Override protected void onDestroy() {
@@ -298,7 +309,6 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
         if (volumeControls != null) {
             volumeControls.refresh();
-            if (volumeControls.dragging) return;
         }
         String sig = signature();
         if (scrubbing && timeline != null && huddle.sessionSong() == timeline.getTag()) return;
@@ -828,20 +838,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         TextView info = text("Anyone here can play a song for everyone.", 13, GREY, false);
         info.setGravity(Gravity.CENTER);
         body.addView(info, matchWrap(0, 0, 0, 24));
-        if (huddle.volume != null) {
-            if (volumeControls == null) volumeControls = new VolumeControls(huddle.volume);
-            body.addView(volumeControls.panel, matchWrap(0, 0, 0, 16));
-        }
     }
 
-    /** Keep one compact row in the room. The full set of controls opens on demand. */
+    /** Only opened from Huddle settings. */
     private final class VolumeControls {
         final HuddleVolume volume;
-        final LinearLayout panel = card(CARD);
-        final TextView title = text("", 16, WHITE, true);
-        final TextView detail = text("", 14, GREY, false);
-        final TextView action = pill("", WHITE, background);
-        final SeekBar quick;
         final LinearLayout list = new LinearLayout(HuddleActivity.this);
         AlertDialog sheet, prompt;
         boolean dragging;
@@ -851,26 +852,18 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         VolumeControls(HuddleVolume volume) {
             this.volume = volume;
-            LinearLayout header = row();
-            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-            action.setMinHeight(px(44));
-            action.setGravity(Gravity.CENTER);
-            header.addView(action, wrap(8, 0, 0, 0));
-            panel.addView(header);
-            panel.addView(detail, matchWrap(0, 6, 0, 0));
-            quick = slider(0, title);
-            panel.addView(quick, matchWrap(0, 4, 0, 0, px(48)));
-            tap(header, this::open);
-            tap(action, this::open);
             list.setOrientation(LinearLayout.VERTICAL);
-            refresh();
         }
 
         int selection() { return volume.selected() == null ? 0 : volume.selected().id(); }
 
-        String label(Group group) { return group.name() + " · " + group.level().onScale(100) + "%"; }
+        String label(String name, RoomVolume level) {
+            if (level.step() == 0) return name + " · Muted";
+            String db = level.hasDb() ? String.format(java.util.Locale.getDefault(), "  (%.1f dB)", level.db()) : "";
+            return name + " · " + level.onScale(100) + "%" + db;
+        }
 
-        SeekBar slider(int groupId, TextView caption) {
+        SeekBar slider(Group group, TextView caption) {
             SeekBar bar = new SeekBar(HuddleActivity.this);
             bar.setProgressTintList(ColorStateList.valueOf(WHITE));
             bar.setThumbTintList(ColorStateList.valueOf(WHITE));
@@ -878,12 +871,9 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 public void onProgressChanged(SeekBar bar, int step, boolean user) {
                     if (!user || volume != huddle.volume) return;
-                    int id = groupId == 0 ? selection() : groupId;
-                    for (Group g : volume.groups()) if (g.id() == id) {
-                        caption.setText(g.name() + " · " + Math.round(step * 100f / bar.getMax()) + "%");
-                        volume.slide(id, step);
-                        break;
-                    }
+                    RoomVolume proposed = volume.level(step);
+                    caption.setText(label(group.name(), proposed));
+                    volume.slide(group.id(), proposed);
                     if (!dragging) refresh();
                 }
                 public void onStartTrackingTouch(SeekBar bar) { dragging = true; }
@@ -894,60 +884,39 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         void position(SeekBar bar, Group g) {
             bar.setContentDescription(g.name() + " volume");
-            bar.setMax(volume.steps(g.id()));
-            bar.setProgress(g.level().onScale(bar.getMax()));
+            bar.setMax(volume.steps());
+            bar.setProgress(volume.sliderStep(g));
         }
 
         void refresh() {
-            if (dragging) return;
-            boolean empty = volume.groups().isEmpty();
-            panel.setVisibility(volume.hosting() || !empty ? View.VISIBLE : View.GONE);
-            if (empty) close();
+            if (sheet == null || dragging) return;
             if (drawn == volume.groups() && drawnSelection == selection() && volume.note().equals(drawnNote)) return;
             drawn = volume.groups();
             drawnSelection = selection();
             drawnNote = volume.note();
-            Group mine = volume.selected();
-            title.setText(mine == null ? "Shared volume" : label(mine));
-            action.setText(empty ? "Share" : volume.hosting() ? "Manage" : mine == null ? "Choose" : "Groups");
-            String hint = drawnNote;
-            if (hint.isEmpty()) {
-                if (empty) hint = "Start at your current volume. Guests choose whether to match.";
-                else if (mine == null) hint = "Your volume is independent. Join a group to match it.";
-                else if (mine.control()) hint = "You control this group.";
-                else hint = mine.controller() + " controls this group. Change your volume to leave it.";
-            }
-            detail.setText(hint);
-            boolean control = mine != null && mine.control();
-            quick.setVisibility(control ? View.VISIBLE : View.GONE);
-            if (control) position(quick, mine);
-            if (sheet != null) drawGroups();
+            drawGroups();
         }
 
         void open() {
             if (volume != huddle.volume || sheet != null) return;
-            if (volume.hosting() && volume.groups().isEmpty()) volume.create("Main");
-            refresh();
             LinearLayout pane = card(CARD);
             pane.addView(text("Volume groups", 21, WHITE, true));
             pane.addView(text(volume.hosting()
-                    ? "Each guest chooses a group. Give control to someone in that group or keep it yourself."
-                    : "Join one group to match its media volume. The host or their chosen listener can change it. Your volume buttons stop matching.",
+                    ? "Only a group’s slider changes its volume. Your buttons can lower or mute this phone."
+                    : "Join to follow the host or their chosen listener. Your buttons can lower or mute this phone.",
                     14, GREY, false), matchWrap(0, 6, 0, 12));
             ScrollView scroll = new ScrollView(HuddleActivity.this);
             scroll.addView(list);
             pane.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
-            if (volume.hosting()) {
-                TextView add = button("New group", false, this::createGroup);
-                pane.addView(add, matchWrap(0, 10, 0, 0));
-            }
+
             sheet = dialog().setView(pane).setPositiveButton("Done", null).create();
             sheet.setOnDismissListener(d -> {
                 scroll.removeView(list);
                 sheet = null;
+                if (volumeControls == this) volumeControls = null;
                 dragging = false;
             });
-            drawGroups();
+            refresh();
             sheet.show();
             android.view.Window w = sheet.getWindow();
             w.setGravity(Gravity.BOTTOM);
@@ -957,7 +926,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
 
         AlertDialog.Builder dialog() {
-            return new AlertDialog.Builder(HuddleActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+            return new AlertDialog.Builder(HuddleActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setOnKeyListener((d, key, e) -> atVolumeLimit(key));
         }
 
         void close() {
@@ -967,13 +937,22 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
         void drawGroups() {
             list.removeAllViews();
+            if (volume.groups().isEmpty()) {
+                if (volume.hosting()) {
+                    list.addView(button("Share my current volume", false, () -> {
+                        if (volume == huddle.volume) volume.create("Main");
+                        refresh();
+                    }));
+                } else list.addView(text("The host hasn’t shared a volume yet.", 14, GREY, false));
+                return;
+            }
             if (!volume.note().isEmpty()) list.addView(text(volume.note(), 14, WARN, false), matchWrap(0, 0, 0, 10));
             for (Group g : volume.groups()) {
                 boolean joined = g.id() == selection();
                 LinearLayout box = card(CARD2);
                 box.setPadding(px(14), px(10), px(14), px(12));
                 LinearLayout head = row();
-                TextView name = text(label(g), 16, WHITE, true);
+                TextView name = text(label(g.name(), g.level()), 16, WHITE, true);
                 head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
                 TextView join = pill(joined ? "Leave" : selection() == 0 ? "Join" : "Switch",
                         joined ? CARD : WHITE, joined ? WHITE : background);
@@ -993,8 +972,14 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 String names = g.listeners();
                 if (!names.isEmpty() || volume.hosting())
                     box.addView(text(names.isEmpty() ? "No listeners yet" : names, 13, GREY, false));
+                if (joined && volume.limited()) {
+                    box.addView(button("Match group again", false, () -> {
+                        if (volume == huddle.volume && selection() == g.id()) volume.join(g.id());
+                        refresh();
+                    }), matchWrap(0, 8, 0, 4));
+                }
                 if (control) {
-                    SeekBar bar = slider(g.id(), name);
+                    SeekBar bar = slider(g, name);
                     position(bar, g);
                     box.addView(bar, matchWrap(0, 2, 0, 0, px(48)));
                 }
@@ -1015,6 +1000,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 }
                 list.addView(box, matchWrap(0, 0, 0, 10));
             }
+            if (volume.hosting()) list.addView(button("New group", false, this::createGroup));
             if (volume.hosting() && volume.groups().size() > 1)
                 list.addView(button("Stop all volume sharing", true, () -> endGroup(null)));
         }
@@ -1712,6 +1698,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         timing = text("", 14, GREY, false);
         updateTiming();
         pane.addView(timing);
+        if (huddle.volume != null) pane.addView(button("Volume groups", false, () -> {
+            dialog.dismiss();
+            if (huddle.volume == null) return;
+            volumeControls = new VolumeControls(huddle.volume);
+            volumeControls.open();
+        }), matchWrap(0, 16, 0, 0));
         pane.addView(button("Send logs", false, () -> {
             dialog.dismiss();
             LogReports.send(this);

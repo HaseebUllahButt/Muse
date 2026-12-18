@@ -13,6 +13,7 @@ final class Latency {
     private volatile String cached;
     private volatile long cachedAt;
     private volatile int changes;
+    private int outputType;
 
     Latency(Context c) {
         audio = c.getSystemService(AudioManager.class);
@@ -39,15 +40,28 @@ final class Latency {
         AudioDeviceInfo routed = dev.player.playback.Player.get().speakerOutput();
         AudioDeviceInfo[] outs = routed == null ? audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 : new AudioDeviceInfo[] { routed };
+        outputType = routed == null ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER : routed.getType();
         String wired = null;
         for (AudioDeviceInfo d : outs) {
             int t = d.getType();
-            if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == 26 /* BLE headset */ || t == 27 /* BLE speaker */)
+            if (t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == 26 /* BLE headset */ || t == 27 /* BLE speaker */) {
+                outputType = t;
                 return "bt:" + d.getProductName();
+            }
             if (t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                    || t == AudioDeviceInfo.TYPE_USB_HEADSET) wired = "wired";
+                    || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                outputType = t;
+                wired = "wired";
+            }
         }
         return wired != null ? wired : "speaker";
+    }
+
+    int outputType() {
+        AudioDeviceInfo active = dev.player.playback.Player.get().speakerOutput();
+        if (active != null) return active.getType();
+        outputId();
+        return outputType;
     }
 
     /** Name to show for the current output. */

@@ -279,7 +279,7 @@ public final class GuestCore implements Conn.Handler {
     public void joinVolume(int id) { send(new Msg("volumeMatch").put("on", id != 0).put("group", id)); }
 
     public void setVolume(int id, RoomVolume level) {
-        send(new Msg("volumeSet").put("group", id).put("step", level.step()).put("max", level.max()));
+        send(new Msg("volumeSet").put("group", id).put("step", level.step()).put("max", level.max()).put("db", level.encodedDb()));
     }
 
     public void primed(long request, int leadMs) { send(new Msg("primed").put("id", request).put("lead", leadMs)); }

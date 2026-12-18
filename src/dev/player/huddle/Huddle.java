@@ -1029,6 +1029,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     /** Ends hosting or leaves the session. */
     public void leave() {
+        player.setHuddleTrim(1f);
         volume = null;
         if (role == IDLE) store.clear();
         talk.reset(null);
@@ -2347,6 +2348,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void onLeft(String why) {
             post(() -> {
                 if (role != JOINED && role != JOINING) return;
+                player.setHuddleTrim(1f);
                 volume = null;
                 talk.reset(null);
                 guest = null;

@@ -868,7 +868,18 @@ public final class Player implements Engine.Callback {
         voiceFade.start();
     }
 
-    private void applyVolume() { engine.setVolume(debugMute ? 0f : Math.min(voiceGain, ducked ? 0.2f : 1f)); }
+    private float huddleTrim = 1f;
+
+    /** Fine adjustment between two Android media volume steps. Independent of speech and focus fades. */
+    public void setHuddleTrim(float trim) {
+        if (huddleTrim == trim) return;
+        huddleTrim = trim;
+        applyVolume();
+    }
+
+    private void applyVolume() {
+        engine.setVolume(debugMute ? 0f : huddleTrim * Math.min(voiceGain, ducked ? 0.2f : 1f));
+    }
 
     // ---- Saving and restoring ----
 

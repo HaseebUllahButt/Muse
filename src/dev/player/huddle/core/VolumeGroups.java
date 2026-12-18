@@ -135,27 +135,33 @@ public final class VolumeGroups {
             return;
         }
         Msg msg = new Msg("volumeGroups").put("count", view.size());
+        // One extra field keeps all 16 groups within the message limit and the old rows readable.
+        StringBuilder gains = new StringBuilder();
         int i = 0;
         for (Group g : view) {
             RoomVolume v = g.level;
+            if (i > 0) gains.append(',');
+            gains.append(v.encodedDb());
             boolean control = groups.get(g.id).leader == m;
             msg.put("g" + i++, g.id + "\n" + v.step() + "\n" + v.max() + "\n" + control
                     + "\n" + g.name + "\n" + g.controller + "\n" + g.listeners);
         }
-        link.send(msg);
+        link.send(msg.put("db", gains));
     }
 
     static List<Group> read(Msg msg) {
         List<Group> result = new ArrayList<>();
         int count = msg.integer("count");
         if (count < 0 || count > LIMIT) return Collections.emptyList();
+        String[] gains = msg.str("db").split(",", LIMIT + 1);
         try {
             for (int i = 0; i < count; i++) {
                 String[] fields = msg.str("g" + i).split("\n", -1);
                 if (fields.length != 7 || fields[4].length() > 24 || fields[5].length() > 40
                         || fields[6].length() > 768) return Collections.emptyList();
                 int id = Integer.parseInt(fields[0]);
-                RoomVolume level = RoomVolume.read(new Msg("volume").put("step", fields[1]).put("max", fields[2]));
+                RoomVolume level = RoomVolume.read(new Msg("volume").put("step", fields[1]).put("max", fields[2])
+                        .put("db", gains.length == count ? gains[i] : ""));
                 if (id <= 0 || !level.shared()) return Collections.emptyList();
                 result.add(new Group(id, fields[4], level, fields[5], Boolean.parseBoolean(fields[3]), fields[6]));
             }

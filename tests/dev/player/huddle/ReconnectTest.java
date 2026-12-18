@@ -54,7 +54,17 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
     private void checkVolume() throws Exception {
         HostCore host = new HostCore("Host", "volume", (k, w) -> null, this);
         try {
-            RoomVolume quiet = new RoomVolume(4, 15), mute = new RoomVolume(0, 15), full = new RoomVolume(15, 15);
+            RoomVolume quiet = new RoomVolume(4, 15, -25.5f), mute = new RoomVolume(0, 15), full = new RoomVolume(15, 15, 0f);
+            // On a phone with different steps, match -25.5 dB by trimming its -24 dB step.
+            RoomVolume.Match match = quiet.match(10, i -> (i - 10) * 4);
+            double effective = (match.step() - 10) * 4 + 20 * Math.log10(match.trim());
+            if (!match.calibrated() || match.step() != 4 || Math.abs(effective - quiet.db()) > 0.001
+                    || full.match(10, i -> (i - 10) * 4).step() != 10 || mute.match(10, null).step() != 0)
+                throw new AssertionError("Volume curve");
+            if (quiet.match(25, null).step() != 7 || quiet.match(25, i -> Double.NaN).calibrated()
+                    || new RoomVolume(4, 15).match(25, i -> 0).calibrated()
+                    || full.match(10, i -> i - 15).trim() > 1f)
+                throw new AssertionError("Unsupported output must not amplify");
             int main = host.volumes.add("Main", quiet);
             GuestCore a = connect(host, null);
             expect("joined");
