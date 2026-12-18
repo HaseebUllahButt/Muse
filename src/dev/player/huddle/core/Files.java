@@ -189,38 +189,55 @@ public final class Files {
         Link l = null;
         long start = System.nanoTime(), done = 0;
         String route = "dial", outcome = "failed";
-        final AtomicLong lastByte = new AtomicLong();
+        final AtomicLong deadline = new AtomicLong();
         Thread watch = null;
         try {
             l = upload == null ? dialer.dial() : upload.link;
             route = l.route();
             Diag.log("transfer", "receive start " + route);
-            // Either phone may be encoding. Give it time before the first byte only.
+            // A stuck handshake cannot be a slow encoder. Match the TCP server's opening limit.
             boolean audio = OpusFile.audio(what);
-            lastByte.set(System.nanoTime() + (audio ? (OpusFile.PREPARE_MS - 30_000L) * 1_000_000L : 0));
-            // Watchdog: a link with no new bytes for 30 s is cut, so a retry can start (Bluetooth has no read timeout).
+            int stallMs = l.slow() ? 30_000 : audio ? 10_000 : 15_000;
+            long stallNs = TimeUnit.MILLISECONDS.toNanos(stallMs);
+            deadline.set(System.nanoTime() + stallNs);
             final Link wl = l;
             watch = new Thread(() -> {
                 while (!Thread.currentThread().isInterrupted()) {
                     try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
-                    if (System.nanoTime() - lastByte.get() > 30_000_000_000L) { wl.close(); return; }
+                    if (System.nanoTime() - deadline.get() >= 0) {
+                        Diag.log("transfer", "stalled " + wl.route());
+                        wl.abort();
+                        return;
+                    }
                 }
             }, "huddle-fetch-watch");
             watch.setDaemon(true);
             watch.start();
-            if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(audio ? OpusFile.PREPARE_MS : 15000);
+            if (l instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(stallMs);
             Conn c = upload == null ? new Conn(l, false) : upload;
             if (cancelled.getAsBoolean() || update && (!nearby(c) || busy())) return false;
-            if (upload == null) c.sendNow(new Msg("get").put("chunks", audio).put("key", key).put("what", what).put("tok", token));
+            if (upload == null && !c.sendNow(new Msg("get").put("chunks", audio)
+                    .put("key", key).put("what", what).put("tok", token))) throw new IOException("Link closed");
+            // Older senders prepare the entire song before replying. Streaming senders can
+            // also pause between the chunks header and the first encoded bytes.
+            if (audio) {
+                deadline.set(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(OpusFile.PREPARE_MS));
+                if (l instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(OpusFile.PREPARE_MS);
+            }
             Msg head = c.readOne();
             boolean chunks = audio && "chunks".equals(head.type);
             if (!chunks && !"file".equals(head.type)) { outcome = "missing"; return false; }
-            if (!chunks) {
-                lastByte.set(System.nanoTime());
-                if (l instanceof Link.Tcp) ((Link.Tcp) l).socket.setSoTimeout(15000);
+            if (chunks) {
+                // The encoder can pause even after it starts writing.
+                stallNs = TimeUnit.SECONDS.toNanos(30);
+            } else {
+                deadline.set(System.nanoTime() + stallNs);
+                if (l instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(stallMs);
             }
             long size = head.lng(chunks ? "estimate" : "size"), lastTell = 0;
             if (update && (size <= 0 || size > MAX_UPDATE || dest.getParentFile().getUsableSpace() < size * 2)) return false;
+            long reportBytes = l.slow() ? 8192 : Math.max(65536, size / 100);
+            long lastReport = System.nanoTime();
             if (("cover".equals(what) || "lyrics".equals(what) || "lrc".equals(what))
                     && (size <= 0 || size > (1 << 20))) return false;
             DataInputStream in = new DataInputStream(c.input());
@@ -240,8 +257,12 @@ public final class Files {
                     }
                     out.write(buf, 0, n);
                     done += n;
-                    lastByte.set(System.nanoTime());
-                    if (p != null && done - lastTell >= (l.slow() ? 8192 : Math.max(65536, size / 100))) {
+                    long now = System.nanoTime();
+                    deadline.set(now + stallNs);
+                    // Large songs can take many seconds per percent on a weak path.
+                    if (p != null && (chunks || done < size) && ((audio && lastTell == 0)
+                            || done - lastTell >= reportBytes || now - lastReport >= 1_000_000_000L)) {
+                        lastReport = now;
                         p.on(done, chunks ? Math.max(done + 1, size) : size);
                         lastTell = done;
                     }
