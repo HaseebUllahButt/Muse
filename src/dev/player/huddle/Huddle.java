@@ -81,7 +81,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
     HuddleVolume volume;
     final Discovery discovery;
     private final Hotspot hotspot;
-    private boolean testNoWifi, requestingHotspot, directUpgrade, upgrading;
+    private boolean testNoWifi, requestingHotspot, directUpgrade;
+    private volatile boolean upgrading;
     private volatile int upgradeAttempt;
     private TransferHealth.Routes routes = new TransferHealth.Routes();
     private final HashMap<GuestCore.Download, TransferHealth> speeds = new HashMap<>();
@@ -585,7 +586,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private Udp hostUdp, guestUdp;
     private String internetSecret;
-    private boolean checkingInternet;
+    private volatile boolean checkingInternet;
     private volatile List<String> hostCands = new ArrayList<>(), guestCands = new ArrayList<>();
 
     /** Host: opens the port other phones punch through to, and learns our internet address. */
@@ -2062,13 +2063,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 return;
             }
         }
+        GuestCore.Download song = recoveringSong;
         int attempt = upgradeAttempt, route = source.route();
         connections.execute(() -> {
             Diag.log("route", lan ? "trying shared Wi-Fi" : "trying Wi-Fi Direct");
-            boolean success = attempt == upgradeAttempt && source.upgrade(() -> {
-                if (attempt != upgradeAttempt) throw new java.io.IOException("Expired route offer");
-                return dialer.dial();
-            }, offer.str("ticket"), lan, route);
+            boolean success = source.upgrade(dialer, offer.str("ticket"), lan, route,
+                    () -> attempt == upgradeAttempt && upgrading
+                            && (song == null || !song.cancelled() && !song.audioReceived()));
             main.post(() -> {
                 if (attempt != upgradeAttempt || guest != source || !upgrading) {
                     if (success) source.restoreStandby(route + 1);
@@ -2254,7 +2255,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                         if (secret.length == 16 && !offer.str("ticket").isEmpty()) {
                             u.setSecret(secret);
                             InetSocketAddress peer = u.punch(addresses(Arrays.asList(offer.str("addresses").split(",", 9))), 1100);
-                            if (peer != null && attempt == upgradeAttempt) ok = source.upgrade(u.dialer(peer), offer.str("ticket"), false, route);
+                            if (peer != null) ok = source.upgrade(u.dialer(peer), offer.str("ticket"), false, route,
+                                    () -> attempt == upgradeAttempt && checkingInternet);
                         }
                     } catch (IllegalArgumentException | InterruptedException ignored) { }
                     boolean connected = ok;
@@ -2558,6 +2560,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     else if (wantNext != null && wantNext.key.equals(t.key)) ensure(wantNext, false);
                     return;
                 }
+                if (request == recoveringSong && !got && request.failedLink()) {
+                    recoveringSong = null;
+                    if (findingWifi()) return;
+                }
                 if (got) {
                     if (directUpgrade || (!g.usingHotspot() && lastDialer == null && discovery.directOwner(lastIp)))
                         routes.directWorked();
@@ -2653,7 +2659,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
             checkTransfer();
             if (haveState && System.nanoTime() - lastStateNs > 3_500_000_000L && guestWarming == 0) refreshTiming();
             follow();
-            main.postDelayed(this, inSync || (haveState && !guest.clock.canCorrect(System.nanoTime())) ? 250 : TICK_MS);    // check less often once in time: saves battery
+            boolean checkLess = inSync || (haveState && guest != null && !guest.clock.canCorrect(System.nanoTime()));
+            main.postDelayed(this, checkLess ? 250 : TICK_MS);
         }
     };
 

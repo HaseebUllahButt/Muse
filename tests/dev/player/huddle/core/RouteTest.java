@@ -226,7 +226,13 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
             check(!guest.upgrade(() -> { throw new AssertionError("Stale dial"); }, "", false, active),
                     "Skip an old upgrade after fallback");
             guest.requestRoutes(2);
-            check(guest.upgrade(wifi, reply().str("ticket")), "Retry Wi-Fi after fallback");
+            String ticket = reply().str("ticket");
+            var current = new java.util.concurrent.atomic.AtomicBoolean(true);
+            check(!guest.upgrade(() -> {
+                current.set(false);
+                return wifi.dial();
+            }, ticket, false, guest.route(), current::get) && guest.slow(), "Skip a late connection after a song change");
+            check(guest.upgrade(wifi, ticket), "Retry Wi-Fi after fallback");
             check(guest.fetch("song", OpusFile.NORMAL, dest.toFile(), null), "Recover reset song connection");
             check(attempts.get() == 2 && java.nio.file.Files.mismatch(song, dest) == -1, "One intact song");
             check(host.members.size() == 1, "No duplicate listeners");

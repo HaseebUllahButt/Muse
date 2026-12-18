@@ -163,15 +163,20 @@ public final class GuestCore implements Conn.Handler {
     }
 
     public boolean upgrade(Link.Dialer path, String ticket, boolean lan, int expectedRoute) {
-        if (!canUpgrade(expectedRoute)) return false;
+        return upgrade(path, ticket, lan, expectedRoute, () -> true);
+    }
+
+    public boolean upgrade(Link.Dialer path, String ticket, boolean lan, int expectedRoute,
+                           java.util.function.BooleanSupplier current) {
+        if (!current.getAsBoolean() || !canUpgrade(expectedRoute)) return false;
         Link link = null;
         try {
             link = path.dial();
-            if (!canUpgrade(expectedRoute)) return false;
+            if (!current.getAsBoolean() || !canUpgrade(expectedRoute)) return false;
             // Bound an unresponsive local handshake without setting a timeout on later file transfers.
             if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(3000);
             Conn fresh = new Conn(link, false);
-            if (!canUpgrade(expectedRoute)) return false;
+            if (!current.getAsBoolean() || !canUpgrade(expectedRoute)) return false;
             if (!fresh.sendNow(new Msg("upgrade").put("ticket", ticket).put("lan", lan))
                     || !"upgraded".equals(fresh.readOne().type)) {
                 Diag.log("route", link.route() + " upgrade refused");
@@ -179,7 +184,7 @@ public final class GuestCore implements Conn.Handler {
             }
             if (link instanceof Link.Tcp tcp) tcp.socket.setSoTimeout(0);
             synchronized (this) {
-                if (!canUpgrade(expectedRoute)) return false;
+                if (!current.getAsBoolean() || !canUpgrade(expectedRoute)) return false;
                 activeUpgrade = ticket;
                 Conn retired = standby;
                 standbyPath = local;
@@ -350,6 +355,8 @@ public final class GuestCore implements Conn.Handler {
         private volatile boolean cancelled;
         private volatile Link active;
         private boolean failedLink;
+        private volatile boolean audioReceived;
+        public boolean audioReceived() { return audioReceived; }
         public boolean failedLink() { return failedLink; }
 
         private Download(String key) { this.key = key; }
@@ -384,6 +391,7 @@ public final class GuestCore implements Conn.Handler {
             while (!cancelled()) try {
                 return Files.receiveOnce(null, path, token, key, what, dest, (done, total) -> {
                     owner.fileProgress();
+                    if (done == total && OpusFile.audio(what)) audioReceived = true;
                     if (p != null) p.on(done, total);
                 }, this::cancelled);
             } catch (IOException e) {
