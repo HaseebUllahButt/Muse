@@ -29,10 +29,14 @@ public final class Install extends BroadcastReceiver {
     static final int ID = 35421;
     private static final String MANUAL = "update_needs_confirmation";
 
+    static boolean needsConfirmation(Context c, String tag) {
+        return tag.equals(Prefs.get(c).getString(MANUAL, ""));
+    }
+
     static boolean enabled(Context c, String tag) {
         return Build.VERSION.SDK_INT >= 31 && Updates.automatic(c)
                 && Prefs.bool(c, Updates.INSTALL, false) && c.getPackageManager().canRequestPackageInstalls()
-                && !tag.equals(Prefs.get(c).getString(MANUAL, ""));
+                && !needsConfirmation(c, tag);
     }
 
     static void schedule(Context c, String tag) {

@@ -238,16 +238,16 @@ public final class Updates {
         });
     }
 
-    private static String notice(Context c, String tag) {
-        return ready(c, tag) ? tag + "-ready" : tag;
-    }
-
     private static boolean seen(Context c, String tag) {
         String last = Prefs.get(c).getString(SEEN, "");
-        return last.equals(tag + "-ready") || last.equals(notice(c, tag));
+        return last.equals(tag + "-ready") || last.equals(tag);
     }
 
     public static void opened(Activity a) {
+        // Some phones recreate Muse while the system permission page is open.
+        if (Prefs.get(a).contains(PENDING)) permissionResult(a, PERMISSION);
+        if (Prefs.bool(a, INSTALL, false) && !a.getPackageManager().canRequestPackageInstalls())
+            Prefs.get(a).edit().putBoolean(INSTALL, false).apply();
         schedule(a);
         if (TestMode.allowed(a) || !Prefs.bool(a, AUTO, true)) return;
         String tag = Prefs.get(a).getString(LATEST, "");
@@ -321,27 +321,51 @@ public final class Updates {
 
     private static void show(Activity a, String tag) {
         boolean downloaded = ready(a, tag);
-        Prefs.get(a).edit().putString(SEEN, notice(a, tag)).apply();
+        SharedPreferences prefs = Prefs.get(a);
+        prefs.edit().putString(SEEN, tag).apply();
         a.getSystemService(NotificationManager.class).cancel(ID);
         boolean permission = !TestMode.allowed(a) && !a.getPackageManager().canRequestPackageInstalls();
+        boolean canQueue = Build.VERSION.SDK_INT >= 31 && automatic(a) && !Install.needsConfirmation(a, tag);
+        boolean enabled = Install.enabled(a, tag);
+        String message = downloaded ? "Your update is ready." : "Muse will download the update from GitHub.";
+        if (canQueue) message += "\n\nMuse can download over Wi-Fi and update when your phone is idle. Music and Huddle keep playing.";
+        if (permission) message += "\n\nAllow installs from Muse in Android settings, then return here.";
         var dialog = new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
                 .setTitle("Muse " + tag.substring(1) + " is available")
-                .setMessage((downloaded ? "Your update is ready." : "Muse will download the update from GitHub.")
-                        + (permission ? " Allow installs from Muse on the next screen, then go back." : ""))
-                .setPositiveButton("Update", (d, w) -> install(a, tag))
+                .setMessage(message)
+                .setPositiveButton("Update now", (d, w) -> install(a, tag))
                 .setNeutralButton("What’s new", (d, w) -> open(a, Release.SITE + "/tag/" + tag))
                 .setNegativeButton("Later", null);
-        if (Build.VERSION.SDK_INT >= 31 && automatic(a) && !Prefs.get(a).contains(INSTALL)) {
+        if (canQueue && enabled) {
+            dialog.setNegativeButton("When idle", (d, w) -> queue(a));
+        } else if (canQueue) {
             android.widget.CheckBox auto = new android.widget.CheckBox(a);
-            auto.setText("Install future updates when Muse is idle");
-            auto.setChecked(true);
+            auto.setText("Install this and future updates when idle");
+            auto.setChecked(prefs.getBoolean(INSTALL, true));
             dialog.setView(auto);
-            dialog.setPositiveButton("Update", (d, w) -> {
-                Prefs.get(a).edit().putBoolean(INSTALL, auto.isChecked()).apply();
-                install(a, tag);
-            });
+            AlertDialog prompt = dialog.setPositiveButton(auto.isChecked() ? "When idle" : "Update now", (d, w) -> {
+                if (auto.isChecked()) queue(a);
+                else {
+                    prefs.edit().putBoolean(INSTALL, false).apply();
+                    install(a, tag);
+                }
+            }).show();
+            auto.setOnCheckedChangeListener((v, checked) ->
+                    prompt.getButton(AlertDialog.BUTTON_POSITIVE).setText(checked ? "When idle" : "Update now"));
+            return;
         }
         dialog.show();
+    }
+
+    public static void queue(Activity a) {
+        if (!a.getPackageManager().canRequestPackageInstalls()) {
+            requestPermission(a, "");
+            return;
+        }
+        Prefs.get(a).edit().putBoolean(INSTALL, true).apply();
+        schedule(a);
+        a.getSystemService(NotificationManager.class).cancel(ID);
+        Toast.makeText(a, "Muse will update when music and Huddle stop and your phone is idle.", Toast.LENGTH_LONG).show();
     }
 
     public static void requestPermission(Activity a, String tag) {
@@ -351,20 +375,21 @@ public final class Updates {
                     Uri.parse("package:" + a.getPackageName())), PERMISSION);
         } catch (android.content.ActivityNotFoundException e) {
             Prefs.get(a).edit().remove(PENDING).putBoolean(INSTALL, false).apply();
-            if (!tag.isEmpty()) open(a, Release.download(tag));
-            else Toast.makeText(a, "Open Android settings and allow installs from Muse.", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, "Open Android settings and allow installs from Muse.", Toast.LENGTH_LONG).show();
         }
     }
 
     public static boolean permissionResult(Activity a, int code) {
         if (code != PERMISSION) return false;
         SharedPreferences prefs = Prefs.get(a);
+        if (!prefs.contains(PENDING)) return true;
         String tag = prefs.getString(PENDING, "");
         prefs.edit().remove(PENDING).apply();
         if (!a.getPackageManager().canRequestPackageInstalls()) {
             prefs.edit().putBoolean(INSTALL, false).apply();
             Toast.makeText(a, "Update paused. Try again in Settings under Updates.", Toast.LENGTH_LONG).show();
-        } else if (Release.code(tag) > installed(a)) install(a, tag);
+        } else if (tag.isEmpty()) queue(a);
+        else if (Release.code(tag) > installed(a)) install(a, tag);
         return true;
     }
 
@@ -398,9 +423,8 @@ public final class Updates {
                 if (ok || !Install.inFront()) return;
                 new AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
                         .setTitle("Could not open the update")
-                        .setMessage("Check your connection and free space, or download Muse.apk in your browser.")
+                        .setMessage("Check your connection and free space, then try again.")
                         .setPositiveButton("Retry", (d, w) -> install(a, tag))
-                        .setNeutralButton("Open GitHub", (d, w) -> open(a, Release.download(tag)))
                         .setNegativeButton("Later", null).show();
             });
         });

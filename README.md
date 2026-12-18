@@ -191,16 +191,16 @@ ADB_SERIAL=SERIAL APP_ID=dev.player.test ./build.sh install
 Muse checks GitHub daily for the latest stable version. It downloads updates
 on Wi-Fi with no data limit. You can change both settings under **Settings → Updates**.
 
-1. Tap **Update** in Muse. Android may ask you to allow installs from Muse.
-2. Turn on **Allow from this source** if Android asks. Go back to Muse.
-3. Tap **Update** again only if Android asks for confirmation.
+On Android 12 or later, turn on **Install automatically** in **Settings → Updates**.
+You can also choose **When idle** in the update notice. This schedules the current
+update and future updates. Muse waits until your phone is idle, the screen is off,
+music has stopped and you have left Huddle.
 
-On Android 8 through 11, Android asks you to confirm each install.
-On Android 12 or later, keep **Install future updates when Muse is idle** checked
-to let Muse install later versions automatically. Muse waits until the phone is
-idle, playback has stopped and you have left any Huddle. If Android requires
-approval, Muse offers the update again. Turn off **Install automatically** to
-review each update yourself.
+If Android asks, turn on **Allow from this source** for Muse and return to the app.
+Muse continues the update without opening a browser or asking you to find a file.
+Android can still require confirmation for an update. On Android 8 through 11,
+confirm each update. To install an update immediately, clear the automatic update
+option if shown and tap **Update now**. Android closes Muse during installation.
 
 Tap **Check for updates** to check at any time. Manual downloads can use mobile data.
 Muse checks the app, version and signing certificate before installation.

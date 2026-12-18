@@ -120,13 +120,13 @@ public class SettingsScreen extends PanelFrame {
         downloadRow = switchRow(card, "Download updates", "Only on Wi-Fi without a data limit", Updates.DOWNLOAD, true);
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             sep(card);
-            installRow = switchRow(card, "Install automatically", "Install Wi-Fi downloads when Muse is idle", Updates.INSTALL, false);
+            installRow = switchRow(card, "Install automatically", "Wait for music and Huddle to stop and the screen to turn off", Updates.INSTALL, false);
         }
         sep(card);
         refreshUpdates();
         LinearLayout check = row();
         check.setBackground(Ui.ripple(0, 0));
-        check.addView(textBlock("Check for updates", "Download the latest version from GitHub"));
+        check.addView(textBlock("Check for updates", "Check for a signed Muse update"));
         check.setOnClickListener(v -> Updates.manual((android.app.Activity) c));
         card.addView(check);
 
@@ -319,10 +319,12 @@ public class SettingsScreen extends PanelFrame {
         r.setClickable(true);
         r.setOnClickListener(v -> {
             boolean on = !s.isChecked();
+            if (Updates.INSTALL.equals(key) && on) {
+                Updates.queue((android.app.Activity) getContext());
+                return;
+            }
             s.setChecked(on);
             prefs.edit().putBoolean(key, on).apply();
-            if (Updates.INSTALL.equals(key) && on && !getContext().getPackageManager().canRequestPackageInstalls())
-                Updates.requestPermission((android.app.Activity) getContext(), "");
             if (Updates.AUTO.equals(key) || Updates.DOWNLOAD.equals(key) || Updates.INSTALL.equals(key))
                 Updates.schedule(getContext());
         });
