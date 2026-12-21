@@ -62,9 +62,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public static final class Person {
         public final String name, status;
         public final boolean me;
+        /** How the host reaches this phone, for example "Wi-Fi". Empty on guests and for this phone. */
+        final String link;
         final HostCore.Member member;
-        Person(String name, String status, boolean me, HostCore.Member m) {
-            this.name = name; this.status = status; this.me = me; this.member = m;
+        Person(String name, String status, boolean me, HostCore.Member m, String link) {
+            this.name = name; this.status = status; this.me = me; this.member = m; this.link = link;
         }
     }
 
@@ -307,20 +309,29 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public List<Person> people() {
         ArrayList<Person> out = new ArrayList<>();
         if (role == HOSTING) {
-            out.add(new Person(myName(), waitingSong != null ? "Waiting for the song" : warming != 0 ? "Getting ready" : "Host", true, null));
-            for (HostCore.Member m : host.members) out.add(new Person(m.name, memberStatus(m), false, m));
-            for (HostCore.Member m : host.reconnecting()) out.add(new Person(m.name, "Reconnecting…", false, m));
+            out.add(new Person(myName(), waitingSong != null ? "Waiting for the others" : warming != 0 ? "Getting ready" : "Host", true, null, ""));
+            for (HostCore.Member m : host.members) out.add(new Person(m.name, memberStatus(m), false, m, memberLink(m)));
+            for (HostCore.Member m : host.reconnecting()) out.add(new Person(m.name, "Reconnecting…", false, m, ""));
         } else if (role == JOINED) {
             boolean meShown = false;
             for (int i = 0; i < names.size(); i++) {
                 String n = names.get(i);
                 boolean me = selfIndex > 0 ? i == selfIndex : !meShown && i > 0 && n.equals(myName());
                 meShown |= me;
-                out.add(new Person(n, i == 0 ? "Host" : "", me, null));
+                out.add(new Person(n, i == 0 ? "Host" : "", me, null, ""));
             }
         }
         return out;
     }
+
+    private static String memberLink(HostCore.Member m) {
+        if (m.slow) return "Bluetooth";
+        if (m.conn.link.internet()) return "Internet";
+        return m.hotspot && !m.lan ? "Wi-Fi Direct" : "Wi-Fi";
+    }
+
+    /** Percent of the incoming song. 0 while the sender prepares it, -1 if unknown. */
+    int songProgress() { return progress; }
 
     /** One line about this phone's sync, for guests. */
     public String syncText() {
@@ -366,7 +377,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             case "silent": return "No response";
             case "checking": return "Checking timing";
             case "failed": return "Transfer stopped";
-            case "loading": return m.progress == 0 ? "Preparing Opus…" : m.progress > 0 ? "Getting song " + m.progress + "%" : "Getting song";
+            case "loading": return m.progress == 0 ? "Preparing song" : m.progress > 0 ? "Getting song " + m.progress + "%" : "Getting song";
             case "sync": return "In sync";
             case "together": return "Playing together";
             case "catch": return "Catching up";
@@ -540,7 +551,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 failJoin(discovery.bluetoothOff() && r.pass == null && r.dev == null ? "Turn on Bluetooth on both phones to join without shared Wi-Fi." : fail);
                 return;
             }
-            lastMessage = discovery.wifiOn() ? "Exchanging connection details with the host…" : "Connecting over Bluetooth…";
+            lastMessage = discovery.wifiOn() ? "Connecting the phones…" : "Connecting over Bluetooth…";
             fire();
             connect("Bluetooth", r.psm, BtLink.to(app, r.dev, r.psm), () -> failJoin(fail));
         };

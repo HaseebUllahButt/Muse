@@ -24,7 +24,7 @@ Online lyrics and cover searches can send song and artist names to external serv
 1. Open **Huddle** in Muse on both phones. For the simplest setup, connect
    both phones to the same Wi-Fi network.
 2. On one phone, tap **Start a Huddle**.
-3. On the other phone, tap the host's name under nearby Huddles.
+3. On the other phone, wait for the host's name to appear. Then tap **Join**.
 4. If Muse shows a four-digit code, compare it on both phones. Tap **Allow**
    on the host phone if the codes match.
 5. Tap **Choose a song** and select a track. Muse shares the audio with the
@@ -33,6 +33,7 @@ Online lyrics and cover searches can send song and artist names to external serv
    Tap **Play now** or **Add to queue**. The songs play for everyone, one after another.
 6. Swipe Muse away to keep listening in the background. Tap the Huddle notification to return.
 7. Tap **Leave** to disconnect. The host can tap **End Huddle** for everyone.
+   To remove one person, the host taps the cross beside their name.
    A playing song continues on each phone. A paused song stays paused.
 
 <details>
@@ -109,6 +110,8 @@ Without internet, Muse can set up a local hotspot before the first song.
 Accept the Android prompt to join it. Muse uses Bluetooth for music if the faster links fail.
 On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
 
+Each guest sees the current link at the top of Huddle: **Wi-Fi**, **Wi-Fi Direct**, **Bluetooth** or **Internet**.
+The host sees the link beside each person's name.
 If Huddle stays on Bluetooth, tap **Retry Wi-Fi** on either phone.
 On Android 8 through 12, tap **OK** when Huddle asks to turn on Location.
 If you skip the prompt, tap **Turn on Location** in Huddle to try again.

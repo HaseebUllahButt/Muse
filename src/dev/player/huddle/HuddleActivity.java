@@ -21,6 +21,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ImageButton;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.BaseAdapter;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -64,6 +65,15 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     private float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout body, footer;
+    /** The main buttons. They stay above the tabs, so nothing on the screen can move them. */
+    private LinearLayout dock;
+    private boolean shortScreen;
+    // Parts that change every second. Update them in place: a full redraw can swallow a tap.
+    private View statusDot;
+    private TextView statusText, linkChip, joinDetail;
+    private ProgressBar songBar;
+    private final List<TextView> personStatus = new ArrayList<>();
+    private long joinSince, searchSince;
     private ImageButton destination;
     private TextView banner, timing, failedSong;
     private LinearLayout transferError;
@@ -169,10 +179,24 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         footer.setOrientation(LinearLayout.VERTICAL);
         root.addView(footer);
         screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        dock = new LinearLayout(this);
+        // A phone on its side has little height: keep the buttons on one line there.
+        shortScreen = getResources().getConfiguration().screenHeightDp < 480;
+        dock.setOrientation(shortScreen ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        dock.setBaselineAligned(false);
+        dock.setPadding(px(20), px(8), px(20), px(4));
         LinearLayout.LayoutParams micSize = new LinearLayout.LayoutParams(-2, px(48));
-        micSize.gravity = Gravity.CENTER_HORIZONTAL;
-        micSize.setMargins(px(20), px(6), px(20), px(6));
-        screen.addView(new TalkButton(this), micSize);
+        micSize.gravity = Gravity.CENTER;
+        micSize.setMargins(shortScreen ? 0 : px(20), px(6), px(20), px(6));
+        if (shortScreen) {
+            LinearLayout line = row();
+            line.addView(dock, new LinearLayout.LayoutParams(0, -2, 1));
+            line.addView(new TalkButton(this), micSize);
+            screen.addView(line);
+        } else {
+            screen.addView(dock);
+            screen.addView(new TalkButton(this), micSize);
+        }
         screen.addView(tabs);
         setContentView(screen);
         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -237,6 +261,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             huddle.discovery.startScan();
             huddle.loadIndex();
         }
+        searchSince = android.os.SystemClock.uptimeMillis();
         handler.post(tick);
         walkLater(400);
         render(true);
@@ -269,6 +294,10 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         int role = huddle.role();
         if (lastRole == Huddle.JOINING && role == Huddle.IDLE && !huddle.message().isEmpty()) joinFailed = true;
         if (role != Huddle.IDLE) joinFailed = false;
+        if (role != lastRole) {
+            if (role == Huddle.IDLE) searchSince = android.os.SystemClock.uptimeMillis();
+            if (role == Huddle.JOINING) joinSince = android.os.SystemClock.uptimeMillis();
+        }
         lastRole = role;
         if (role == Huddle.HOSTING || role == Huddle.JOINED) maybeAskBattery();
         if (huddle.role() == Huddle.IDLE && !huddle.discovery.isScanning()) huddle.discovery.startScan();
@@ -299,9 +328,8 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         transferError.setVisibility(failure == null ? View.GONE : View.VISIBLE);
         if (failure != null && !failure.contentEquals(failedSong.getText())) failedSong.setText(failure);
         String msg = huddle.message();
-        if (!msg.contentEquals(banner.getText())) {
-            updateBanner(msg);
-        }
+        // The join screen and the retry card show this message themselves.
+        updateBanner(huddle.role() == Huddle.JOINING || showRetry() ? "" : msg);
         if (chooser != null) chooser.refresh();
         if (volumeControls != null && volumeControls.volume != huddle.volume) {
             volumeControls.close();
@@ -319,6 +347,11 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             shownSig = sig;
             body.removeAllViews();
             footer.removeAllViews();
+            dock.removeAllViews();
+            statusDot = null;
+            statusText = linkChip = joinDetail = null;
+            songBar = null;
+            personStatus.clear();
             switch (huddle.role()) {
                 case Huddle.IDLE: buildIdle(); break;
                 case Huddle.JOINING: buildJoining(); break;
@@ -326,6 +359,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
                 case Huddle.JOINED: buildJoined(); break;
             }
         }
+        updateLive();
         if (timing != null) updateTiming();
         if (timeline != null && !scrubbing) {
             int pos = Player.get().getPosition();
@@ -336,6 +370,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private void updateBanner(String msg) {
+        if (msg.contentEquals(banner.getText())) return;
         banner.setText(msg);
         boolean good = msg.startsWith("Saved") || msg.startsWith("Sent");
         boolean bad = msg.startsWith("Could not") || msg.startsWith("Lost") || msg.contains("removed")
@@ -350,11 +385,12 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
             for (Discovery.Room r : huddle.discovery.rooms()) b.append('|').append(r.rid).append(r.name).append(r.how());
             b.append(huddle.myName()).append(needs()).append(nearbyBlocked)
                     .append(huddle.discovery.bluetoothOn()).append(huddle.discovery.bluetoothStuck())
-                    .append(joinFailed).append(pendingJoin);
+                    .append(joinFailed).append(pendingJoin).append(longSearch());
         } else {
-            for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.status);
+            for (Huddle.Person p : huddle.people()) b.append('|').append(p.name).append(p.me);
             for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) b.append("|?").append(m.name);
-            b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.syncText()).append(huddle.discovery.bluetoothOn())
+            b.append(huddle.hidden()).append(huddle.waitCode()).append(huddle.failedTitle()).append(huddle.reconnecting())
+                    .append(huddle.connectedCount()).append(huddle.discovery.bluetoothOn())
                     .append(huddle.discovery.bluetoothStuck());
             b.append(huddle.slowLink()).append(huddle.findingWifi()).append(huddle.detailsVersion());
             if (huddle.slowLink() || huddle.role() == Huddle.HOSTING)
@@ -510,56 +546,63 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         }
     }
 
+    /** True after a search with no result, when the user needs another way to connect. */
+    private boolean longSearch() {
+        return huddle.discovery.rooms().isEmpty() && android.os.SystemClock.uptimeMillis() - searchSince > 20_000;
+    }
+
     private void buildIdle() {
-        TextView welcome = text("Listen together", 24, WHITE, true);
-        welcome.setGravity(Gravity.CENTER);
-        welcome.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.muse_nearby, 0, 0);
-        welcome.setCompoundDrawablePadding(px(16));
-        body.addView(welcome, matchWrap(0, 48, 0, 8));
-        TextView intro = text("Start a Huddle or join a friend.", 15, GREY, false);
-        intro.setGravity(Gravity.CENTER);
-        body.addView(intro, matchWrap(0, 0, 0, 36));
-        TextView start = primary("Start a Huddle", R.drawable.muse_add);
-        tap(start, () -> { switchOn(); huddle.host(); });
-        body.addView(start, matchWrap(0, 0, 0, 8, px(52)));
-        body.addView(button("Join with link", false, () -> joinDialog(null)), matchWrap(0, 0, 0, 22));
-        // An expired invite cannot work again, so only offer a retry when it can help.
-        if (joinFailed && !(retryKey != null && huddle.message().contains("expired"))) retryCard();
-        if (!needs().isEmpty()) setUpCard();
-
-        LinearLayout head = row();
-        View dot = new View(this);
-        dot.setBackground(round(GOOD, 5));
-        head.addView(dot, new LinearLayout.LayoutParams(px(10), px(10)));
-        TextView nearby = text("  Nearby", 17, WHITE, true);
-        head.addView(nearby);
-        body.addView(head, matchWrap(0, 0, 0, 10));
-
         List<Discovery.Room> rooms = huddle.discovery.rooms();
-        if (rooms.isEmpty()) {
-            TextView empty = text("Looking for " + Huddle.NAME + "s… The other phone must have this app open "
-                    + "and tap “Start a " + Huddle.NAME + "”.", 14, GREY, false);
-            empty.setPadding(px(2), px(4), px(2), px(8));
-            body.addView(empty);
-        }
+        List<Need> missing = needs();
+        boolean wifi = !missing.contains(Need.WIFI);
+        boolean stuck = huddle.discovery.bluetoothStuck();
+        if (!shortScreen) body.addView(new PulseView(this, R.drawable.muse_nearby, null, wifi || missing.isEmpty()),
+                matchWrap(0, 0, 0, 0, px(168)));
+        body.addView(centered("Listen together", 24, WHITE, true), matchWrap(0, 4, 0, 6));
+        String state = !rooms.isEmpty() ? rooms.size() == 1 ? "1 Huddle nearby" : rooms.size() + " Huddles nearby"
+                : missing.isEmpty() && !stuck ? "Looking for Huddles nearby…"
+                : wifi ? "Only Huddles on your Wi-Fi can appear for now."
+                : "Finish the setup below to find Huddles nearby.";
+        TextView line = centered(state, 15, GREY, false);
+        line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(line, matchWrap(0, 0, 0, 20));
+
         for (Discovery.Room r : rooms) {
             LinearLayout c = card(CARD);
             c.setOrientation(LinearLayout.HORIZONTAL);
             c.setGravity(Gravity.CENTER_VERTICAL);
+            c.setPadding(px(14), px(14), px(14), px(14));
+            String name = r.name == null ? "Phone nearby" : r.name;
+            c.addView(avatar(name, false), new LinearLayout.LayoutParams(px(42), px(42)));
             LinearLayout words = new LinearLayout(this);
             words.setOrientation(LinearLayout.VERTICAL);
-            words.addView(text(r.name == null ? "Phone nearby" : r.name, 17, WHITE, true));
-            words.addView(text(r.how(), 13, GREY, false));
+            words.setPadding(px(12), 0, px(10), 0);
+            words.addView(oneLine(text(name, 17, WHITE, true)));
+            TextView how = oneLine(text(r.sameWifi() ? "Same Wi-Fi" : "Nearby", 13, GREY, false));
+            icon(how, r.sameWifi() ? R.drawable.muse_wifi : R.drawable.muse_nearby, GREY);
+            words.addView(how, matchWrap(0, 3, 0, 0));
             c.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             c.addView(pill("Join", WHITE, 0xFF000000));
+            c.setContentDescription("Join " + name + ", " + how.getText());
             tap(c, () -> joinRoom(r));
             body.addView(c, matchWrap(0, 0, 0, 10));
         }
-
-        if (huddle.discovery.bluetoothStuck()) {
+        if (showRetry()) retryCard();
+        if (!missing.isEmpty()) setUpCard();
+        if (stuck) {
             hint("Bluetooth is not responding on this phone. Turn Bluetooth off and on again to find nearby phones.",
                     "Bluetooth settings", this::openBluetoothSettings);
         }
+        if (rooms.isEmpty() && missing.isEmpty() && !showRetry()) {
+            body.addView(centered(longSearch()
+                    ? "Nothing yet. Keep both phones close with Huddle open, or ask your friend for a link."
+                    : "On your friend’s phone, tap “Start a Huddle”.", 14, GREY, false), matchWrap(24, 0, 24, 0));
+        }
+
+        TextView start = primary("Start a Huddle", R.drawable.muse_add);
+        tap(start, () -> { switchOn(); huddle.host(); });
+        dock(start);
+        dock(button("Join with link", false, () -> joinDialog(null)));
     }
 
     private void joinRoom(Discovery.Room r) {
@@ -574,19 +617,28 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         } else { switchOn(); huddle.join(r); }
     }
 
+    /** Offer a retry only when it can help. An expired invite cannot work again. */
+    private boolean showRetry() {
+        return huddle.role() == Huddle.IDLE && joinFailed && (retryRid != null || retryKey != null)
+                && !(retryKey != null && huddle.message().contains("expired"));
+    }
+
     private void retryCard() {
         LinearLayout c = card(CARD2);
+        c.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         boolean looking = pendingJoin != null && pendingJoin.equals(retryRid);
         String who = retryKey != null ? "the Huddle from your invite" : retryName;
-        c.addView(text(looking ? "Looking for " + who + "…" : "Could not join " + who + ".", 15, WHITE, true));
-        if (looking) {
-            c.addView(text("Muse joins as soon as it finds the phone.", 13, GREY, false), matchWrap(0, 4, 0, 0));
-        } else {
+        String why = huddle.message(), unreachable = "Could not reach " + who + ". ";
+        if (why.startsWith(unreachable)) why = why.substring(unreachable.length()); // The title already says it.
+        c.addView(text(looking ? "Looking for " + who + "…" : "Could not join " + who, 16, WHITE, true));
+        c.addView(text(looking ? "Muse joins as soon as it finds the phone." : why, 14, GREY, false),
+                matchWrap(0, 4, 0, 0));
+        if (!looking) {
             TextView again = pill("Try again", WHITE, 0xFF000000);
             tap(again, this::retryJoin);
-            c.addView(again, wrap(0, 10, 0, 0));
+            c.addView(again, wrap(0, 12, 0, 0));
         }
-        body.addView(c, matchWrap(0, 0, 0, 16));
+        body.addView(c, matchWrap(0, 0, 0, 14));
     }
 
     private void retryJoin() {
@@ -711,38 +763,93 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private void buildJoining() {
-        LinearLayout c = card(CARD);
         boolean restoring = huddle.reconnecting();
-        c.addView(text(restoring ? huddle.syncText() : "Joining " + huddle.roomName() + "…", 20, WHITE, true));
         int code = huddle.waitCode();
-        if (restoring) {
-            TextView t = text("Muse will sync again when it finds the host.", 14, GREY, false);
-            t.setPadding(0, px(4), 0, 0);
-            c.addView(t);
-        } else {
-            boolean invite = retryKey != null && retryRid == null;
-            String name = huddle.roomName();
-            step(c, invite ? "Invite opened" : "Found " + (name.isEmpty() ? "the phone" : name), 2);
-            step(c, code >= 0 ? "Waiting for the host to let you in" : "Connecting the phones", 1);
-            step(c, "Getting the song", 0);
-            step(c, "Playing in sync", 0);
-        }
+        String host = huddle.roomName();
+        if (!shortScreen) body.addView(new PulseView(this, host.isEmpty() ? R.drawable.muse_nearby : 0, initial(host), true),
+                matchWrap(0, 24, 0, 0, px(200)));
+        String who = host.isEmpty() ? "the host" : host;
+        body.addView(centered(restoring ? huddle.syncText() : code >= 0 ? "Waiting for " + who
+                : host.isEmpty() ? "Joining…" : "Joining " + host + "…", 22, WHITE, true), matchWrap(0, 8, 0, 8));
         if (code >= 0) {
-            TextView k = text(String.format("%04d", code), 30, WHITE, true);
-            k.setLetterSpacing(0.3f);
-            k.setPadding(0, px(12), 0, 0);
-            c.addView(k);
-            c.addView(text("The host sees the same code.", 12, DIM, false));
+            body.addView(centered("Ask " + who + " to tap Allow if the codes match.", 15, GREY, false),
+                    matchWrap(16, 0, 16, 0));
+            TextView k = centered(String.format("%04d", code), 40, WHITE, true);
+            k.setLetterSpacing(0.25f);
+            int gap = px(shortScreen ? 6 : 18);
+            k.setPadding(px(10), gap, 0, gap); // Spacing adds a gap after the last digit: balance it.
+            k.setBackground(round(CARD, 20));
+            k.setContentDescription("Code " + String.format("%04d", code).replace("", " ").trim());
+            body.addView(k, matchWrap(0, shortScreen ? 10 : 22, 0, 0));
+        } else {
+            joinDetail = centered("", 15, GREY, false);
+            body.addView(joinDetail, matchWrap(16, 0, 16, 0));
         }
-        body.addView(c, matchWrap(0, 0, 0, 16));
-        footer.addView(button(restoring ? "Leave" : "Cancel", false, huddle::leave));
+        dock(button(restoring ? "Leave" : "Cancel", false, huddle::leave));
     }
 
-    /** One line of the join steps: 2 done, 1 now, 0 next. */
-    private void step(LinearLayout c, String label, int state) {
-        String mark = state == 2 ? "\u2713  " : state == 1 ? "\u25CF  " : "\u25CB  ";
-        TextView t = text(mark + label, 14, state == 1 ? WHITE : state == 2 ? GREY : DIM, state == 1);
-        c.addView(t, matchWrap(0, 6, 0, 0));
+    private String joinText() {
+        if (huddle.reconnecting()) return "Music syncs again when Muse finds the host.";
+        if (android.os.SystemClock.uptimeMillis() - joinSince > 12_000)
+            return "Still trying. Keep both phones close together.";
+        return huddle.message().isEmpty() ? "Connecting the phones…" : huddle.message();
+    }
+
+    /** Updates the texts and bars that move while the rest of the screen stays the same. */
+    private void updateLive() {
+        if (joinDetail != null) set(joinDetail, joinText());
+        if (statusText != null) {
+            String status = roomStatus();
+            if (!status.contentEquals(statusText.getText())) {
+                statusText.setText(status);
+                statusDot.setBackground(round(statusColor(status), 5));
+            }
+            String link = huddle.role() == Huddle.JOINED ? huddle.connectionName() : "";
+            if (!link.contentEquals(linkChip.getText())) {
+                linkChip.setText(link);
+                linkChip.setContentDescription("Connected over " + link);
+                icon(linkChip, "Bluetooth".equals(link) ? R.drawable.muse_bluetooth
+                        : "Internet".equals(link) ? R.drawable.muse_globe : R.drawable.muse_wifi, WHITE);
+            }
+            linkChip.setVisibility(link.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (songBar != null) {
+            int done = huddle.songProgress();
+            songBar.setIndeterminate(done <= 0);
+            if (done > 0) songBar.setProgress(done);
+        }
+        if (personStatus.isEmpty()) return;
+        List<Huddle.Person> people = huddle.people();
+        if (people.size() != personStatus.size()) return; // The next redraw adds or removes the row.
+        for (int i = 0; i < people.size(); i++) {
+            Huddle.Person p = people.get(i);
+            TextView t = personStatus.get(i);
+            String status = p.status.isEmpty() ? "Guest" : p.status;
+            String label = p.link.isEmpty() ? status : status + " · " + p.link;
+            if (label.contentEquals(t.getText())) continue;
+            t.setText(label);
+            t.setTextColor(statusColor(status) == WHITE && !playingTogether(status) ? GREY : statusColor(status));
+        }
+    }
+
+    private static void set(TextView t, String value) {
+        if (!value.contentEquals(t.getText())) t.setText(value);
+    }
+
+    private String roomStatus() {
+        if (huddle.role() == Huddle.JOINED) return huddle.syncText();
+        if (huddle.hidden()) return "Private Huddle";
+        List<Huddle.Person> people = huddle.people();
+        if (people.size() < 2 || !people.stream().allMatch(p -> p.me || playingTogether(p.status))) return "Hosting";
+        return people.stream().anyMatch(p -> "Playing together".equals(p.status)) ? "Playing together" : "In sync";
+    }
+
+    /** White is fine, amber is busy, red needs attention. */
+    private static int statusColor(String status) {
+        if (status.startsWith("No response") || status.startsWith("Transfer stopped")) return BAD;
+        for (String busy : new String[] {"Getting", "Preparing", "Catching", "Checking", "Connecting", "Reconnecting", "Starting"})
+            if (status.startsWith(busy)) return WARN;
+        return WHITE;
     }
 
     private static boolean playingTogether(String status) {
@@ -750,94 +857,141 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
     }
 
     private void buildHosting() {
-        LinearLayout c = card(CARD);
-        List<Huddle.Person> members = huddle.people();
-        String status = "Hosting";
-        if (members.size() > 1 && members.stream().allMatch(p -> p.me || playingTogether(p.status)))
-            status = members.stream().anyMatch(p -> "Playing together".equals(p.status)) ? "Playing together" : "In sync";
-        roomPlayer(c, huddle.hidden() ? "Private Huddle" : status);
+        for (HostCore.Member m : huddle.requests()) requestCard(m);
+        roomPlayer();
         if (!huddle.hidden() && huddle.discovery.bluetoothStuck()) {
             hint("Bluetooth is not responding on this phone. Turn Bluetooth off and on again so nearby phones can find you.",
                     "Bluetooth settings", this::openBluetoothSettings);
         } else if (!huddle.hidden() && !huddle.discovery.bluetoothOn()) {
             hint("Turn on Bluetooth so phones that are not on your Wi‑Fi can find you.", "Turn on", this::askBluetooth);
         }
-
+        List<Huddle.Person> people = huddle.people();
+        if (people.size() > 1) listeners(people);
+        else if (huddle.requests().isEmpty()) waitingCard();
         if (!huddle.hidden())
             body.addView(button("Invite by link", false, this::shareInvite), matchWrap(0, 0, 0, 12));
-        for (dev.player.huddle.core.HostCore.Member m : huddle.requests()) {
-            LinearLayout r = card(WHITE);
-            r.addView(text(m.name + " wants to join", 17, 0xFF000000, true));
-            r.addView(text("Code " + String.format("%04d", m.code()) + " · check it on their phone", 13, 0xFF555555, false));
-            LinearLayout btns = row();
-            btns.setPadding(0, px(12), 0, 0);
-            TextView allow = pill("Allow", 0xFF000000, WHITE);
-            allow.setOnClickListener(v -> huddle.allow(m));
-            btns.addView(allow);
-            TextView no = text("   Not now", 14, 0xFF555555, true);
-            no.setOnClickListener(v -> huddle.deny(m));
-            btns.addView(no);
-            r.addView(btns);
-            body.addView(r, matchWrap(0, 0, 0, 12));
-        }
+        footer.addView(button("End " + Huddle.NAME, true, this::endHuddle), matchWrap(0, 0, 0, 0));
+    }
 
-        listeners();
-        List<Huddle.Person> people = huddle.people();
-        for (Huddle.Person p : people) personRow(p);
-        if (!huddle.hidden() && people.size() <= 1) {
-            TextView w = text("Ask others to open Huddle and tap your name.", 14, GREY, false);
-            w.setPadding(px(2), px(6), px(2), px(6));
-            body.addView(w);
-        }
+    private void requestCard(HostCore.Member m) {
+        LinearLayout r = card(WHITE);
+        r.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        r.addView(text(m.name + " wants to join", 18, 0xFF000000, true));
+        r.addView(text("Allow if their phone shows this code.", 14, 0xFF555555, false), matchWrap(0, 2, 0, 0));
+        TextView code = text(String.format("%04d", m.code()), 32, 0xFF000000, true);
+        code.setLetterSpacing(0.2f);
+        r.addView(code, matchWrap(0, 8, 0, 12));
+        LinearLayout buttons = row();
+        TextView no = centered("Not now", 15, 0xFF000000, true);
+        no.setBackground(round(0xFFE4E4E4, 14));
+        tap(no, () -> huddle.deny(m));
+        buttons.addView(no, new LinearLayout.LayoutParams(0, px(48), 1));
+        TextView allow = centered("Allow", 15, WHITE, true);
+        allow.setBackground(round(0xFF000000, 14));
+        tap(allow, () -> huddle.allow(m));
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(0, px(48), 1);
+        gap.leftMargin = px(8);
+        buttons.addView(allow, gap);
+        r.addView(buttons);
+        body.addView(r, matchWrap(0, 0, 0, 14));
+    }
 
-        footer.addView(button("End " + Huddle.NAME, true, () -> huddle.leave()), matchWrap(0, 22, 0, 0));
+    /** Shown while the host is alone: tells them what the other person must do. */
+    private void waitingCard() {
+        LinearLayout c = card(CARD);
+        boolean hidden = huddle.hidden();
+        c.addView(new PulseView(this, R.drawable.muse_nearby, null, !hidden), matchWrap(0, 0, 0, 0, px(120)));
+        c.addView(centered(hidden ? "This Huddle is hidden" : "Waiting for friends", 18, WHITE, true), matchWrap(0, 6, 0, 4));
+        c.addView(centered(hidden ? "Turn off “Hide this Huddle” in Huddle settings to let people in."
+                : "On their phone, open Huddle and tap “" + huddle.myName() + "”.", 14, GREY, false));
+        body.addView(c, matchWrap(0, 0, 0, 12));
+    }
+
+    /** The host ends it for everyone, so ask first when someone else is listening. */
+    private void endHuddle() {
+        if (huddle.people().size() < 2) { huddle.leave(); return; }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("End this Huddle?").setMessage("Everyone will disconnect.")
+                .setPositiveButton("End", (d, w) -> { if (huddle.role() == Huddle.HOSTING) huddle.leave(); })
+                .setNegativeButton("Cancel", null).show();
     }
 
     private void buildJoined() {
-        LinearLayout c = card(CARD);
-        String sync = huddle.syncText();
-        roomPlayer(c, sync);
-
-        listeners();
-        for (Huddle.Person p : huddle.people()) personRow(p);
-
-        footer.addView(button("Leave", true, () -> huddle.leave()), matchWrap(0, 22, 0, 0));
+        roomPlayer();
+        listeners(huddle.people());
+        footer.addView(button("Leave", true, huddle::leave), matchWrap(0, 4, 0, 0));
     }
 
-    private void roomPlayer(LinearLayout c, String status) {
-        if (huddle.failedTitle() == null)
-            body.addView(text("●  " + status, 14, WHITE, false), matchWrap(0, 0, 0, 22));
+    private void roomPlayer() {
+        LinearLayout state = row();
+        statusDot = new View(this);
+        state.addView(statusDot, new LinearLayout.LayoutParams(px(8), px(8)));
+        statusText = oneLine(text("", 15, WHITE, true));
+        statusText.setPadding(px(10), 0, px(10), 0);
+        state.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1));
+        linkChip = text("", 13, WHITE, false);
+        linkChip.setPadding(px(12), px(6), px(12), px(6));
+        linkChip.setBackground(round(CARD2, 16));
+        state.addView(linkChip);
+        state.setMinimumHeight(px(32));
+        if (huddle.failedTitle() == null) body.addView(state, matchWrap(0, 0, 0, 14));
+
+        LinearLayout c = card(CARD);
         Song s = huddle.sessionSong();
-        if (s != null) {
-            nowPlaying(c, s);
-            body.addView(c, matchWrap(0, 0, 0, 20));
+        if (s != null) nowPlaying(c, s);
+        else if (huddle.pendingTrack() != null) incomingSong(c, huddle.pendingTrack());
+        else {
+            c.addView(text("No song yet", 17, WHITE, true));
+            c.addView(text("Anyone here can play a song for everyone.", 14, GREY, false), matchWrap(0, 4, 0, 0));
         }
-        else if (huddle.pendingTrack() != null) {
-            var incoming = huddle.pendingTrack();
-            c.addView(text(incoming.title, 18, WHITE, true));
-            c.addView(text(incoming.artist, 14, GREY, false), matchWrap(0, 4, 0, 0));
-            body.addView(c, matchWrap(0, 0, 0, 14));
-        }
+        body.addView(c, matchWrap(0, 0, 0, 14));
+
         if (huddle.slowLink() || huddle.role() == Huddle.HOSTING && huddle.people().size() == 1 && !huddle.hidden()) {
             if (!huddle.discovery.wifiOn()) {
-                hint("Turn on Wi-Fi for faster song transfers.", "Wi-Fi settings",
-                        () -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS)));
+                hint("Turn on Wi-Fi to send songs faster. No network needed.", "Turn on Wi-Fi", this::askWifi);
             } else if (!huddle.discovery.nearbyAllowed()) {
                 askNearby();
             } else if (huddle.discovery.locationOff()) {
                 hint("Android needs Location on to connect the phones over Wi-Fi Direct.", "Turn on Location",
                         () -> locationPrompt.check(true));
             } else if (huddle.slowLink() && !huddle.findingWifi()) {
-                hint("Using Bluetooth. Keep Wi-Fi on to try Wi-Fi Direct or a local hotspot. No internet needed.",
+                hint("Using Bluetooth, so songs take longer to arrive. Keep Wi-Fi on for a faster link. No internet needed.",
                         "Retry Wi-Fi", huddle::retryWifi);
             }
         }
         TextView pick = primary("Choose a song", R.drawable.muse_music);
         tap(pick, this::pickSong);
-        body.addView(pick, matchWrap(0, 0, 0, 10, px(52)));
-        TextView info = text("Anyone here can play a song for everyone.", 13, GREY, false);
-        info.setGravity(Gravity.CENTER);
-        body.addView(info, matchWrap(0, 0, 0, 24));
+        dock(pick);
+    }
+
+    /** The song that is still on its way to this phone, with a bar for how much has arrived. */
+    private void incomingSong(LinearLayout c, dev.player.huddle.core.TrackInfo t) {
+        LinearLayout r = row();
+        android.widget.ImageView art = new android.widget.ImageView(this);
+        art.setBackground(round(CARD2, 10));
+        art.setImageResource(R.drawable.ic_note);
+        art.setPadding(px(14), px(14), px(14), px(14));
+        art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        r.addView(art, new LinearLayout.LayoutParams(px(76), px(76)));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(px(12), 0, 0, 0);
+        TextView title = text(t.title, 17, WHITE, true);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(title);
+        words.addView(oneLine(text(t.artist, 13, GREY, false)));
+        r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(r);
+        songBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        songBar.setMax(100);
+        songBar.setProgressTintList(ColorStateList.valueOf(WHITE));
+        songBar.setIndeterminateTintList(ColorStateList.valueOf(WHITE));
+        songBar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF666666));
+        songBar.setContentDescription("Song transfer");
+        // A stopped transfer has its own card with Retry.
+        if (huddle.failedTitle() == null) c.addView(songBar, matchWrap(0, 12, 0, 0, px(16)));
+        else songBar = null;
     }
 
     /** Only opened from Huddle settings. */
@@ -1550,36 +1704,29 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     private void personRow(Huddle.Person p) {
         LinearLayout r = row();
-        r.setPadding(px(2), px(6), px(2), px(6));
-        TextView avatar = text(p.name.isEmpty() ? "?" : p.name.substring(0, 1).toUpperCase(), 16, 0xFF000000, true);
-        avatar.setGravity(Gravity.CENTER);
-        avatar.setTextColor(p.me ? background : WHITE);
-        avatar.setBackground(round(p.me ? WHITE : CARD2, 22));
-        r.addView(avatar, new LinearLayout.LayoutParams(px(42), px(42)));
+        r.setMinimumHeight(px(56));
+        r.addView(avatar(p.name, p.me), new LinearLayout.LayoutParams(px(42), px(42)));
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(px(12), 0, 0, 0);
-        words.addView(text(p.name + (p.me ? " (you)" : ""), 15, WHITE, true));
-        if (p.status.isEmpty()) words.addView(text("Guest", 13, GREY, false));
-        else {
-            int col = playingTogether(p.status) ? GOOD : p.status.startsWith("Getting") || p.status.startsWith("Catching") ? WARN : GREY;
-            words.addView(text(p.status, 13, col, false));
-        }
+        words.addView(oneLine(text(p.name + (p.me ? " (you)" : ""), 16, WHITE, true)));
+        TextView status = oneLine(text("", 13, GREY, false));
+        personStatus.add(status);
+        words.addView(status, matchWrap(0, 2, 0, 0));
         r.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        android.widget.ImageView signal = new android.widget.ImageView(this);
-        signal.setImageResource(R.drawable.muse_sync);
-        signal.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        signal.setAlpha(p.me || playingTogether(p.status) || "Host".equals(p.status) ? 1f : .45f);
-        r.addView(signal, new LinearLayout.LayoutParams(px(40), px(40)));
         if (huddle.role() == Huddle.HOSTING && !p.me) {
-            signal.setContentDescription("Remove " + p.name);
-            signal.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            ImageButton remove = new ImageButton(this);
+            remove.setImageResource(R.drawable.muse_close);
+            remove.setColorFilter(GREY);
+            remove.setBackground(round(background, 24));
+            remove.setContentDescription("Remove " + p.name);
+            tap(remove, () -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setMessage("Remove " + p.name + " from the " + Huddle.NAME + "?")
                     .setPositiveButton("Remove", (d, w) -> huddle.remove(p))
                     .setNegativeButton("Cancel", null).show());
-
+            r.addView(remove, new LinearLayout.LayoutParams(px(48), px(48)));
         }
-        body.addView(r, matchWrap(0, 0, 0, 8));
+        body.addView(r, matchWrap(0, 0, 0, 4));
     }
 
     private void choosePlaylist() {
@@ -1762,12 +1909,47 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
 
     // ---- View helpers ----
 
-    private void listeners() {
+    private void listeners(List<Huddle.Person> people) {
         LinearLayout line = row();
         line.addView(text("Listening together", 17, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
         int n = huddle.connectedCount();
         line.addView(text(n + (n == 1 ? " phone" : " phones"), 13, GREY, false));
-        body.addView(line, matchWrap(0, 0, 0, 8));
+        body.addView(line, matchWrap(0, 8, 0, 6));
+        for (Huddle.Person p : people) personRow(p);
+        body.addView(new View(this), matchWrap(0, 0, 0, 0, px(10)));
+    }
+
+    private static String initial(String name) {
+        return name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase();
+    }
+
+    private TextView avatar(String name, boolean me) {
+        TextView t = centered(initial(name), 16, me ? background : WHITE, true);
+        t.setBackground(round(me ? WHITE : CARD2, 22));
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return t;
+    }
+
+    private TextView centered(String s, float sp, int color, boolean bold) {
+        TextView t = text(s, sp, color, bold);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    private static TextView oneLine(TextView t) {
+        t.setSingleLine();
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    /** A small icon before the text, in the same color. */
+    private void icon(TextView t, int resource, int color) {
+        android.graphics.drawable.Drawable d = getDrawable(resource).mutate();
+        d.setTint(color);
+        d.setBounds(0, 0, px(16), px(16));
+        t.setCompoundDrawablesRelative(d, null, null, null);
+        t.setCompoundDrawablePadding(px(6));
+        t.setGravity(Gravity.CENTER_VERTICAL);
     }
 
     private void askNearby() {
@@ -1813,7 +1995,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         a.setPadding(0, px(8), 0, 0);
         c.addView(a);
         tap(c, r);
-        body.addView(c, matchWrap(0, 12, 0, 0));
+        body.addView(c, matchWrap(0, 0, 0, 14));
     }
 
     private TextView text(String s, float sp, int color, boolean bold) {
@@ -1852,7 +2034,7 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         t.setGravity(Gravity.CENTER);
         t.setPadding(px(16), px(15), px(16), px(15));
         GradientDrawable g = round(0, 16);
-        g.setStroke(px(1), danger ? background : 0xFF444444);
+        g.setStroke(px(1), danger ? LINE : 0xFF444444);
         t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), g, null));
         t.setOnClickListener(v -> r.run());
         return t;
@@ -1870,6 +2052,16 @@ public class HuddleActivity extends Activity implements Huddle.Listener {
         g.setColor(color);
         g.setCornerRadius(radiusDp * dp);
         return g;
+    }
+
+    private void dock(View button) {
+        boolean first = dock.getChildCount() == 0;
+        button.setMinimumHeight(px(52));
+        LinearLayout.LayoutParams lp = shortScreen ? new LinearLayout.LayoutParams(0, -1, 1)
+                : new LinearLayout.LayoutParams(-1, -2);
+        if (!first && shortScreen) lp.leftMargin = px(8);
+        if (!first && !shortScreen) lp.topMargin = px(8);
+        dock.addView(button, lp);
     }
 
     private LinearLayout.LayoutParams matchWrap(int l, int t, int r, int b) { return matchWrap(l, t, r, b, -2); }

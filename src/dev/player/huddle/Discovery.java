@@ -72,6 +72,8 @@ public final class Discovery {
         java.util.List<String> lan;
         int psm;
         Room(String rid) { this.rid = rid; }
+        /** True if this phone reaches the room through the Wi-Fi network both phones use. */
+        boolean sameWifi() { return host != null && !host.startsWith("192.168.49."); }
         /** Short text about how this room is reached. */
         public String how() {
             return host != null ? (host.startsWith("192.168.49.") ? "Direct link" : "Same Wi-Fi") : dev != null ? "Nearby" : "Direct link";
