@@ -1,0 +1,20 @@
+<!doctype html><html lang="en">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Muse</title>
+<style>
+body{margin:0}main{display:grid;grid-template-columns:repeat(4,1fr);gap:26px 16px}
+figure{margin:0;text-align:center}
+img{width:100%;max-width:195px;display:block;margin:auto;border-radius:24%;outline:1px solid var(--line)}
+figcaption{margin:12px auto 16px;font-weight:600}
+span{display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px}
+span img{width:46px;border-radius:50%;margin:0}
+@media(max-width:640px){main{grid-template-columns:1fr 1fr}}
+</style>
+<main>
+<figure><img src="Wave.png" alt="White M sound wave"><figcaption>A · Wave</figcaption><span>Muse</span></figure>
+<figure><img src="Play.png" alt="Black M with a play button"><figcaption>B · Play</figcaption><span>Muse</span></figure>
+<figure><img src="Vinyl.png" alt="White record and lowercase m"><figcaption>C · Vinyl</figcaption><span>Muse</span></figure>
+<figure><img src="Cat.png" alt="White cat wearing headphones"><figcaption>D · Cat</figcaption><span>Muse</span></figure>
+</main>
+<script>for(const f of document.querySelectorAll('figure'))f.lastChild.prepend(f.firstChild.cloneNode())</script>
+</html>
