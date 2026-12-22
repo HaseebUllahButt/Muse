@@ -780,6 +780,9 @@ public final class Player implements Engine.Callback {
         int n = q.nextIndex(false);
         if (switchedTo != null) {
             q.index = n >= 0 && q.order.get(n) == switchedTo ? n : Math.max(0, q.order.indexOf(switchedTo));
+            // Gapless playback and crossfades switch songs without calling setPlaying.
+            main.removeCallbacks(progressTick);
+            if (playing) main.postDelayed(progressTick, PROGRESS_MS);
             fireTrack(switchedTo, +1);
             updateNext();
             save();
@@ -877,7 +880,9 @@ public final class Player implements Engine.Callback {
                 }
             }
             statsLastTick = now;
-            main.postDelayed(this, PROGRESS_MS);
+            if (transTo != null || (s != null && !s.isExternal() && !statsDone)) {
+                main.postDelayed(this, PROGRESS_MS);
+            }
         }
     };
 

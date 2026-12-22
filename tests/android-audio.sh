@@ -13,16 +13,18 @@ adb shell run-as "$pkg" true
 work=$(mktemp -d)
 name="MuseCheck${RANDOM}X$$"
 music="/sdcard/Music/$name.mp3"
+next="/sdcard/Music/${name}Next.mp3"
 note="/sdcard/Download/$name.opus"
 cleanup() {
     adb shell am force-stop "$pkg"
     adb shell unlink "$music" || true
+    adb shell unlink "$next" || true
     adb shell unlink "$note" || true
     find "$work" -type f -delete
     rmdir "$work"
 }
 trap cleanup EXIT
-for path in "$music" "$note"; do
+for path in "$music" "$next" "$note"; do
     file="$work/${path##*/}"
     ffmpeg -v error -f lavfi -i sine=duration=120 "$file"
     adb push "$file" "$path" >/dev/null
@@ -44,7 +46,7 @@ start -n "$room" --es huddle_play_paths "$name.mp3"
 playing "$name"
 start -a android.intent.action.VIEW -t audio/opus -d "$files/$id" --grant-read-uri-permission -p "$pkg"
 playing "$name.opus"
-start -n "$room" --es huddle_play_paths "$name.mp3"
+start -n "$room" --es huddle_play_paths "$name.mp3,${name}Next.mp3"
 playing "$name,"
 start -a android.intent.action.SEND -t audio/ogg --eu android.intent.extra.STREAM "$files/$id" -p "$pkg"
 playing "$name.opus"
@@ -58,6 +60,13 @@ sleep 2
 playing "$name,"
 adb shell run-as "$pkg" cat no_backup/active-huddle | grep -x hosting=true
 adb shell dumpsys activity services "$pkg" | grep -F 'ServiceRecord' | grep -F HuddleService
+# Resume near the end. The host must switch tracks with the player screen hidden.
+start -n "$room" --ei huddle_seek 117000 --ez huddle_pause true
+adb shell dumpsys media_session | grep -F -A15 "package=$pkg" | grep -F 'state=PAUSED'
+start -n "$room" --ez huddle_resume true
+adb shell input keyevent KEYCODE_HOME
+sleep 4
+playing "${name}Next,"
 start -n "$room" --ez huddle_leave true --ez huddle_pause true
 adb shell run-as "$pkg" cat shared_prefs/player_place.xml | grep 'name="playing_song" value="0"'
-echo 'Open, Share, queue recovery, Huddle, task removal and pause passed.'
+echo 'Open, Share, queue recovery, Huddle, task removal, pause and background song changes passed.'

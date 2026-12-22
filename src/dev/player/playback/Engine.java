@@ -401,6 +401,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (pcm != null) { pcm.pause(fade); return; }
         if (cur == null) return;
         wantPlay = false;
+        h.removeCallbacks(watcher);
         dropFading();                     // a running crossfade ends at once on pause
         if (cur.io > 0) {                 // a background start may still be running: pause after it, in order
             final Track t = cur;
@@ -440,6 +441,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         looping = on;
         if (cur != null) cur.mp.setLooping(on);
         if (on) dropNext();
+        watch();
     }
 
     /** Base volume: 0 in silent test mode, lower when ducked. */
@@ -481,6 +483,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         speed = (cb.syncActive() ? 1f : userSpeed) * syncSpeed;
         if (cur != null && wantPlay) applySpeed(cur);
         if (fading != null) applySpeed(fading);
+        watch();
     }
 
     private void applySpeed(Track t) {
@@ -530,6 +533,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         try { mp.setAudioSessionId(session); } catch (Exception e) { Log.w(TAG, "session id", e); }
         mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK);
         mp.setOnCompletionListener(this);
+        mp.setOnSeekCompleteListener(p -> { if (cur != null && p == cur.mp) watch(); });
         mp.setOnErrorListener(this);
         mp.setVolume(0f, 0f);
         return mp;
@@ -558,19 +562,23 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
 
     private void watch() {
         h.removeCallbacks(watcher);
-        if (crossfadeMs > 0 && cur != null && wantPlay && !looping && !cb.syncActive()) h.postDelayed(watcher, WATCH_MS);
+        if (crossfadeMs > 0 && cur != null && nextReady && wantPlay && !looping && !cb.syncActive()) h.postDelayed(watcher, WATCH_MS);
     }
 
     private final Runnable watcher = new Runnable() {
         @Override public void run() {
             if (crossfadeMs <= 0 || cur == null || !wantPlay || looping || cb.syncActive()) return;
-            if (next != null && nextReady && fading == null) {
+            if (next == null || !nextReady) return;
+            int delay = WATCH_MS;
+            if (fading == null) {
                 int dur = duration(), pos = position();
                 int fadeMs = Math.min(crossfadeMs, Math.max(1000, dur / 3));
                 int left = (int) ((dur - pos) / speed);
                 if (dur > 0 && left <= fadeMs) { beginCrossfade(Math.max(300, left)); return; }
+                // Check closely only near the fade. Seeks and speed changes reset this timer.
+                if (dur > 0) delay = Math.max(WATCH_MS, Math.min(15_000, left - fadeMs - 500));
             }
-            h.postDelayed(this, WATCH_MS);
+            h.postDelayed(this, delay);
         }
     };
 

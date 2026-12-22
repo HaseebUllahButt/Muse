@@ -88,7 +88,6 @@ final class PcmEngine {
         f.next = nextSong;
         applyVolume();
         f.start();
-        watch();
     }
 
     void setNext(Song s) {
@@ -235,8 +234,9 @@ final class PcmEngine {
         @Override public void run() {
             Feeder f = feeder;
             if (f == null) return;
-            Song heard = f.songAt(System.nanoTime());
             if (f.failed) { release(); cb.onError(); return; }
+            if (!wantPlay) return;
+            Song heard = f.songAt(System.nanoTime());
             if (heard != null && heard != cur) {            // gapless change reached the speaker
                 cur = heard;
                 durMs = f.durOf(heard);
@@ -268,11 +268,21 @@ final class PcmEngine {
                     return;
                 }
             }
-            h.postDelayed(this, WATCH_MS);
+            watch();
         }
     };
 
-    private void watch() { h.removeCallbacks(watcher); h.postDelayed(watcher, WATCH_MS); }
+    // Only check the speaker while the end of a song is still in its audio buffer.
+    // The feeder signals each boundary. Resume also checks for a boundary paused mid-buffer.
+    private void watch() {
+        h.removeCallbacks(watcher);
+        Feeder f = feeder;
+        if (f == null) return;
+        if (f.failed) h.post(watcher);
+        else if (wantPlay && (f.ended || (f.feeding != null && f.feeding != cur))) {
+            h.postDelayed(watcher, WATCH_MS);
+        }
+    }
 
     // ---- The feeder: decode, stretch, write, and remember which sample is which ----
 
@@ -458,7 +468,8 @@ final class PcmEngine {
 
         // ---- Feeding ----
 
-        private Song feeding;
+        private volatile Song feeding;
+        private short[] stereo = new short[0];
         private long feedUs;                  // media time just after the last decoded sample
         private short[] carry = new short[0]; // input samples not yet used by the stretcher
         private double frac;                  // stretcher read position inside carry (frames)
@@ -603,20 +614,26 @@ final class PcmEngine {
                         }
                     } else dec.releaseOutputBuffer(o, false);
                     if (eos) {
-                        if (!openNextGapless()) { flushCarry(); ended = true; waitWhileQuiet(); return; }
+                        boolean more = openNextGapless();
+                        if (!more) {
+                            flushCarry();
+                            ended = true;
+                        }
+                        eng.h.post(eng::watch);
+                        if (!more) { waitWhileQuiet(); return; }
                         inputDone = false;
                     }
                 }
             } catch (InterruptedException ignored) {
             } catch (Exception e) {
-                if (!quit) { Log.w(TAG, "feeder", e); failed = true; }
+                if (!quit) { Log.w(TAG, "feeder", e); failed = true; eng.h.post(eng::watch); }
             } finally {
                 free();
             }
         }
 
         private void waitWhileQuiet() throws InterruptedException {
-            synchronized (this) { while (!quit) wait(1000); }
+            synchronized (this) { while (!quit) wait(); }
         }
 
         /** At the end of a song: go on with the next one in the same stream, if the format matches. */
@@ -658,7 +675,10 @@ final class PcmEngine {
 
         private short[] toStereo(java.nio.ShortBuffer sb, int samples) {
             int c = Math.max(1, ch), frames = samples / c;
-            short[] o = new short[frames * 2];
+            // write() consumes the packet before the decoder supplies the next one.
+            if (stereo.length != frames * 2) stereo = new short[frames * 2];
+            if (c == 2) { sb.get(stereo); return stereo; }
+            short[] o = stereo;
             for (int f = 0; f < frames; f++) {
                 short l = sb.get(f * c), r = c > 1 ? sb.get(f * c + 1) : l;
                 o[2 * f] = l;
@@ -672,13 +692,18 @@ final class PcmEngine {
          * the sound by 0.2 %: a 2 ms shift per second, far below what anyone can hear as pitch.
          */
         private void stretchAndWrite(short[] in, long inStartUs) throws InterruptedException {
+            feedUs = inStartUs + (long) (in.length / 2) * 1_000_000L / rate;
+            float sp = speed;
+            // At normal speed there is no need to copy or interpolate the samples.
+            if (sp == 1f && carry.length == 0 && frac == 0) {
+                write(in, inStartUs, feedUs);
+                return;
+            }
             short[] buf = new short[carry.length + in.length];
             System.arraycopy(carry, 0, buf, 0, carry.length);
             System.arraycopy(in, 0, buf, carry.length, in.length);
             int frames = buf.length / 2;
             long bufStartUs = inStartUs - (long) (carry.length / 2) * 1_000_000L / rate;
-            feedUs = inStartUs + (long) (in.length / 2) * 1_000_000L / rate;     // just after the last decoded sample
-            float sp = speed;
             int outFrames = (int) Math.floor((frames - 1 - frac) / sp);
             if (outFrames <= 0) { carry = buf; return; }
             short[] out = new short[outFrames * 2];
@@ -721,7 +746,11 @@ final class PcmEngine {
                 if (n < 0) throw new IllegalStateException("write " + n);
                 off += n;
                 if (off < out.length) {
-                    synchronized (this) { wait(playing ? 10 : 200); }
+                    synchronized (this) {
+                        // Keep short waits for a timed start. Normal playback buffers about 200 ms.
+                        if (!quit && playing) wait(startNs != 0 ? 10 : 30);
+                        while (!quit && !playing) wait();
+                    }
                 }
             }
             written += frames;

@@ -65,7 +65,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     private final WaveformExtractor waves;
     /** Song whose wave is shown or on its way (null = not asked yet, for example while the app was hidden). */
     private Song waveSong;
-    private boolean waveDone;
+    private boolean waveDone, trackNeedsRefresh;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SharedPreferences prefs;
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = this::onPrefChanged;
@@ -292,7 +292,6 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         onTrackChanged(player.getCurrent(), 0);
         onShuffleRepeatChanged();
         setPlayState(player.isPlaying(), false);
-        handler.post(tick);
     }
 
     /** Stops timers and listeners; call from Activity.onDestroy. */
@@ -1037,6 +1036,14 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     @Override public void onDetailsChanged(Song song) { onTrackChanged(song, 0); }
 
     @Override public void onTrackChanged(Song song, int direction) {
+        if (isAttachedToWindow() && getWindowVisibility() != VISIBLE) {
+            // Several tracks can pass while the screen is off. Draw only the current one on return.
+            trackNeedsRefresh = true;
+            pendingSwipe = -1;
+            swipeChange = false;
+            return;
+        }
+        trackNeedsRefresh = false;
         boolean wasPending = pendingTrack != null;
         pendingTrack = huddle.pendingTrack();
         if (pendingTrack != null) {
@@ -1124,13 +1131,22 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
 
     @Override protected void onWindowVisibilityChanged(int v) {
         super.onWindowVisibilityChanged(v);
+        handler.removeCallbacks(tick);
+        handler.removeCallbacks(preloadNeighbours);
+        handler.removeCallbacks(preloadNextWave);
         if (v != VISIBLE) {               // hidden: stop decoding; the current wave is asked again on return
             waves.cancel();
             if (!waveDone) waveSong = null;
             return;
         }
         Song s = player.getCurrent();
-        if (s != null && pendingTrack == null && s != waveSong) loadWave(s);
+        if (trackNeedsRefresh) onTrackChanged(s, 0);
+        else if (s != null && pendingTrack == null) {
+            if (s != waveSong) loadWave(s);
+            handler.postDelayed(preloadNeighbours, NEIGHBOUR_DELAY_MS);
+        }
+        updateSleepChip();
+        handler.post(tick);
     }
 
     private final Runnable preloadNeighbours = this::preloadNeighbours;
@@ -1181,12 +1197,13 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (!isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
             tabs.select(scene < .5f ? TabBar.PLAYING : library.searching() ? TabBar.SEARCH : TabBar.LIBRARY);
             if (pendingTrack == null) {
-                nav.setProgress(player.getPosition() / (float) Math.max(1, player.getDuration()));
-                if (player.getCurrent() != null) wave.setPosition(player.getPosition(), player.getDuration());
+                int position = player.getPosition(), duration = player.getDuration();
+                nav.setProgress(position / (float) Math.max(1, duration));
+                if (player.getCurrent() != null) wave.setPosition(position, duration);
             }
-            updateSleepChip();
             handler.postDelayed(this, player.isPlaying() ? 200 : 600);
         }
     };

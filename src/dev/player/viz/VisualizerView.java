@@ -81,7 +81,7 @@ public final class VisualizerView extends View implements Player.Listener {
     private boolean synthetic;
     private long lastReopen;
     private CoverPagerView cover;
-    private Song song;
+    private Song song, artRequested;
 
     // ---- values, all 0..1 ----
     private final float[] raw = new float[VizEngine.BANDS], target = new float[VizEngine.BANDS];
@@ -296,15 +296,19 @@ public final class VisualizerView extends View implements Player.Listener {
     @Override public void onPlayStateChanged(boolean playing) { refresh(); kick(); }
 
     @Override public void onTrackChanged(Song s, int direction) {
+        if (song != s) {
+            artRequested = null;
+            setArt(null);
+            if (s == null) setColors(Colors.FALLBACK);
+        }
         song = s;
         textWidth = -1f;
         refresh();
-        if (s == null) {
-            setArt(null);
-            setColors(Colors.FALLBACK);
-            invalidate();
-            return;
-        }
+        invalidate();
+    }
+
+    private void loadArt(Song s) {
+        artRequested = s;
         art.load(s, ART_PX, b -> { if (s == song) { setArt(b); invalidate(); } });
         art.load(s, COLOR_ART_PX, b -> {
             if (s != song) return;
@@ -348,11 +352,14 @@ public final class VisualizerView extends View implements Player.Listener {
 
     /** Starts or stops listening to match the current state. */
     private void refresh() {
-        boolean was = permitted;
-        permitted = hasPermission();
-        if (permitted != was) invalidate();
-        boolean want = on && song != null && attached && windowVisible && coverShown && !covered && player.isPlaying()
-                && permitted;
+        boolean visible = on && song != null && attached && windowVisible && coverShown && !covered;
+        if (visible) {
+            if (artRequested != song) loadArt(song);
+            boolean was = permitted;
+            permitted = hasPermission();
+            if (permitted != was) invalidate();
+        }
+        boolean want = visible && permitted && player.isPlaying();
         if (want && !capturing) startCapture();
         else if (!want && capturing) stopCapture();
         kick();
@@ -379,7 +386,7 @@ public final class VisualizerView extends View implements Player.Listener {
 
     /** Makes sure a frame is coming. */
     private void kick() {
-        if (frameQueued || !attached) return;
+        if (frameQueued || !attached || !windowVisible || (!on && showT <= 0f)) return;
         frameQueued = true;
         lastFrame = 0;
         Choreographer.getInstance().postFrameCallback(frame);
