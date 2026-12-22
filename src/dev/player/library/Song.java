@@ -82,6 +82,16 @@ public final class Song {
         return s;
     }
 
+    private boolean preview;
+
+    public static Song preview(long id, java.io.File file, String name, int duration) {
+        Song song = external(id, file, name, "Shared audio", "Muse", duration);
+        song.preview = true;
+        return song;
+    }
+
+    public boolean isPreview() { return preview; }
+
     /** True for songs made by external(). */
     public boolean isExternal() { return fileUri != null; }
 

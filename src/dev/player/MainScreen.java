@@ -1368,6 +1368,13 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     // Wave
     // =====================================================================================
 
+    void showPreview() {
+        if (menu != null) menu.dismiss();
+        while (!panels.isEmpty()) closePanel();
+        hidePermissionScreen();
+        selectTab(TabBar.PLAYING);
+    }
+
     void selectTab(int which) {
         switch (which) {
             case TabBar.LIBRARY: openLibrary(library::showHome); break;
@@ -1420,14 +1427,15 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         else a.set(right - Ui.dpi(40), Math.round(t + cr.bottom - Ui.dp(52)), right, Math.round(t + cr.bottom - Ui.dp(10)));
         Context c = getContext();
         boolean liked = isLiked(s);
-        DarkMenu m = new DarkMenu(c).header(s.label(), basicMetaLine(s))
-                .item(liked ? Icons.HEART_FILLED : Icons.HEART, liked ? "Unlike" : "Like", this::onLikeTapped);
+        DarkMenu m = new DarkMenu(c).header(s.label(), basicMetaLine(s));
+        if (s.isPreview()) m.item(Icons.PLAYLIST, "Return to my queue", player::endPreview);
+        else m.item(liked ? Icons.HEART_FILLED : Icons.HEART, liked ? "Unlike" : "Like", this::onLikeTapped);
         // Songs shared from another phone are not in the library: they cannot go in a playlist or be deleted.
         if (!s.isExternal()) {
             m.item(Icons.PLAYLIST, "Add to playlist", () -> addToPlaylist(s));
             m.item(Icons.DELETE, "Delete", () -> deleteSong(s));
         }
-        m.item(Icons.LYRICS, "Lyrics", this::openLyrics);
+        if (!s.isPreview()) m.item(Icons.LYRICS, "Lyrics", this::openLyrics);
         m.item(Icons.SLEEP, "Sleep timer", this::openSleepTimer);
         m.item(Icons.EQ, "Visualizer", viz.isOn() ? "On" : "Off", viz::toggle);
         if (dev.player.huddle.Huddle.get(c).role() == dev.player.huddle.Huddle.JOINED)

@@ -12,6 +12,7 @@ import android.util.Log;
 import android.widget.Toast;
 
 import dev.player.Prefs;
+import dev.player.huddle.Huddle;
 import dev.player.fx.AudioOutputs;
 import dev.player.fx.Eq;
 import dev.player.fx.SleepTimer;
@@ -65,7 +66,12 @@ public final class Player implements Engine.Callback {
     private final AudioManager audio;
     private final Engine engine;
     private final int sessionId;
-    private final Queue q = new Queue();
+    private Queue q = new Queue();
+    private Queue beforePreview;
+    private Song preview;
+    private int beforePosition, beforeCategory;
+    private long interruptedSong;
+    private final long interruptedAt;
     private final ArrayList<Listener> listeners = new ArrayList<>();
 
     private boolean playing, restored, resumeOnFocus, ducked, debugMute;
@@ -105,6 +111,8 @@ public final class Player implements Engine.Callback {
         app = c.getApplicationContext();
         prefs = app.getSharedPreferences("player", Context.MODE_PRIVATE);
         place = app.getSharedPreferences("player_place", Context.MODE_PRIVATE);
+        interruptedSong = place.getLong("playing_song", 0);
+        interruptedAt = place.getLong("playing_time", 0);
         audio = app.getSystemService(AudioManager.class);
         int sid = audio.generateAudioSessionId();
         sessionId = sid > 0 ? sid : 0;
@@ -150,11 +158,53 @@ public final class Player implements Engine.Callback {
     }
 
     private void setList(List<Song> list, int index, int cat, int direction) {
+        if (beforePreview != null && !list.contains(preview)) {
+            q = beforePreview;
+            forgetPreview();
+            fireModes();
+        }
         category = cat;
         q.set(list, index);
         restored = true;
         fireQueue();
         open(true, 0, direction);
+    }
+
+    /** A shared file gets a temporary queue. Keep it out of saved playlists and Huddle. */
+    public void preview(Song song) {
+        if (!song.isPreview() || Huddle.active()) return;
+        pause();
+        if (beforePreview == null) {
+            beforePreview = q;
+            beforePosition = getPosition();
+            beforeCategory = category;
+        } else deletePreviewFile();
+        preview = song;
+        q = new Queue();
+        setList(Collections.singletonList(song), 0, CATEGORY_ALBUM, 0);
+        fireModes();
+    }
+
+    private void deletePreviewFile() {
+        java.io.File file = new java.io.File(preview.path);
+        SAVE.execute(file::delete);
+    }
+
+    private void forgetPreview() {
+        deletePreviewFile();
+        preview = null;
+        beforePreview = null;
+    }
+
+    public void endPreview() {
+        if (beforePreview == null) return;
+        pause();
+        q = beforePreview;
+        category = beforeCategory;
+        forgetPreview();
+        fireQueue();
+        fireModes();
+        open(false, beforePosition, 0);
     }
 
     /** Plays if paused, pauses if playing. */
@@ -174,6 +224,7 @@ public final class Player implements Engine.Callback {
     /** Pauses playback. */
     public void pause() {
         if (remote("pause", 0)) return;
+        interruptedSong = 0;
         resumeOnFocus = false;
         playAfterRestore = false;
         pauseInternal();
@@ -200,6 +251,7 @@ public final class Player implements Engine.Callback {
 
     /** Stop immediately, keeping the queue and position for the next explicit play. */
     void stopFromNotification() {
+        interruptedSong = 0;
         stopSeek();
         remote("pause", 0);
         resumeOnFocus = false;
@@ -288,6 +340,7 @@ public final class Player implements Engine.Callback {
         if (!engine.hasSong()) { pendingSeek = Math.max(0, ms); pendingExact = false; return; }
         engine.seekTo(Math.max(0, Math.min(ms, Math.max(0, engine.duration() - 500))));
         if (service != null) service.updateState();
+        savePosition();
         for (Listener l : new ArrayList<>(listeners)) l.onSeeked(ms);
     }
 
@@ -328,6 +381,7 @@ public final class Player implements Engine.Callback {
     /** Removes a queue item; if it was playing, the next one starts. */
     public void removeQueueItem(int i) {
         if (i < 0 || i >= q.order.size()) return;
+        if (q.order.get(i) == preview) { endPreview(); return; }
         boolean wasCurrent = q.remove(i);
         fireQueue();
         if (wasCurrent) open(wantsPlay(), 0, 0);
@@ -520,6 +574,7 @@ public final class Player implements Engine.Callback {
 
     /** Replaces the queue with list (no shuffle, no repeat) and opens item index at posMs. No hook. */
     public void syncOpen(List<Song> list, int index, int posMs, boolean play) {
+        if (beforePreview != null) forgetPreview();
         category = CATEGORY_ALBUM;
         q.shuffle = false;
         q.repeat = REPEAT_OFF;
@@ -575,7 +630,9 @@ public final class Player implements Engine.Callback {
         if (on == engine.exact()) return;
         // A host can have Play selected while the engine is still waiting for listeners.
         engine.setExact(on, playing);
-        updateNext();
+        // Switching engines cancels an in-flight open, including a return from a voice note.
+        if (opening) open(openPlay, pendingSeek, 0);
+        else updateNext();
     }
 
     /** Media time in microseconds at the supplied System.nanoTime, or -1 when unavailable. */
@@ -734,6 +791,8 @@ public final class Player implements Engine.Callback {
         }
         if (on == playing) { if (service != null) service.updateState(); return; }
         playing = on;
+        if (on) savePosition();
+        else if (!opening && !resumeOnFocus) interruptedSong = 0;
         for (Listener l : new ArrayList<>(listeners)) l.onPlayStateChanged(on);
     }
 
@@ -885,12 +944,13 @@ public final class Player implements Engine.Callback {
 
     /** Saves queue, index and position now (also done automatically). */
     public void save() {
+        if (beforePreview != null) return;
         final ArrayList<Song> original = new ArrayList<>(q.original);
         final ArrayList<Song> order = q.shuffle ? new ArrayList<>(q.order) : null;
-        final int index = q.index, pos = getPosition(), repeat = q.repeat, cat = category;
+        savePosition();
+        final int repeat = q.repeat, cat = category;
         final boolean shuffle = q.shuffle;
         SAVE.execute(() -> {
-            place.edit().putInt("index", index).putInt("pos", pos).apply();
             prefs.edit()
                     .putString("original", ids(original))
                     .putString("order", order != null ? ids(order) : "")
@@ -901,9 +961,28 @@ public final class Player implements Engine.Callback {
         });
     }
 
-    private void savePosition() {
+    public void savePosition() {
+        if (beforePreview != null || !restored) return;
         final int index = q.index, pos = getPosition();
-        SAVE.execute(() -> place.edit().putInt("index", index).putInt("pos", pos).apply());
+        Song song = q.current();
+        long id = playing && !Huddle.active() && song != null && !song.isExternal() ? song.id : 0;
+        long now = System.currentTimeMillis();
+        SAVE.execute(() -> place.edit().putInt("index", index).putInt("pos", pos)
+                .putLong("playing_song", id).putLong("playing_time", now).apply());
+    }
+
+    /** Only a recent system interruption can resume solo music. Huddle restores its own state. */
+    public boolean recoverPlayback() {
+        long id = interruptedSong;
+        long age = System.currentTimeMillis() - interruptedAt;
+        if (id == 0 || age < 0 || age > 90000 || Huddle.active() || !Library.hasPermission(app)) return false;
+        Library.get().load(app, () -> {
+            if (interruptedSong != id || Huddle.active() || wantsPlay()) return;
+            interruptedSong = 0;
+            if (q.current() != null && q.current().id == id) resume();
+            else if (service != null) service.stopSelf();
+        });
+        return true;
     }
 
     /** Called after each library load; restores the last session once, paused. */

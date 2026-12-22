@@ -489,12 +489,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void host(Properties saved) {
         if (role != IDLE || myName().isEmpty()) return;
+        player.endPreview();
         try {
             String rid = saved == null ? UUID.randomUUID().toString().substring(0, 8) : saved.getProperty("room");
             host = new HostCore(myName(), rid, (Files.StreamingSource) this::findFile, hostEvents, deviceId(), saved);
             room = myName();
             loadIndex();
             role = HOSTING;
+            player.savePosition();
             volume = new HuddleVolume(app, latency, host, null);
             talk.reset(host);
             lastMessage = "";
@@ -523,6 +525,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Use Wi-Fi Direct first. An approved Bluetooth link can also arrange a local hotspot. */
     public void join(Discovery.Room r) {
         if (role != IDLE || myName().isEmpty()) return;
+        player.endPreview();
         joinStarted = android.os.SystemClock.elapsedRealtime();
         role = JOINING;
         joinedRoom = r;
@@ -774,6 +777,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     void joinInvite(String key) {
         if (role != IDLE || myName().isEmpty()) return;
+        player.endPreview();
         joinStarted = android.os.SystemClock.elapsedRealtime();
         discovery.stopScan();
         loadIndex();
@@ -791,6 +795,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     /** Joins by address, for tests: "192.168.1.5:47820". */
     public void joinAddress(String hostPort) {
         if (role != IDLE) return;
+        player.endPreview();
         joinStarted = android.os.SystemClock.elapsedRealtime();
         String[] p = hostPort.split(":");
         role = JOINING;
@@ -1079,6 +1084,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         clearFailure();
         role = IDLE;
+        player.savePosition();
         lastMessage = "";
         HuddleService.stop(app);
         fire();

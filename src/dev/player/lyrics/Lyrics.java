@@ -85,7 +85,7 @@ public final class Lyrics {
      */
     public static void load(Context c, Song s, boolean forceOnline, Consumer<Result> cb) {
         Context app = c.getApplicationContext();
-        if (s == null) { MAIN.post(() -> cb.accept(new Result(NOT_FOUND, SRC_NONE, null, false))); return; }
+        if (s == null || s.isPreview()) { MAIN.post(() -> cb.accept(new Result(NOT_FOUND, SRC_NONE, null, false))); return; }
         boolean online = forceOnline || Prefs.bool(app, Prefs.LYRICS_ONLINE, true);
         LOCAL.execute(() -> {
             Result local = forceOnline ? null : local(s);

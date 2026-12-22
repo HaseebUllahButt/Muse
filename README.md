@@ -19,6 +19,19 @@ When you start or join a nearby Huddle, Muse tries to turn on Bluetooth. If your
 With **All files access**, Muse can rename new songs in selected folders.
 Online lyrics and cover searches can send song and artist names to external services.
 
+## Play a voice note or audio file
+
+1. Tap **Open with** or **Share** in WhatsApp or another app.
+2. Choose **Muse**. You can play an Opus voice note without adding it to your library.
+3. Open the track menu and tap **Return to my queue** to go back to your music.
+
+Muse plays one file at a time, up to 256 MB. Leave Huddle first to keep the audio private.
+
+## Keep listening
+
+Swipe Muse away from recent apps. Music and Huddle can continue. Tap the notification to return.
+If your phone stops Muse when you clear all apps, open **Settings** in Muse and tap **Keep listening**.
+
 ## Listen together with Huddle
 
 1. Open **Huddle** in Muse on both phones. For the simplest setup, connect

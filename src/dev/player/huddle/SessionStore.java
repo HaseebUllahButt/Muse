@@ -1,8 +1,6 @@
 package dev.player.huddle;
 
-import android.app.ActivityManager;
 import android.content.Context;
-import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.AtomicFile;
@@ -75,10 +73,7 @@ final class SessionStore {
             Properties data = new Properties();
             try (var in = file.openRead()) { data.load(in); }
             if (!serviceRestart && (data.containsKey("hosting") || !updatedSinceSave(app))) {
-                if (Build.VERSION.SDK_INT < 30) return null;
-                var exits = app.getSystemService(ActivityManager.class)
-                        .getHistoricalProcessExitReasons(app.getPackageName(), 0, 1);
-                if (exits.isEmpty() || !"OneKeyClean".equals(exits.get(0).getDescription())) return null;
+                if (!dev.player.BackgroundPlayback.cleanerStoppedMuse(app)) return null;
             }
             checked = true;
             long age = SystemClock.elapsedRealtime() - Long.parseLong(data.getProperty("time"));

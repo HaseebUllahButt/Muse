@@ -99,6 +99,12 @@ public class SettingsScreen extends PanelFrame {
             card.addView(link);
             sep(card);
         }
+        LinearLayout background = row();
+        background.setBackground(Ui.ripple(0, 0));
+        background.addView(textBlock("Keep listening", "Music and Huddle after you close Muse"));
+        background.setOnClickListener(v -> dev.player.BackgroundPlayback.show(c));
+        card.addView(background);
+        sep(card);
         sliderRow(card, "Crossfade", null,
                 Prefs.CROSSFADE_MS, 0, 24, 0, v -> v * 500, ms -> ms / 500,
                 v -> v == 0 ? "Off" : String.format(Locale.ROOT, "%.1f s", v / 2f));

@@ -19,6 +19,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (IncomingAudio.accepts(getIntent()) && (b != null ||
+                (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0))
+            setIntent(new Intent(Intent.ACTION_MAIN));
         Window w = getWindow();
         Compat.edgeToEdge(w);
         w.setStatusBarColor(0);
@@ -39,17 +42,48 @@ public class MainActivity extends Activity {
         handleDebugIntent(getIntent());
         screen = new MainScreen(this);
         setContentView(screen);
-        selectTab(getIntent());
-        handleDebugIntent(getIntent());
-        requestPermissionsIfNeeded();
+        if (!openAudio(getIntent())) {
+            selectTab(getIntent());
+            handleDebugIntent(getIntent());
+            if (player.getCurrent() == null || !player.getCurrent().isPreview()) requestPermissionsIfNeeded();
+            BackgroundPlayback.onLaunch(this, player);
+        }
     }
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         setIntent(i);
         if (screen == null) return;
+        if (openAudio(i)) return;
         selectTab(i);
         handleDebugIntent(i);
+    }
+
+    private boolean openAudio(Intent i) {
+        if (!IncomingAudio.accepts(i)) return false;
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        if (dev.player.huddle.Huddle.active()) {
+            message("Leave Huddle first to play this audio privately.");
+            return true;
+        }
+        IncomingAudio.open(this, i, song -> {
+            if (isDestroyed() || isFinishing() || dev.player.huddle.Huddle.active()) {
+                IncomingAudio.discard(song);
+                return;
+            }
+            if (song == null) {
+                message("Could not open this audio. Try sharing the file again.");
+                requestPermissionsIfNeeded();
+                return;
+            }
+            screen.showPreview();
+            player.preview(song);
+        });
+        return true;
+    }
+
+    private void message(String text) {
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show();
     }
 
     private void selectTab(Intent intent) {

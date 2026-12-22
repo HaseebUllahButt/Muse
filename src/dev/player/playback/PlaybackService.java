@@ -159,11 +159,22 @@ public class PlaybackService extends Service implements Player.Listener {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (closing) { stopSelf(); return START_NOT_STICKY; }
-        String a = intent == null ? null : intent.getAction();
+        if (intent == null) {
+            if (!player.isPlaying() && !player.recoverPlayback()) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+            return START_STICKY;
+        }
+        String a = intent.getAction();
         if (ACTION_TOGGLE.equals(a)) player.toggle();
         else if (ACTION_NEXT.equals(a)) player.next();
         else if (ACTION_PREV.equals(a)) player.prev();
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    @Override public void onTaskRemoved(Intent root) {
+        if (!closing) player.savePosition();
     }
 
     /** A late tap or a second dismiss must never start a new foreground service. */
