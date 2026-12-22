@@ -302,17 +302,24 @@ public class PlaybackService extends Service implements Player.Listener {
         return n;
     }
 
-    // A seek, a pause fade or a cold speaker can still be settling at the first update.
-    // Check once after the transition and only correct a clock that moved off course.
+    // Correct the clock as soon as the player finishes a transition. Cold output
+    // devices can take longer, so keep one delayed check without polling.
     private Snap clockAnchor;
-    private final Runnable settleClock = () -> {
-        if (closing) return;
+    private final Runnable settleClock = this::refreshClock;
+    void refreshClock() {
+        if (closing || clockAnchor == null) return;
         Snap before = clockAnchor;
         Snap now = snap();
         long expected = before.position + Math.round((now.at - before.at) * before.speed);
-        if (now.song == before.song && now.playing == before.playing
-                && Math.abs(now.position - expected) > 15) enqueue(now);
-    };
+        if (now.song != before.song || now.playing != before.playing) return;
+        if (now.speed == before.speed && Math.abs(now.position - expected) <= 15) return;
+        clockAnchor = now;
+        enqueue(now);
+        if (before.speed == 0f && now.speed > 0f) {
+            handler.removeCallbacks(settleClock);
+            handler.postDelayed(settleClock, 500);
+        }
+    }
 
     private void push() {
         handler.removeCallbacks(settleClock);

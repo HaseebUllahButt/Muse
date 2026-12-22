@@ -517,8 +517,8 @@ public final class Player implements Engine.Callback {
 
     float sessionSpeed() { return engine.sessionSpeed(); }
 
-    @Override public void onClockStarted() {
-        if (playing && service != null) service.updateState();
+    @Override public void onClockChanged() {
+        if (service != null) service.refreshClock();
     }
 
     /** The audio session shared by both internal players (for effects and visualizers). */

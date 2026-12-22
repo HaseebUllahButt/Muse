@@ -413,7 +413,7 @@ final class PcmEngine {
                 return;
             }
             clockRunning = true;
-            eng.cb.onClockStarted();
+            eng.cb.onClockChanged();
         }
 
         synchronized void pause() {

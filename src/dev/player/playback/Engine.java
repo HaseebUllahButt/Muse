@@ -36,8 +36,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         void onError();
         /** True while listening together: no crossfade, no user speed (gapless stays). */
         boolean syncActive();
-        /** The first music frame has reached the speaker after a start or seek. */
-        void onClockStarted();
+        /** An asynchronous start, seek or pause has reached the player. */
+        void onClockChanged();
         /** ReplayGain volume factor (0..1) for a song. Never blocks: if the tags are not read yet it
          *  returns a safe guess, reads them in the background and calls refreshGains() after. */
         float songGain(Song s);
@@ -137,6 +137,9 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             PcmEngine p = pcm;
             pcm = null;
             p.release();
+            // The user may have changed the solo speed while the group played at 1x.
+            syncSpeed = 1f;
+            speed = userSpeed;
             if (s != null && load(s)) {
                 if (pos > 0) seekExact(pos);
                 if (play) start(false);
@@ -158,7 +161,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     boolean exact() { return pcm != null; }
 
     // Huddle follows the host's normal clock, regardless of the saved solo speed.
-    float sessionSpeed() { return pcm == null ? userSpeed : pcm.clockRunning() ? 1f : 0f; }
+    float sessionSpeed() {
+        if (pcm != null) return pcm.clockRunning() ? 1f : 0f;
+        return cur == null ? 0f : cur.speed;
+    }
 
     /** Opens a song (paused) on the calling thread; blocks for tens of ms. Returns false if it cannot be played. */
     boolean load(Song s) {
@@ -385,10 +391,16 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         if (queued) {
             final Track t = cur;
             t.fresh = false;
+            t.lastAt = SystemClock.uptimeMillis();
             t.io++;
             IO.execute(() -> {
                 try { if (!t.mp.isPlaying()) t.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
-                h.post(() -> { t.io--; if (t == cur && wantPlay) applySpeed(t); });
+                h.post(() -> {
+                    t.io--;
+                    if (t != cur || !wantPlay) return;
+                    applySpeed(t);
+                    cb.onClockChanged();
+                });
             });
         } else if (!wasRunning) {
             try { cur.mp.start(); } catch (IllegalStateException e) { Log.w(TAG, "start failed", e); }
@@ -413,7 +425,10 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             t.io++;                       // counted, so a quick play after this queues behind it
             IO.execute(() -> {
                 try { if (t.mp.isPlaying()) t.mp.pause(); } catch (IllegalStateException ignored) { }
-                h.post(() -> t.io--);
+                h.post(() -> {
+                    t.io--;
+                    if (t == cur && !wantPlay) cb.onClockChanged();
+                });
             });
             return;
         }
@@ -423,6 +438,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             t.ramp(0f, FADE_OUT_MS, false, () -> {
                 if (t == cur && !wantPlay) {
                     try { t.mp.pause(); } catch (IllegalStateException ignored) { }
+                    cb.onClockChanged();
                 }
             });
             kick();
@@ -538,7 +554,11 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         try { mp.setAudioSessionId(session); } catch (Exception e) { Log.w(TAG, "session id", e); }
         mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK);
         mp.setOnCompletionListener(this);
-        mp.setOnSeekCompleteListener(p -> { if (cur != null && p == cur.mp) watch(); });
+        mp.setOnSeekCompleteListener(p -> {
+            if (cur == null || p != cur.mp) return;
+            watch();
+            cb.onClockChanged();
+        });
         mp.setOnErrorListener(this);
         mp.setVolume(0f, 0f);
         return mp;
