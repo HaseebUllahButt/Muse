@@ -189,6 +189,7 @@ public class PlaybackService extends Service implements Player.Listener {
         if (closing) return;
         closing = true;
         pending.set(null);
+        handler.removeCallbacks(settleClock);
         handler.removeCallbacks(leaveForeground);
         handler.removeCallbacks(pressDone);
         session.setCallback(null);
@@ -204,6 +205,7 @@ public class PlaybackService extends Service implements Player.Listener {
 
     @Override public void onDestroy() {
         closing = true;
+        handler.removeCallbacks(settleClock);
         handler.removeCallbacks(leaveForeground);
         handler.removeCallbacks(pressDone);
         player.removeListener(this);
@@ -294,15 +296,34 @@ public class PlaybackService extends Service implements Player.Listener {
         n.art = n.song == artSong ? art : null;
         n.playing = player.isPlaying();
         n.position = player.getPosition();
-        n.duration = player.getDuration();
-        n.speed = player.getSpeed();
         n.at = SystemClock.elapsedRealtime();
+        n.duration = player.getDuration();
+        n.speed = n.playing ? player.sessionSpeed() : 0f;
         return n;
     }
 
-    /** Sends the newest state on BG; states not sent yet are replaced, not queued. */
+    // A seek, a pause fade or a cold speaker can still be settling at the first update.
+    // Check once after the transition and only correct a clock that moved off course.
+    private Snap clockAnchor;
+    private final Runnable settleClock = () -> {
+        if (closing) return;
+        Snap before = clockAnchor;
+        Snap now = snap();
+        long expected = before.position + Math.round((now.at - before.at) * before.speed);
+        if (now.song == before.song && now.playing == before.playing
+                && Math.abs(now.position - expected) > 15) enqueue(now);
+    };
+
     private void push() {
-        if (pending.getAndSet(snap()) != null) return;
+        handler.removeCallbacks(settleClock);
+        clockAnchor = snap();
+        enqueue(clockAnchor);
+        if (!clockAnchor.playing || clockAnchor.speed > 0f) handler.postDelayed(settleClock, 500);
+    }
+
+    /** Sends the newest state on BG; states not sent yet are replaced, not queued. */
+    private void enqueue(Snap state) {
+        if (pending.getAndSet(state) != null) return;
         BG.execute(() -> {
             Snap n = pending.getAndSet(null);
             if (n == null || closing) return;
@@ -323,7 +344,7 @@ public class PlaybackService extends Service implements Player.Listener {
                         | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP)
                 .addCustomAction(ACTION_CLOSE, CLOSE_LABEL, R.drawable.muse_close)
-                .setState(state, n.position, n.playing ? n.speed : 0f, n.at)
+                .setState(state, n.position, n.speed, n.at)
                 .build());
         if (s != null && (s != sentSong || n.art != sentArt || n.duration != sentDuration)) {
             sentSong = s;

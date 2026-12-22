@@ -111,6 +111,7 @@ final class PcmEngine {
     boolean hasSong() { return cur != null; }
     Song song() { return cur; }
     boolean isPlaying() { return cur != null && wantPlay; }
+    boolean clockRunning() { return wantPlay && feeder != null && feeder.clockRunning; }
     int duration() { return durMs; }
 
     int position() {
@@ -308,6 +309,9 @@ final class PcmEngine {
         private volatile boolean warm;
         private volatile int leadMs;
         private volatile long playNano;      // speaker timestamps older than the last start are stale
+        private volatile long firstMusicFrame = -1;
+        private volatile boolean clockRunning;
+        private final Runnable startClock = this::startClockAtSpeaker;
 
         /** What each stretch of written samples is: track frames [t0, t1) hold media [m0, m1) of a song. */
         private static final class Mark {
@@ -395,7 +399,21 @@ final class PcmEngine {
             // Do not let the speaker run out of samples during a long file lookup.
             if (positioning) { playAfterSeek = true; return; }
             try { playNano = System.nanoTime(); at.play(); playing = true; pausedMediaUs = -1; } catch (Exception e) { Log.w(TAG, "play", e); }
+            if (firstMusicFrame >= 0 && !clockRunning) eng.h.post(startClock);
             notifyAll();
+        }
+
+        // Android advances a playing media session from its last position and speed.
+        // Keep it still through warm-up. Sample the real clock once music reaches the speaker.
+        private void startClockAtSpeaker() {
+            if (eng.feeder != this || !eng.wantPlay || !playing || clockRunning) return;
+            long left = firstMusicFrame - heardFrame(System.nanoTime());
+            if (left >= 0) {
+                eng.h.postDelayed(startClock, 15 + left * 1000L / rate);
+                return;
+            }
+            clockRunning = true;
+            eng.cb.onClockStarted();
         }
 
         synchronized void pause() {
@@ -403,12 +421,15 @@ final class PcmEngine {
             if (quit || !playing) return;
             pausedMediaUs = mediaUsAt(System.nanoTime());
             playing = false;
+            clockRunning = false;
+            eng.h.removeCallbacks(startClock);
             try { at.pause(); } catch (Exception ignored) { }
             tsFrame = -1;
         }
 
         void quit() {
             quit = true;
+            eng.h.removeCallbacks(startClock);
             // Never started (a stale load): its thread will not free the decoder and speaker, so do it here.
             if (getState() == State.NEW) { free(); return; }
             synchronized (this) { notifyAll(); }
@@ -754,6 +775,10 @@ final class PcmEngine {
                         while (!quit && !playing) wait();
                     }
                 }
+            }
+            if (firstMusicFrame < 0 && m1 > m0 && !quit) {
+                firstMusicFrame = written;
+                eng.h.post(startClock);
             }
             written += frames;
         }

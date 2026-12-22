@@ -515,6 +515,12 @@ public final class Player implements Engine.Callback {
     /** Current playback speed. */
     public float getSpeed() { return speed; }
 
+    float sessionSpeed() { return engine.sessionSpeed(); }
+
+    @Override public void onClockStarted() {
+        if (playing && service != null) service.updateState();
+    }
+
     /** The audio session shared by both internal players (for effects and visualizers). */
     public int getAudioSessionId() { return sessionId; }
 
@@ -661,6 +667,7 @@ public final class Player implements Engine.Callback {
         if (opening) { pendingSeek = Math.max(0, ms); pendingExact = true; return; }
         if (!engine.hasSong()) return;
         engine.seekExact(Math.max(0, Math.min(ms, Math.max(0, engine.duration() - 50))));
+        if (service != null) service.updateState();
     }
 
     /** Small speed change (for example 0.98 to 1.02) to stay in time with other phones. */
@@ -671,6 +678,7 @@ public final class Player implements Engine.Callback {
         if (on == engine.exact()) return;
         // A host can have Play selected while the engine is still waiting for listeners.
         engine.setExact(on, playing);
+        if (service != null) service.updateState();
         // Switching engines cancels an in-flight open, including a return from a voice note.
         if (opening) open(openPlay, pendingSeek, 0);
         else updateNext();

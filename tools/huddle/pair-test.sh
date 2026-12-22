@@ -13,6 +13,14 @@ say() { printf '%-34s %s\n' "$1" "$2" | tee -a "$OUT/summary.txt"; }
 start() { adb -s "$1" shell "am start -n $P/$A $(printf '%q ' "${@:2}")" >/dev/null 2>&1; }
 log() { adb -s "$1" logcat -d -s Huddle HuddleOpus HuddleFind AndroidRuntime 2>/dev/null; }
 
+# At normal speed, update time minus song position is the start time on this phone.
+# A pause samples the speaker again. Its start time must match the timer shown before pause.
+timer_origin() {
+  adb -s "$1" shell dumpsys media_session | grep -F -A16 "package=$P" |
+    sed -nE "s/.*state=$2[(][0-9]+[)], position=([0-9]+),.*speed=$3[.]0+, updated=([0-9]+).*/\2 \1/p" |
+    awk 'NR == 1 {printf "%.0f\n", $1 - $2}'
+}
+
 HA=$(api "$H"); GA=$(api "$G")
 say "host $H" "Android API $HA"; say "guest $G" "Android API $GA"
 
@@ -61,7 +69,16 @@ opus=$(grep -m1 "KB ->" "$OUT/host-1.log" | sed 's/.*HuddleOpus *: //')
 [ -n "$opus" ] && say "next song made small (Opus)" "PASS  $opus" || say "next song made small (Opus)" "WAIT (not next yet)"
 
 # Pause, play, jump.
+origin=$(timer_origin "$G" PLAYING 1)
 start "$H" --ez huddle_pause true; sleep 4
+paused=$(timer_origin "$G" PAUSED 0)
+if [[ -n $origin && -n $paused ]]; then
+  delta=$((paused - origin))
+  if (( ${delta#-} <= 100 )); then say "guest Android timer" "PASS  $delta ms"
+  else say "guest Android timer" "FAIL  $delta ms"; fi
+else
+  say "guest Android timer" "FAIL  missing state or wrong speed"
+fi
 start "$H" --ez huddle_resume true; sleep 6
 start "$H" --ei huddle_seek 90000; sleep 12
 log "$G" > "$OUT/guest-2.log"

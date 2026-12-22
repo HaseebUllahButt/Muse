@@ -36,6 +36,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
         void onError();
         /** True while listening together: no crossfade, no user speed (gapless stays). */
         boolean syncActive();
+        /** The first music frame has reached the speaker after a start or seek. */
+        void onClockStarted();
         /** ReplayGain volume factor (0..1) for a song. Never blocks: if the tags are not read yet it
          *  returns a safe guess, reads them in the background and calls refreshGains() after. */
         float songGain(Song s);
@@ -154,6 +156,9 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     boolean releaseAt(long timeNs) { return pcm != null && pcm.releaseAt(timeNs); }
 
     boolean exact() { return pcm != null; }
+
+    // Huddle follows the host's normal clock, regardless of the saved solo speed.
+    float sessionSpeed() { return pcm == null ? userSpeed : pcm.clockRunning() ? 1f : 0f; }
 
     /** Opens a song (paused) on the calling thread; blocks for tens of ms. Returns false if it cannot be played. */
     boolean load(Song s) {
