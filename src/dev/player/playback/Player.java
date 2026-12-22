@@ -93,6 +93,8 @@ public final class Player implements Engine.Callback {
     private boolean playAfterRestore;
     private int seekDir, seekTicks;
     private AudioFocusRequest focus;
+    private boolean transientLoss, callMode, manualRejoin;
+    private Runnable stopModeWatch;
     PlaybackService service;          // set by the service while it runs
     private boolean serviceStarting;
     private float speed = 1f;
@@ -212,6 +214,11 @@ public final class Player implements Engine.Callback {
 
     /** Starts or continues playback of the current song. */
     public void resume() {
+        if (remote != null && (transientLoss || callMode)) return;
+        if (manualRejoin) {
+            manualRejoin = false;
+            if (remote != null && remote.onInterruption(false)) return;
+        }
         if (remote("play", 0)) return;
         if (q.current() == null) { if (!restored) playAfterRestore = true; return; }
         if (opening) { openPlay = true; return; }   // starts when it is ready
@@ -247,7 +254,10 @@ public final class Player implements Engine.Callback {
     boolean resumePending() { return resumeOnFocus; }
 
     /** Do not resume when the interruption ends (headphones were unplugged meanwhile). */
-    void cancelResume() { resumeOnFocus = false; }
+    void cancelResume() {
+        resumeOnFocus = false;
+        if (remote != null && (transientLoss || callMode) && remote.waitForHost()) manualRejoin = true;
+    }
 
     /** Stop immediately, keeping the queue and position for the next explicit play. */
     void stopFromNotification() {
@@ -541,7 +551,7 @@ public final class Player implements Engine.Callback {
 
     private void onOutputChanged(String oldKey, String newKey) {
         // Headphones gone (also during a call): never resume on the loudspeaker afterwards.
-        if (AudioOutputs.isHeadset(oldKey) && !AudioOutputs.isHeadset(newKey)) resumeOnFocus = false;
+        if (AudioOutputs.isHeadset(oldKey) && !AudioOutputs.isHeadset(newKey)) cancelResume();
         // Only while the notification is still up: Android 12+ will not let a background app bring it back.
         if (AudioOutputs.isHeadset(newKey) && !AudioOutputs.isHeadset(oldKey) && !playing
                 && q.current() != null && settings.getBoolean(Prefs.RESUME_ON_HEADSET, false)
@@ -561,6 +571,8 @@ public final class Player implements Engine.Callback {
         default boolean deferStart() { return false; }
         default boolean canChain() { return true; }
         default boolean waitForHost() { return false; }
+        /** True if the host controls playback on this phone. */
+        default boolean onInterruption(boolean held) { return false; }
         /** The user picked a song to play. Return true to stop the normal action. */
         default boolean onPlay(Song s) { return false; }
     }
@@ -568,7 +580,36 @@ public final class Player implements Engine.Callback {
     private Remote remote;
 
     /** Sets or clears (null) the control hook. */
-    public void setRemote(Remote r) { remote = r; }
+    public void setRemote(Remote r) {
+        if (remote == r) return;
+        if (stopModeWatch != null) { stopModeWatch.run(); stopModeWatch = null; }
+        if (remote != null && remote.waitForHost()) resumeOnFocus = false;
+        remote = r;
+        callMode = manualRejoin = false;
+        if (r != null && android.os.Build.VERSION.SDK_INT >= 31) watchCallMode();
+        if (r != null && transientLoss) r.onInterruption(true);
+    }
+
+    // A voice call may change the output route before Android takes or restores audio focus.
+    @android.annotation.TargetApi(31)
+    private void watchCallMode() {
+        AudioManager.OnModeChangedListener listener = mode -> {
+            if (remote == null) return;
+            boolean call = mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_IN_CALL
+                    || mode == AudioManager.MODE_RINGTONE;
+            if (callMode == call) return;
+            callMode = call;
+            if (call) interruptAudio();
+            else returnToAudio();
+        };
+        audio.addOnModeChangedListener(app.getMainExecutor(), listener);
+        stopModeWatch = () -> audio.removeOnModeChangedListener(listener);
+        listener.onModeChanged(audio.getMode());
+    }
+
+    public boolean syncBlocked() {
+        return remote != null && (transientLoss || callMode || manualRejoin);
+    }
 
     private boolean remote(String cmd, int arg) { return remote != null && remote.onCommand(cmd, arg); }
 
@@ -871,6 +912,7 @@ public final class Player implements Engine.Callback {
     // ---- Audio focus ----
 
     private boolean requestFocus() {
+        if (syncBlocked()) return false;
         if (debugMute) return true;
         if (focus == null) {
             focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -886,21 +928,47 @@ public final class Player implements Engine.Callback {
         return true;
     }
 
+    private void interruptAudio() {
+        if (wantsPlay()) {
+            resumeOnFocus = true;
+            pauseInternal();
+        }
+        if (remote != null) remote.onInterruption(true);
+    }
+
+    private void returnToAudio() {
+        if (syncBlocked() || transientLoss) return;
+        boolean resume = resumeOnFocus;
+        resumeOnFocus = false;
+        // A listener must never send Play to the group when a call ends.
+        if (remote != null && remote.onInterruption(false)) return;
+        if (resume) resume();
+    }
+
     private void onFocusChange(int change) {
         switch (change) {
             case AudioManager.AUDIOFOCUS_GAIN:
                 ducked = false;
                 applyVolume();
-                if (resumeOnFocus) { resumeOnFocus = false; resume(); }
+                if (transientLoss) {
+                    transientLoss = false;
+                    returnToAudio();
+                }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
+                transientLoss = false;
                 resumeOnFocus = false;
+                if (remote != null && remote.waitForHost() && !callMode) {
+                    manualRejoin = true;
+                    remote.onInterruption(true);
+                }
                 ducked = false;           // the pause fades at the old level; the next play is at full volume
                 pauseInternal();
                 audio.abandonAudioFocusRequest(focus);
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                if (playing) { resumeOnFocus = true; pauseInternal(); }
+                transientLoss = true;
+                interruptAudio();
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
                 ducked = true;

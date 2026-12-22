@@ -95,6 +95,8 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         final String token = randomToken();
         /** "joining", "loading", "sync" and so on; progress 0..100 or -1; errMs = last sync error. */
         public volatile String status = "joining", readyKey = "", bufferedKey = "";
+        /** A listener with a local audio interruption will catch up after the group starts. */
+        public boolean interrupted() { return "interrupted".equals(status); }
         public volatile long primed;
         public volatile int leadMs;
         public volatile int progress = -1, errMs;
@@ -254,7 +256,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         for (Member m : members) {
             m.readyKey = "";
             m.primed = 0;
-            m.status = "wait";
+            if (!m.interrupted()) m.status = "wait";
         }
         broadcast(track);
     }
@@ -262,8 +264,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public boolean allReady(String key) {
         if (key == null || !missing.isEmpty()) return false;
         long now = System.nanoTime();
-        for (Member m : members)
-            if (!m.conn.responding(now) || !key.equals(m.readyKey) || "failed".equals(m.status)) return false;
+        for (Member m : members) {
+            if (!m.conn.responding(now)) return false;
+            if (!m.interrupted() && (!key.equals(m.readyKey) || "failed".equals(m.status))) return false;
+        }
         return true;
     }
 
@@ -287,7 +291,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     }
 
     public void prime(String key, int position, long request) {
-        for (Member m : members) if (m.primed != request && key.equals(m.readyKey))
+        for (Member m : members) if (!m.interrupted() && m.primed != request && key.equals(m.readyKey))
             m.conn.send(new Msg("prime").put("key", key).put("pos", position).put("id", request));
     }
 

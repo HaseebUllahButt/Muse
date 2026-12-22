@@ -367,7 +367,10 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             if (first.canChain()) throw new AssertionError("Started an unbuffered next song");
             listener.bufferedKey = song.key;
             if (!first.canChain()) throw new AssertionError("Buffered transition blocked");
+            first.onMsg(listener.conn, new dev.player.huddle.core.Msg("status").put("s", "interrupted"));
             first.setTrack(song);
+            if (!first.allReady(song.key)) throw new AssertionError("Local audio interruption blocked the group");
+            first.onMsg(listener.conn, new dev.player.huddle.core.Msg("status").put("s", "checking"));
             if (first.allReady(song.key)) throw new AssertionError("Started before download");
             listener.readyKey = song.key;
             listener.status = "failed";

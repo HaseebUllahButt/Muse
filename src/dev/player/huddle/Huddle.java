@@ -337,6 +337,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     public String syncText() {
         if (reconnecting()) return "Reconnecting to " + room + "…";
         if (role != JOINED) return "";
+        if (player.syncBlocked()) return "Audio paused on this phone";
         if (want == null) return "Connected";
         if (failedTitle != null && !ready.containsKey(want.key)) return "Transfer stopped";
         if (progress == 0 && !ready.containsKey(want.key)) return "Preparing song…";
@@ -375,6 +376,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private static String memberStatus(HostCore.Member m) {
         switch (m.displayStatus(System.nanoTime())) {
             case "silent": return "No response";
+            case "interrupted": return "Audio paused";
             case "checking": return "Checking timing";
             case "failed": return "Transfer stopped";
             case "loading": return m.progress == 0 ? "Preparing song" : m.progress > 0 ? "Getting song " + m.progress + "%" : "Getting song";
@@ -1726,6 +1728,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         boolean ready = player.speakerReady() && host.allReady(hostKey);
         int lead = 0;
         for (HostCore.Member m : host.members) {
+            if (m.interrupted()) continue;
             if (!hostKey.equals(m.readyKey) || m.primed != request) ready = false;
             else lead = Math.max(lead, m.leadMs);
         }
@@ -2465,7 +2468,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
         @Override public void onPrime(String key, int position, long request) {
             post(() -> {
-                if (role != JOINED || !guest.clock.ready() || want == null || !want.key.equals(key)
+                if (role != JOINED || player.syncBlocked() || !guest.clock.ready() || want == null || !want.key.equals(key)
                         || player.getCurrent() == null || ready.get(key) != player.getCurrent() || request == 0) return;
                 if (guestWarming == request) { acknowledged = false; follow(); return; }
                 selfWarm = 0;
@@ -2768,8 +2771,23 @@ public final class Huddle implements Player.Listener, Player.Remote {
         });
     }
 
+    @Override public boolean onInterruption(boolean held) {
+        if (!waitForHost()) return false;
+        // Discard starts timed for the old speaker route. Keep receiving tracks and host state.
+        selfWarm = guestWarming = scheduledAt = settleUntil = 0;
+        needStart = true;
+        inSync = false;
+        if (held) {
+            sendStatus("interrupted");
+            fire();
+        } else {
+            refreshTiming();
+        }
+        return true;
+    }
+
     private void follow() {
-        if (role != JOINED || guest == null) return;
+        if (role != JOINED || guest == null || player.syncBlocked()) return;
         long now = System.nanoTime();
         boolean precise = guest.clock.canCorrect(now);
         if (!precise) {
@@ -2899,7 +2917,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void sendStatus(String status) {
         GuestCore g = guest;
-        if (g != null) g.sendStatus(status, progress, errMs); // Conn.send queues in order without blocking.
+        if (g != null) g.sendStatus(player.syncBlocked() ? "interrupted" : status, progress, errMs); // Conn.send queues in order without blocking.
     }
 
     // Guest controls go to the host.
