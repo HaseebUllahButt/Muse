@@ -23,10 +23,12 @@ public final class SongWave extends SeekBar {
         invalidate();
     }
 
+    int brightBars(int ms) { return (int) Math.ceil(ms * 64f / Math.max(1, getMax())); }
+
     @Override protected void onDraw(Canvas canvas) {
         float step = getWidth() / 64f, radius = step * .34f;
         float mid = getHeight() / 2f;
-        float played = getProgress() * 64f / Math.max(1, getMax());
+        int played = brightBars(getProgress());
         for (int i = 0; i < 64; i++) {
             float value = samples == null || samples.length == 0 ? 0 : samples[i * samples.length / 64];
             float height = mid * (.14f + .72f * value);

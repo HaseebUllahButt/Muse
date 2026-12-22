@@ -906,6 +906,10 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     // =====================================================================================
 
     private void applyScene(float t) {
+        if (scene >= 1f && t < 1f) {      // the player comes back: show the right time from the first frame
+            handler.removeCallbacks(tick);
+            handler.post(tick);
+        }
         scene = t;
         float inv = 1 - t;
         applyFades();
@@ -1199,12 +1203,16 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         @Override public void run() {
             if (!isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
             tabs.select(scene < .5f ? TabBar.PLAYING : library.searching() ? TabBar.SEARCH : TabBar.LIBRARY);
+            int delay = 500;
             if (pendingTrack == null) {
                 int position = player.getPosition(), duration = player.getDuration();
                 nav.setProgress(position / (float) Math.max(1, duration));
-                if (player.getCurrent() != null) wave.setPosition(position, duration);
+                if (scene < 1f && player.getCurrent() != null) {
+                    wave.setPosition(position, duration);
+                    delay = Math.min(delay, 1015 - position % 1000);   // just after the next second
+                }
             }
-            handler.postDelayed(this, player.isPlaying() ? 200 : 600);
+            handler.postDelayed(this, player.isPlaying() ? delay : 600);
         }
     };
 

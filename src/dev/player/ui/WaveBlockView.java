@@ -30,7 +30,8 @@ public final class WaveBlockView extends LinearLayout {
                 commit(bar.getProgress());
             }
             public void onProgressChanged(SeekBar bar, int ms, boolean user) {
-                elapsed.setText(dev.player.LibraryPages.formatTime(ms));
+                String label = dev.player.LibraryPages.formatTime(ms);
+                if (!label.contentEquals(elapsed.getText())) elapsed.setText(label);
                 if (user && !seeking) commit(ms);
             }
             private void commit(int ms) {
@@ -56,9 +57,14 @@ public final class WaveBlockView extends LinearLayout {
         if (target >= 0 && duration == wave.getMax() && android.os.SystemClock.uptimeMillis() - seekAt < 1000
                 && Math.abs(ms - target) > 1000) return;
         target = -1;
-        wave.setMax(Math.max(0, duration));
-        wave.setProgress(ms);
-        total.setText(dev.player.LibraryPages.formatTime(duration));
+        int length = Math.max(0, duration), shown = wave.getProgress();
+        boolean changed = length != wave.getMax();
+        if (changed) {
+            wave.setMax(length);
+            total.setText(dev.player.LibraryPages.formatTime(duration));
+        }
+        // Draw again only when the time label or the number of bright bars changes.
+        if (changed || ms / 1000 != shown / 1000 || wave.brightBars(ms) != wave.brightBars(shown)) wave.setProgress(ms);
     }
 
     public void setWave(float[] values) {

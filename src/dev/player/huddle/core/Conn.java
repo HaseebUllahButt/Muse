@@ -82,7 +82,7 @@ public final class Conn {
     private volatile long lastIn = System.nanoTime(), idleNs;
     // Even a paused guest sends a ping about once per second.
     boolean responding(long now) { return !closed && now - lastIn < 4_000_000_000L; }
-    private static final java.util.Set<Conn> watched = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<Conn> watched = new java.util.HashSet<>();
     private static Thread watchdog;
 
     /**
@@ -90,23 +90,42 @@ public final class Conn {
      * sends no "goodbye", so without this the other side would wait for ever.
      */
     public void setIdleLimit(int ms) {
-        idleNs = ms * 1_000_000L;
-        lastIn = System.nanoTime();
-        watched.add(this);
         synchronized (watched) {
+            if (closed) return;
+            idleNs = ms * 1_000_000L;
+            lastIn = System.nanoTime();
+            watched.add(this);
+            watched.notifyAll();
             if (watchdog != null) return;
-            watchdog = new Thread(() -> {
-                while (true) {
-                    try { Thread.sleep(500); } catch (InterruptedException e) { return; }
-                    long now = System.nanoTime();
-                    for (Conn c : watched) {
-                        if (c.closed) watched.remove(c);
-                        else if (now - c.lastIn > c.idleNs) { watched.remove(c); Diag.log("link", c.link.route() + " idle timeout"); c.link.abort(); c.close(); }
-                    }
-                }
-            }, "huddle-idle");
+            watchdog = new Thread(Conn::watchIdle, "huddle-idle");
             watchdog.setDaemon(true);
             watchdog.start();
+        }
+    }
+
+    /** Sleeps until the first link could run out of time. Ends when no link is left. */
+    private static void watchIdle() {
+        java.util.List<Conn> silent = new java.util.ArrayList<>();
+        while (true) {
+            synchronized (watched) {
+                long now = System.nanoTime(), wait = Long.MAX_VALUE;
+                for (var it = watched.iterator(); it.hasNext();) {
+                    Conn c = it.next();
+                    long left = c.idleNs - (now - c.lastIn);
+                    if (left <= 0) {
+                        it.remove();
+                        silent.add(c);
+                    } else wait = Math.min(wait, left);
+                }
+                if (silent.isEmpty()) {
+                    if (watched.isEmpty()) { watchdog = null; return; }
+                    try { watched.wait(wait / 1_000_000L + 1); }
+                    catch (InterruptedException e) { watchdog = null; return; }
+                }
+            }
+            // Closing calls the owner, so never do it while holding the lock.
+            for (Conn c : silent) { Diag.log("link", c.link.route() + " idle timeout"); c.link.abort(); c.close(); }
+            silent.clear();
         }
     }
 
@@ -192,8 +211,11 @@ public final class Conn {
     public boolean isClosed() { return closed; }
 
     public void close() {
-        if (closed) return;
-        closed = true;
+        synchronized (watched) {
+            if (closed) return;
+            closed = true;
+            if (watched.remove(this) && watched.isEmpty()) watched.notifyAll();
+        }
         queue.add(STOP);
         link.close();
         Handler h = handler;

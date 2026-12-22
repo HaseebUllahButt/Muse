@@ -9,7 +9,7 @@ javac -nowarn --release 17 -d "$OUT" \
   src/dev/player/huddle/Net.java tests/dev/player/huddle/NetTest.java \
   tests/dev/player/huddle/core/RouteTest.java \
   tests/dev/player/huddle/core/{TransferHealthTest,ClockHealthTest}.java \
-  tests/dev/player/huddle/core/JoinRaceTest.java \
+  tests/dev/player/huddle/core/JoinRaceTest.java tests/dev/player/huddle/core/IdleTest.java \
   tests/dev/player/huddle/core/LogTest.java \
   tests/dev/player/huddle/core/StreamingTest.java \
   src/dev/player/updates/Release.java tests/dev/player/updates/ReleaseTest.java \
@@ -24,6 +24,7 @@ java -cp "$OUT" dev.player.huddle.core.RouteTest
 java -cp "$OUT" dev.player.huddle.core.TransferHealthTest
 java -cp "$OUT" dev.player.huddle.core.ClockHealthTest
 java -cp "$OUT" dev.player.huddle.core.JoinRaceTest
+java -cp "$OUT" dev.player.huddle.core.IdleTest
 java -cp "$OUT" dev.player.huddle.core.LogTest
 java -cp "$OUT" dev.player.huddle.core.StreamingTest
 java -cp "$OUT" dev.player.updates.ReleaseTest

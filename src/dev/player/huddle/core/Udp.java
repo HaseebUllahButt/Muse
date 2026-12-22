@@ -19,7 +19,6 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Direct phone-to-phone links over any IP network, the internet included, on one UDP port.
@@ -301,20 +300,27 @@ public final class Udp {
         }
     }
 
-    /** A new stream or reset needs the timer now, not after its idle nap. */
+    /** New data, a closing stream or a reset needs the timer now, not after its idle nap. */
     private void wakeTick() {
         Thread t = ticker;
         if (t != null) java.util.concurrent.locks.LockSupport.unpark(t);
     }
 
+    private boolean busy() {
+        for (Stream s : streams.values()) if (s.busy()) return true;
+        return false;
+    }
+
     private void tickLoop() {
         long lastKeep = 0;
         while (!closed) {
-            // Nothing open: nap about 1 s instead of waking 100 times a second. Keep-alives still go every 4 s.
-            if (streams.isEmpty() && resets.isEmpty()) {
+            // Nothing on its way: nap about 1 s instead of waking 100 times a second. New data ends
+            // the nap. Keep-alives still go every 4 s.
+            if (resets.isEmpty() && !busy()) {
                 java.util.concurrent.locks.LockSupport.parkNanos(1_000_000_000L);
                 if (Thread.interrupted()) return;
-            } else {
+            }
+            if (busy()) {
                 try { Thread.sleep(10); } catch (InterruptedException e) { return; }
             }
             Runnable reset;
@@ -379,8 +385,10 @@ public final class Udp {
                 if (dead || closeBy != 0) throw new IOException("link closed");
                 int n = Math.min(PAYLOAD, len);
                 Seg s = new Seg(packet(DATA, id, nextSeq, b, off, n));
+                boolean first = flight.isEmpty();
                 flight.put(nextSeq++, s);
                 s.sentAt = System.nanoTime();
+                if (first) wakeTick();
                 send(s.p, s.p.length, peer);
                 off += n;
                 len -= n;
@@ -393,6 +401,7 @@ public final class Udp {
             Seg s = new Seg(packet(FIN, id, finSeq, null, 0, 0));
             flight.put(finSeq, s);
             s.sentAt = System.nanoTime();
+            wakeTick();
             send(s.p, s.p.length, peer);
         }
 
@@ -448,6 +457,9 @@ public final class Udp {
             cwnd = ssthresh;
         }
 
+        /** True while packets wait for an answer, or an answer or a close waits to go out. */
+        synchronized boolean busy() { return !dead && (!flight.isEmpty() || unacked > 0 || closeBy != 0); }
+
         synchronized void tick(long now) {
             if (dead) return;
             if (closeBy != 0) {
@@ -490,6 +502,7 @@ public final class Udp {
                     deliver();
                 }
                 if (++unacked >= ACK_EVERY || seq != expect - 1) sendAck();
+                else wakeTick();
             }
         }
 
@@ -557,10 +570,9 @@ public final class Udp {
                 while (cur == null || pos >= cur.length) {
                     if (cur != null && cur.length == 0) { ready.add(cur); return -1; }  // keep the end mark
                     try {
-                        cur = ready.poll(500, TimeUnit.MILLISECONDS);
+                        cur = ready.take(); // Every close path adds an empty packet.
                     } catch (InterruptedException e) { throw new InterruptedIOException(); }
                     pos = 0;
-                    if (cur == null && dead) return -1;
                 }
                 if (cur.length == 0) { ready.add(cur); return -1; }
                 int n = Math.min(len, cur.length - pos);
@@ -587,6 +599,7 @@ public final class Udp {
             // Let the transport thread drain queued data without blocking the caller.
             if (dead || closeBy != 0) return;
             closeBy = System.nanoTime() + 2_000_000_000L;
+            wakeTick();
             ready.add(new byte[0]);
             notifyAll();
         }

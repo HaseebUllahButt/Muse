@@ -2681,9 +2681,17 @@ public final class Huddle implements Player.Listener, Player.Remote {
             if (haveState && System.nanoTime() - lastStateNs > 3_500_000_000L && guestWarming == 0) refreshTiming();
             follow();
             boolean checkLess = inSync || (haveState && guest != null && !guest.clock.canCorrect(System.nanoTime()));
-            main.postDelayed(this, checkLess ? 250 : TICK_MS);
+            main.postDelayed(this, steady() ? 500 : checkLess ? 250 : TICK_MS);
         }
     };
+
+    /** Paused, or within 1 ms of the host at normal speed, with nothing to download or start. */
+    private boolean steady() {
+        if (guest == null || !haveState || !inSync || guestWarming != 0 || selfWarm != 0 || needsTransfer()
+                || !stKey.equals(readySent)) return false;
+        return !stPlay || (!needStart && !verifyPosition && speed == 1f && Math.abs(errMs) <= 1
+                && guest.clock.canCorrect(System.nanoTime()));
+    }
 
     /** Brings this phone in line with the host: right song, play state and position. */
     private final int[] errs = new int[3];

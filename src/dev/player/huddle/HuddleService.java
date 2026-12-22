@@ -90,7 +90,8 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
         WifiManager wm = getSystemService(WifiManager.class);
         wifiLock = wm.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "huddle");
-        wifiLock.acquire();
+        wifiLock.setReferenceCounted(false);
+        updateWifi();
         wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "muse:huddle");
         wakeLock.setReferenceCounted(false);
         Player.get().addListener(this);
@@ -130,6 +131,7 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
 
     @Override public void onHuddleChanged() {
         updateWake();
+        updateWifi();
         if (huddle.role() == Huddle.IDLE) { running = false; stopSelf(); return; }
         huddle.saveRoom(false);
         String text = text();
@@ -147,6 +149,16 @@ public class HuddleService extends Service implements Huddle.Listener, Player.Li
         boolean want = huddle.role() != Huddle.IDLE && !Player.get().isPlaying();
         if (want && !wakeLock.isHeld()) wakeLock.acquire();
         else if (!want && wakeLock.isHeld()) wakeLock.release();
+    }
+
+    // An empty room needs no quick Wi-Fi. Normal Wi-Fi still lets phones find and join it.
+    // Before Android 10 this lock can also keep Wi-Fi on, so always hold it there.
+    private void updateWifi() {
+        if (wifiLock == null) return;
+        boolean want = huddle.role() != Huddle.IDLE && (Build.VERSION.SDK_INT < 29
+                || huddle.role() != Huddle.HOSTING || huddle.connectedCount() > 1 || !huddle.requests().isEmpty());
+        if (want && !wifiLock.isHeld()) wifiLock.acquire();
+        else if (!want && wifiLock.isHeld()) wifiLock.release();
     }
 
     private String text() {

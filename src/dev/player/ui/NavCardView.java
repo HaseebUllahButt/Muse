@@ -135,8 +135,10 @@ public class NavCardView extends View {
     private float progress;
     private final Paint base = new Paint();
     public void setProgress(float value) {
+        // Draw again only when the line grows by a whole pixel.
+        boolean moved = (int) (progress * getWidth()) != (int) (value * getWidth());
         progress = value;
-        if (miniFrac > 0) invalidate();
+        if (moved && miniFrac > 0) invalidate();
     }
 
     public void applyPalette(Palette palette) {

@@ -747,8 +747,10 @@ final class PcmEngine {
                 off += n;
                 if (off < out.length) {
                     synchronized (this) {
-                        // Keep short waits for a timed start. Normal playback buffers about 200 ms.
-                        if (!quit && playing) wait(startNs != 0 ? 10 : 30);
+                        // Keep short waits for a timed start. Then sleep until about a third of
+                        // the speaker queue (200 ms or more) has played, and refill it in one go.
+                        if (!quit && playing) wait(startNs != 0 ? 10
+                                : Math.max(30, Math.min(70, t.getBufferSizeInFrames() * 1000L / rate / 3)));
                         while (!quit && !playing) wait();
                     }
                 }

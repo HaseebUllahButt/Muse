@@ -12,6 +12,7 @@ import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.animation.AnimationUtils;
 import android.widget.OverScroller;
 
 import dev.player.ui.Ease;
@@ -93,7 +94,11 @@ final class LyricsView extends View {
     private int flashIdx = -1;
     private long flashAt;
 
-    private final Runnable poll = this::invalidate;
+    private final Runnable poll = this::checkPosition;
+    private int shownMotion;
+    private long shownAt;
+    /** Words and dots fill at about 60 frames a second, also on a 120 Hz screen. Scrolling keeps the full rate. */
+    private final Runnable fill = this::fillNext;
 
     LyricsView(Context c, Clock clock, Listener listener) {
         super(c);
@@ -312,6 +317,53 @@ final class LyricsView extends View {
         return pos;
     }
 
+    private void fillNext() {
+        removeCallbacks(fill);
+        if (AnimationUtils.currentAnimationTimeMillis() - shownAt < 10) postOnAnimation(fill);
+        else invalidate();
+    }
+
+    /** Looks for a new line, a seek or a moving word. Draws only when there is something new to show. */
+    private void checkPosition() {
+        if (rows.isEmpty()) return;
+        int pos = position();
+        if (indexAt(pos) != cur || motion(pos) != shownMotion) invalidate();
+        else checkLater(pos);
+    }
+
+    /** The position while the current line's words or dots move. Outside that time it stays the same. */
+    private int motion(int pos) {
+        if (cur < 0 || cur >= rows.size()) return 0;
+        Row r = rows.get(cur);
+        if (r.gap) return pos;
+        if (!r.line.hasWords()) return 0;
+        return Math.max(r.line.wordTime[0], Math.min(wordsEnd(r), pos));
+    }
+
+    private static int wordsEnd(Row r) {
+        int[] t = r.line.wordTime;
+        return r.end == Integer.MAX_VALUE ? t[t.length - 1] + 1500 : r.end;
+    }
+
+    private void checkLater(int pos) {
+        removeCallbacks(poll);
+        long delay = 250; // catch seeks made elsewhere
+        if (clock.playing()) {
+            int next = cur + 1 < rows.size() ? rows.get(cur + 1).time : Integer.MAX_VALUE;
+            Row r = cur >= 0 && cur < rows.size() ? rows.get(cur) : null;
+            if (r != null && !r.gap && r.line.hasWords() && pos < r.line.wordTime[0]) next = Math.min(next, r.line.wordTime[0]);
+            // Halve the wait near a change, so it stays on time at every playback speed.
+            long left = (long) next - pos;
+            if (left > 0 && left < 500) delay = Math.max(8, left / 2);
+        }
+        postDelayed(poll, delay);
+    }
+
+    @Override public void onVisibilityAggregated(boolean visible) {
+        super.onVisibilityAggregated(visible);
+        if (visible) invalidate(); else { removeCallbacks(poll); removeCallbacks(fill); }
+    }
+
     private int indexAt(int pos) {
         int lo = 0, hi = rows.size() - 1, ans = -1;
         while (lo <= hi) {
@@ -403,6 +455,7 @@ final class LyricsView extends View {
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         removeCallbacks(poll);
+        removeCallbacks(fill);
     }
 
     // ---------------------------------------------------------------- drawing
@@ -413,7 +466,7 @@ final class LyricsView extends View {
         long now = SystemClock.uptimeMillis();
         float dt = lastFrame == 0 ? 16 : Math.min(64, now - lastFrame);
         lastFrame = now;
-        boolean busy = false;
+        boolean busy = false, filling = false;
         int pos = position();
         int idx = indexAt(pos);
         if (idx != cur) {
@@ -474,7 +527,7 @@ final class LyricsView extends View {
             c.scale(scale, scale, px, y + r.height / 2);
             c.translate(left, y);
             if (r.gap) {
-                busy |= drawDots(c, r, i == cur, pos, alpha, now);
+                filling |= drawDots(c, r, i == cur, pos, alpha, now);
             } else if (i == cur && r.line.hasWords()) {
                 drawWords(c, r, pos, alpha);
             } else {
@@ -496,8 +549,18 @@ final class LyricsView extends View {
         c.restoreToCount(save);
 
         removeCallbacks(poll);
-        if (busy || user || touching || clock.playing()) postInvalidateOnAnimation();
-        else postDelayed(poll, 250); // catch seeks made elsewhere while paused
+        removeCallbacks(fill);
+        shownMotion = motion(pos);
+        shownAt = AnimationUtils.currentAnimationTimeMillis();
+        Row line = cur >= 0 && cur < rows.size() ? rows.get(cur) : null;
+        if (line != null && !line.gap && line.line.hasWords() && clock.playing()
+                && pos >= line.line.wordTime[0] && pos < wordsEnd(line)) filling = true;
+        if (busy || user || touching) postInvalidateOnAnimation();
+        else if (filling) postOnAnimation(fill);
+        else {
+            lastFrame = 0; // the next animation starts fresh after this rest
+            checkLater(pos);
+        }
     }
 
     /** Word-by-word fill for the current line. */

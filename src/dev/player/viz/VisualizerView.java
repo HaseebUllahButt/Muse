@@ -386,14 +386,21 @@ public final class VisualizerView extends View implements Player.Listener {
 
     /** Makes sure a frame is coming. */
     private void kick() {
+        if (frameQueued) return;
+        lastFrame = 0;
+        nextFrame();
+    }
+
+    private void nextFrame() {
         if (frameQueued || !attached || !windowVisible || (!on && showT <= 0f)) return;
         frameQueued = true;
-        lastFrame = 0;
         Choreographer.getInstance().postFrameCallback(frame);
     }
 
     private void onFrame(long nanos) {
         frameQueued = false;
+        // About 60 frames a second is enough. Skip every other frame on a 120 Hz screen.
+        if (lastFrame != 0 && nanos - lastFrame < 10_000_000L) { nextFrame(); return; }
         float dt = lastFrame == 0 ? 1f / 60f : Ease.clamp((nanos - lastFrame) / 1e9f, 0f, 0.05f);
         lastFrame = nanos;
 
@@ -463,7 +470,7 @@ public final class VisualizerView extends View implements Player.Listener {
         invalidate();
         boolean moving = capturing || sum > 0.002f || level > 0.002f || showT != showTo || styleT < 1f
                 || labelT > 0f || colorT < 1f;
-        if (moving && (on || showT > 0f)) kick();
+        if (moving && (on || showT > 0f)) nextFrame();
     }
 
     private float avg(int from, int to) {
