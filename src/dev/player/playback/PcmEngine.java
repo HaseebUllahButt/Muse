@@ -364,8 +364,11 @@ final class PcmEngine {
                 f.positioning = startUs > 0 && f.mp3;
                 if (startUs > 0 && !f.mp3) {
                     // Start a little earlier so compressed formats can fill their decoder history.
+                    long openUs = ex.getSampleTime();
+                    int preSkip = MediaFormat.MIMETYPE_AUDIO_OPUS.equals(fmt.getString(MediaFormat.KEY_MIME))
+                            ? JumpTime.preSkip(fmt.getByteBuffer("csd-0")) : 0;
                     ex.seekTo(Math.max(0, startUs - 150_000), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
-                    f.firstSampleUs = Math.max(0, ex.getSampleTime());
+                    f.firstSampleUs = JumpTime.firstSampleUs(ex.getSampleTime(), openUs, preSkip);
                 }
                 f.at = f.makeTrack(f.rate);
                 f.pausedMediaUs = startUs;

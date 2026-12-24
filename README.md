@@ -135,7 +135,8 @@ If you skip the prompt, tap **Turn on Location** in Huddle to try again.
 If the phone cannot show the prompt, tap **Open settings**. Muse does not request your coordinates.
 Let Muse set up the connection. Starting the phone's mobile hotspot can disconnect Wi-Fi Direct.
 
-Muse uses songs you already have. It can get missing covers and timed lyrics separately.
+Muse uses your own copy only if it is the same file, or a copy you saved from a Huddle.
+Other versions of a song can start at a different moment, so Muse gets the host's version. It can get missing covers and timed lyrics separately.
 Playback waits for every listener to get a new song.
 Muse checks playback timing again when the connection changes.
 If you cancel a transfer before delivery, your shared folder skips that song.
