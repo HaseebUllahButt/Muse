@@ -17,6 +17,19 @@ public final class DirectChannel {
         return 0;
     }
 
+    public static final int AUTO = 0, BAND_2 = 2, BAND_5 = 5;
+
+    /** Group requests in order: a channel in MHz, or one of the bands above.
+     * A router channel comes first, so one radio can serve both networks. Without a router,
+     * 5 GHz is faster and leaves 2.4 GHz to Bluetooth headphones. wifi is -1 without a router. */
+    public static int[] plan(int wifi, boolean fiveGhz) {
+        int shared = preferred(wifi);
+        if (shared >= 5000) return new int[]{shared, BAND_2, AUTO};
+        if (shared > 0) return new int[]{shared, AUTO};
+        if (wifi < 0 && fiveGhz) return new int[]{BAND_5, BAND_2, AUTO};
+        return new int[]{BAND_2, AUTO};
+    }
+
     // Playback updates also report membership. Only actual connection changes
     // should restart the time reserved for a new join.
     public static List<Link> listeners(HostCore host) {

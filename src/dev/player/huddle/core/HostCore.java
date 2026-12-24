@@ -59,9 +59,11 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         public volatile boolean hotspot;
         private boolean standbyUpgrade;
         public volatile boolean lan;
+        /** The listener reported that its shared Wi-Fi link cannot keep up. */
+        private volatile boolean poorWifi;
 
         public boolean canImprove() {
-            return !conn.link.invited() && (slow || conn.link.internet());
+            return !conn.link.invited() && (slow || conn.link.internet() || poorWifi && !hotspot);
         }
 
         public synchronized void reverseAddress(String address, int port, int attempt) {
@@ -415,6 +417,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 c.acceptsLogs = m.conn.acceptsLogs;
                 m.conn = c;
                 m.hotspot = true;
+                m.poorWifi = false;
                 m.lan = upgrade.bool("lan");
                 m.slow = false;
                 cancelTransfers(m);
@@ -651,6 +654,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 if (who.slow && !who.hotspot) events.onInternetRequest(who, m);
                 break;
             case "routes":
+                if (c == who.conn) who.poorWifi = m.bool("poorWifi");
                 if (who.canImprove()) events.onRoutes(who, m.integer("attempt"));
                 break;
             case "reverseDirect":

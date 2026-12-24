@@ -115,8 +115,11 @@ public final class GuestCore implements Conn.Handler {
     private Link.Dialer standbyPath;
     public boolean canRequestRoutes() { return nearbyRoutes; }
 
-    public void requestRoutes(int attempt) {
-        if (nearbyRoutes) send(new Msg("routes").put("attempt", attempt));
+    public void requestRoutes(int attempt) { requestRoutes(attempt, false); }
+
+    /** poorWifi asks for Direct while the shared Wi-Fi link keeps working. */
+    public void requestRoutes(int attempt, boolean poorWifi) {
+        if (nearbyRoutes) send(new Msg("routes").put("attempt", attempt).put("poorWifi", poorWifi));
     }
 
     public void offerDirect(String ssid, String password, int freq, int attempt) {

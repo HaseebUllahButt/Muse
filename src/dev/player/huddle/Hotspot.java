@@ -62,6 +62,16 @@ final class Hotspot {
     boolean active() { return reservation != null; }
     boolean busy() { return active() || starting != null || joining != null; }
 
+    /** True if this phone must leave its router to make or join a local hotspot. */
+    @SuppressWarnings("deprecation")
+    boolean dropsWifi(boolean making) {
+        try {
+            if (wifi.getConnectionInfo().getFrequency() <= 0) return false;
+            return making ? android.os.Build.VERSION.SDK_INT < 30 || !wifi.isStaApConcurrencySupported()
+                    : android.os.Build.VERSION.SDK_INT < 31 || !wifi.isStaConcurrencyForLocalOnlyConnectionsSupported();
+        } catch (RuntimeException e) { return true; }
+    }
+
     void offer(HostCore session, HostCore.Member member) {
         if (!session.members.contains(member) || peer != null) {
             member.offerHotspot(null, null, 0, false);

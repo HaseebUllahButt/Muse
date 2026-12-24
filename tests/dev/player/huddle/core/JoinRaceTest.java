@@ -42,6 +42,28 @@ public final class JoinRaceTest {
         unavailable.result(DIRECT, null);
         unavailable.expire();
         if (!order.toString().equals("bluetooth")) throw new AssertionError(order);
+
+        // Two phones close together, no shared Wi-Fi. The internet answers first and must wait for Direct.
+        order.setLength(0);
+        RouteRace near = new RouteRace(1, () -> order.append("bluetooth"));
+        near.detailsReady(2, true);
+        near.result(INTERNET, fail -> order.append("internet"));
+        near.endGrace();
+        near.expire();
+        if (!order.isEmpty()) throw new AssertionError(order);
+        near.result(DIRECT, fail -> { order.append("direct "); fail.run(); });
+        if (!order.toString().equals("direct internet")) throw new AssertionError(order);
+
+        // Direct never answers, or fails at once. A ready internet link must still join.
+        for (boolean failed : new boolean[]{false, true}) {
+            order.setLength(0);
+            RouteRace stuck = new RouteRace(1, () -> order.append("bluetooth"));
+            stuck.detailsReady(2, true);
+            stuck.result(INTERNET, fail -> order.append("internet"));
+            stuck.endGrace();
+            if (failed) stuck.result(DIRECT, null); else stuck.endDirectWait();
+            if (!order.toString().equals("internet")) throw new AssertionError(order);
+        }
         System.out.println("JoinRaceTest passed");
     }
 }

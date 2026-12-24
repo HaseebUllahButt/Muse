@@ -842,7 +842,7 @@ public final class Discovery {
             if (paused || !rid.equals(ownRid) || !info.ssid.equals(groupSsid) || ch == null || startingGroup) return;
             if (group == null) {
                 // Keep the same credentials so guests with no Bluetooth can still reconnect.
-                createGroup(rid, info.ssid, info.pass, wifiFrequency(), true);
+                createGroup(rid, info.ssid, info.pass);
             } else if (group.isGroupOwner() && groupSsid.equals(group.getNetworkName())) {
                 if (groupFreq != frequency(group)) {
                     groupFreq = frequency(group);
@@ -871,7 +871,6 @@ public final class Discovery {
         if (hotspotBusy.getAsBoolean() || reverseClient || startingGroup || !wifiOn() || channel() == null || !directAllowed()) return;
         String ssid = "DIRECT-hd-" + randomText(4);
         String pass = randomText(12);
-        int freq = wifiFrequency();
         currentGroup(group -> {
             if (!rid.equals(ownRid) || ch == null || startingGroup || reverseClient || hotspotBusy.getAsBoolean()) return;
             if (group != null && group.isGroupOwner() && groupSsid != null && groupSsid.equals(group.getNetworkName())) {
@@ -879,11 +878,11 @@ public final class Discovery {
                 return;
             }
             // Never replace another app's group, or one with active listeners.
-            if (group == null) createGroup(rid, ssid, pass, freq, true);
+            if (group == null) createGroup(rid, ssid, pass);
             else if (group.isGroupOwner() && group.getNetworkName() != null && group.getNetworkName().startsWith("DIRECT-hd-")
                     && group.getClientList().isEmpty()) {
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
-                    public void onSuccess() { createGroup(rid, ssid, pass, freq, true); }
+                    public void onSuccess() { createGroup(rid, ssid, pass); }
                     public void onFailure(int error) { Diag.log("direct", "remove failed " + error); }
                 });
             } else if (starting && !group.isGroupOwner() && !directJoined && group.getNetworkName() != null
@@ -894,35 +893,51 @@ public final class Discovery {
                 // membership; the other phone keeps its group. Without this, the host has no Direct link.
                 Log.i(TAG, "leaving an old Huddle group to host");
                 p2p.removeGroup(ch, new WifiP2pManager.ActionListener() {
-                    public void onSuccess() { main.postDelayed(() -> createGroup(rid, ssid, pass, freq, true), 400); }
+                    public void onSuccess() { main.postDelayed(() -> createGroup(rid, ssid, pass), 400); }
                     public void onFailure(int error) { Diag.log("direct", "remove failed " + error); }
                 });
             }
         });
     }
 
+    private static final long SKIP_5GHZ_MS = 600_000;
+    private long skip5GhzUntil;
+
+    private void createGroup(String rid, String ssid, String pass) {
+        var wifi = app.getSystemService(android.net.wifi.WifiManager.class);
+        boolean fiveGhz = wifi != null && wifi.is5GHzBandSupported()
+                && android.os.SystemClock.elapsedRealtime() >= skip5GhzUntil;
+        createGroup(rid, ssid, pass, DirectChannel.plan(wifiFrequency(), fiveGhz), 0);
+    }
+
     @SuppressLint("MissingPermission")
-    private void createGroup(String rid, String ssid, String pass, int freq, boolean first) {
+    private void createGroup(String rid, String ssid, String pass, int[] plan, int step) {
         if (Build.VERSION.SDK_INT < 29 || !rid.equals(ownRid) || hotspotBusy.getAsBoolean() || startingGroup || reverseClient || !directAllowed() || channel() == null) return;
         startingGroup = true;
         int attempt = ++groupAttempt;
         WifiP2pConfig.Builder b = new WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass)
                 .enablePersistentMode(false);
-        int pin = first ? DirectChannel.preferred(freq) : 0;
-        String request = pin > 0 ? "requested MHz=" + pin : first ? "band=2.4 GHz" : "band=auto";
+        int channel = plan[step];
+        String request = switch (channel) {
+            case DirectChannel.AUTO -> "band=auto";
+            case DirectChannel.BAND_2 -> "band=2.4 GHz";
+            case DirectChannel.BAND_5 -> "band=5 GHz";
+            default -> "requested MHz=" + channel;
+        };
         Diag.log("direct", "create " + request + " Wi-Fi MHz=" + wifiFrequency());
         Runnable retry = () -> {
             if (attempt != groupAttempt) return;
             int failed = ++groupAttempt;
             startingGroup = false;
-            if (!first) {
+            // Some regions and radios refuse 5 GHz groups. Do not repeat that wait for every group.
+            if (channel == DirectChannel.BAND_5) skip5GhzUntil = android.os.SystemClock.elapsedRealtime() + SKIP_5GHZ_MS;
+            if (step + 1 == plan.length) {
                 Diag.log("direct", "no more group attempts");
                 return;
             }
-            boolean try24 = pin >= 5000;
-            Diag.log("direct", try24 ? "retry on 2.4 GHz" : "retry on automatic band");
+            Diag.log("direct", "retry on the next band");
             main.postDelayed(() -> {
-                if (failed == groupAttempt) createGroup(rid, ssid, pass, 0, try24);
+                if (failed == groupAttempt) createGroup(rid, ssid, pass, plan, step + 1);
             }, 600);
         };
         // A lost Android callback must not leave every later retry blocked by startingGroup.
@@ -951,8 +966,12 @@ public final class Discovery {
             }
         };
         try {
-            if (pin > 0) b.setGroupOperatingFrequency(pin);
-            else b.setGroupOperatingBand(first ? WifiP2pConfig.GROUP_OWNER_BAND_2GHZ : WifiP2pConfig.GROUP_OWNER_BAND_AUTO);
+            switch (channel) {
+                case DirectChannel.AUTO -> b.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO);
+                case DirectChannel.BAND_2 -> b.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ);
+                case DirectChannel.BAND_5 -> b.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ);
+                default -> b.setGroupOperatingFrequency(channel);
+            }
             p2p.createGroup(ch, b.build(), result);
         } catch (IllegalArgumentException | SecurityException e) {
             Diag.log("direct", "create rejected " + request + " " + e.getClass().getSimpleName());
@@ -1004,13 +1023,14 @@ public final class Discovery {
         main.post(stayVisible);
     }
 
-    /** The host must search now and then, or other phones cannot see its Wi-Fi Direct room. */
+    /** Keep the group alive. Without a Bluetooth signal, the host must also search now and then,
+     * or other phones cannot see its room. That search takes the radio off the router channel. */
     private final Runnable stayVisible = new Runnable() {
         @SuppressLint("MissingPermission")
         @Override public void run() {
             if (p2pService == null || ch == null) return;
             refreshDirect();
-            try { p2p.discoverPeers(ch, null); } catch (Exception ignored) { }
+            if (!ble.advertising()) try { p2p.discoverPeers(ch, null); } catch (Exception ignored) { }
             main.postDelayed(this, 30_000);
         }
     };

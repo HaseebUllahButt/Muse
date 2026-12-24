@@ -104,6 +104,7 @@ final class BleLink {
     private ScanCallback scanCb;
     private BluetoothLeAdvertiser advertiser;
     private AdvertiseCallback advCb;
+    private boolean signalOn;
     private volatile BluetoothGattServer server;
     private final Map<String, byte[]> replies = Collections.synchronizedMap(new HashMap<>());
     /** Host: the key agreed with each guest, to open what the guest sends next. */
@@ -141,6 +142,9 @@ final class BleLink {
 
     /** True if Bluetooth is on, allowed and answering. */
     boolean working() { return usable() && !stuck; }
+
+    /** True once Android confirms that other phones can see this room over Bluetooth. */
+    boolean advertising() { return signalOn && working(); }
 
     private static long now() { return android.os.SystemClock.elapsedRealtime(); }
 
@@ -631,7 +635,7 @@ final class BleLink {
         AdvertiseCallback cb = new AdvertiseCallback() {
             @Override public void onStartSuccess(AdvertiseSettings s) {
                 Log.i(TAG, "sending Bluetooth signal");
-                main.post(() -> { if (advCb == this) { advFailures = 0; worked(); } });
+                main.post(() -> { if (advCb == this) { signalOn = true; advFailures = 0; worked(); } });
             }
             @Override public void onStartFailure(int code) {
                 Diag.log("Bluetooth", "signal failed " + code);
@@ -669,6 +673,7 @@ final class BleLink {
     private void dropSignal() {
         AdvertiseCallback a = advCb;
         advCb = null;
+        signalOn = false;
         BluetoothLeAdvertiser ad = advertiser;
         // Read the service on the Bluetooth thread: a start that is still running there sets it first.
         call("stop signal", () -> {

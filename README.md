@@ -116,12 +116,16 @@ Bluetooth can find a host. Direct group setup and Bluetooth music need Android 1
 Leave Wi-Fi on for fast local transfers, even when you use mobile data.
 Muse checks that the host can answer on your Wi-Fi before it shows **Same Wi-Fi**.
 Muse can use Bluetooth to find the host while music plays over Wi-Fi.
-If shared Wi-Fi fails, Muse tries Wi-Fi Direct and a direct internet connection.
+Muse uses shared Wi-Fi while it keeps up. If songs load slowly or timing stays unsteady, Muse tries Wi-Fi Direct.
+It keeps shared Wi-Fi as a backup after the switch.
+Without shared Wi-Fi, nearby phones try Wi-Fi Direct first. The internet can join if Direct fails or takes over 6 seconds.
+Wi-Fi Direct is a separate link. Other apps keep using your normal Wi-Fi or mobile data.
+Your internet can slow down if Direct and your router use different channels.
 If the host's Wi-Fi Direct link fails, Muse can try the other phone as the Wi-Fi Direct host.
 Bluetooth can carry the connection details while Muse checks Wi-Fi.
 Without internet, Muse can set up a local hotspot before the first song.
 Accept the Android prompt to join it. Muse uses Bluetooth for music if the faster links fail.
-On some phones, this replaces your Wi-Fi connection until you leave the Huddle.
+On some phones, this replaces your Wi-Fi connection until you leave the Huddle. Muse warns the joining person first.
 
 Each guest sees the current link at the top of Huddle: **Wi-Fi**, **Wi-Fi Direct**, **Bluetooth** or **Internet**.
 The host sees the link beside each person's name.

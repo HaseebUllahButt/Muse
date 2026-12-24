@@ -83,10 +83,13 @@ public final class Huddle implements Player.Listener, Player.Remote {
     HuddleVolume volume;
     final Discovery discovery;
     private final Hotspot hotspot;
-    private boolean testNoWifi, requestingHotspot, directUpgrade;
-    private volatile boolean upgrading;
+    private boolean testNoWifi, directUpgrade;
+    /** One search for a better link at a time: ask the host, then switch, or try the internet. */
+    private enum Step { NONE, ASKING, SWITCHING, INTERNET }
+    private volatile Step step = Step.NONE;
     private volatile int upgradeAttempt;
     private TransferHealth.Routes routes = new TransferHealth.Routes();
+    private TransferHealth.Timing timing = new TransferHealth.Timing();
     private final HashMap<GuestCore.Download, TransferHealth> speeds = new HashMap<>();
     private boolean internetUpgrade;
     private GuestCore.Download recoveringSong;
@@ -602,7 +605,6 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private Udp hostUdp, guestUdp;
     private String internetSecret;
-    private volatile boolean checkingInternet;
     private volatile List<String> hostCands = new ArrayList<>(), guestCands = new ArrayList<>();
 
     /** Host: opens the port other phones punch through to, and learns our internet address. */
@@ -675,6 +677,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return out;
     }
 
+    private static final int DIRECT_WAIT_MS = 6000;
     private int wifiAttempt;
     /** Each join and each end bumps this, so an old join time limit does nothing. */
     private int joinAttempt;
@@ -755,6 +758,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 });
             });
         }, local ? Discovery.LAN_CONNECT_MS : 0);
+        // This phone is close to the host. Give Direct time before a ready internet link may join.
+        if (direct) main.postDelayed(routes::endDirectWait, (local ? Discovery.LAN_CONNECT_MS : 0) + DIRECT_WAIT_MS);
         main.postDelayed(routes::endGrace, local ? Discovery.LAN_CONNECT_MS : direct ? 450 : 180);
         main.postDelayed(routes::expire, local ? Discovery.LAN_CONNECT_MS + 1000 : 1850);
     }
@@ -1102,7 +1107,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
         queuedOffers.clear();
         pendingOffers.clear();
         hotspot.close();
-        checkingInternet = requestingHotspot = upgrading = directUpgrade = false;
+        step = Step.NONE;
+        directUpgrade = false;
         upgradeAttempt++;
         finishRecovery();
         pendingFail = null;
@@ -1124,6 +1130,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         loading.clear();
         speeds.clear();
         routes = new TransferHealth.Routes();
+        timing = new TransferHealth.Timing();
         internetUpgrade = false;
         recoveringSong = null;
         selfWarm = 0;
@@ -1898,7 +1905,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         return role == JOINED && guest != null && guest.slow();
     }
 
-    boolean findingWifi() { return hostRetry || checkingInternet || requestingHotspot || upgrading || hotspot.joining(); }
+    boolean findingWifi() { return hostRetry || step != Step.NONE || hotspot.joining(); }
 
     private boolean needHotspot() {
         // No router or mobile data is required. Set up a local link even before the first song.
@@ -1916,26 +1923,26 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (!discovery.online() || !routes.allowInternet(nowMs())) return;
         Udp u = startGuestUdp();
         if (u == null) return;
-        checkingInternet = true;
+        step = Step.INTERNET;
         lastMessage = "Checking the internet connection…";
         fire();
         int attempt = ++upgradeAttempt;
         main.postDelayed(() -> {
-            if (guest != source || !checkingInternet || attempt != upgradeAttempt) return;
+            if (guest != source || step != Step.INTERNET || attempt != upgradeAttempt) return;
             // A freshly rejoined host can announce a local group during address lookup.
             if (!source.canRequestRoutes() && !triedFastLink && joinedRoom.pass != null
                     && discovery.wifiOn() && discovery.directAllowed()) {
-                checkingInternet = false;
+                step = Step.NONE;
                 requestWifi(true);
             } else source.requestInternet(String.join(",", guestCands), attempt);
         }, 300);
         main.postDelayed(() -> {
-            if (guest == source && checkingInternet && attempt == upgradeAttempt) finishInternet(source, false);
+            if (guest == source && step == Step.INTERNET && attempt == upgradeAttempt) finishInternet(source, false);
         }, 3200);
     }
 
     private void finishInternet(GuestCore source, boolean connected) {
-        checkingInternet = false;
+        step = Step.NONE;
         if (connected) {
             internetUpgrade = true;
             directUpgrade = false;
@@ -1945,7 +1952,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             fasterWifi();
         } else if (needHotspot()) {
             requestWifi(!triedFastLink);
-            if (!requestingHotspot) finishHotspot(source, false);
+            if (step != Step.ASKING) finishHotspot(source, false);
         } else {
             triedFastLink = false;
             lastMessage = "";
@@ -2005,21 +2012,22 @@ public final class Huddle implements Player.Listener, Player.Remote {
         GuestCore source = guest;
         triedFastLink = true;
         int attempt = ++upgradeAttempt;
-        requestingHotspot = true;
+        step = Step.ASKING;
         lastMessage = preferDirect ? "Checking nearby Wi-Fi…" : "Setting up a local hotspot. No internet needed.";
         boolean reverse = !preferDirect && source.slow() && source.canOfferHotspot()
                 && (useGuestHotspot || "vivo".equalsIgnoreCase(Build.MANUFACTURER));
+        if (!preferDirect && hotspot.dropsWifi(reverse)) lastMessage = "Setting up a local hotspot. Your Wi-Fi may disconnect.";
         guestHotspotTried = reverse;
         Diag.log("route", "upgrade requested " + (preferDirect ? "Wi-Fi" : reverse ? "guest hotspot" : "host hotspot"));
         if (preferDirect && source.canRequestRoutes()) source.requestRoutes(attempt);
         else if (reverse) hotspot.offerAsGuest(source, () -> {
-            if (guest != source || attempt != upgradeAttempt || !requestingHotspot) return;
+            if (guest != source || attempt != upgradeAttempt || step != Step.ASKING) return;
             if (useGuestHotspot) finishHotspot(source, false);
             else source.requestHotspot();
         });
         else source.requestHotspot(preferDirect && discovery.directAllowed());
         main.postDelayed(() -> {
-            if (attempt != upgradeAttempt || !requestingHotspot || guest != source) return;
+            if (attempt != upgradeAttempt || step != Step.ASKING || guest != source) return;
             if (preferDirect) tryInternet(source);
             else finishHotspot(source, false);
         }, reverse ? 75000 : preferDirect ? 3500 : 13000);
@@ -2027,11 +2035,11 @@ public final class Huddle implements Player.Listener, Player.Remote {
     }
 
     private void tryInternet(GuestCore source) {
-        requestingHotspot = upgrading = false;
+        step = Step.NONE;
         if (source.slow()) recoverInternet(source);
-        if (!checkingInternet) {
+        if (step != Step.INTERNET) {
             if (source.slow() && needHotspot()) requestWifi(false);
-            if (!requestingHotspot) finishHotspot(source, false);
+            if (step != Step.ASKING) finishHotspot(source, false);
         }
     }
 
@@ -2039,7 +2047,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private void upgradeRoutes(GuestCore source, Msg offer) {
         int attempt = upgradeAttempt, port = offer.integer("port");
         if (port < 1 || port > 65535 || offer.str("ticket").isEmpty()) { tryInternet(source); return; }
-        upgrading = true;
+        step = Step.SWITCHING;
         Runnable direct = () -> {
             if (routes.allowDirect(nowMs()) && offer.bool("direct") && !offer.str("ssid").equals(failedGroup) && discovery.directAllowed())
                 upgradeDirect(source, offer);
@@ -2053,7 +2061,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         if (ips.isEmpty() || onlyDirect || proven || !routes.allowLan(nowMs())) { direct.run(); return; }
         int[] left = {ips.size()};
         Runnable next = () -> {
-            if (guest == source && upgrading && attempt == upgradeAttempt && left[0] > 0) {
+            if (guest == source && step == Step.SWITCHING && attempt == upgradeAttempt && left[0] > 0) {
                 left[0] = 0;
                 direct.run();
             }
@@ -2062,7 +2070,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         for (String ip : ips) probes.execute(() -> {
             boolean ok = discovery.verifiedLocal(ip, port, rid);
             main.post(() -> {
-                if (guest != source || !upgrading || attempt != upgradeAttempt || left[0] == 0) return;
+                if (guest != source || step != Step.SWITCHING || attempt != upgradeAttempt || left[0] == 0) return;
                 if (!ok) { if (left[0] == 1) next.run(); else left[0]--; return; }
                 left[0] = 0;
                 switchLocal(source, Link.Tcp.to(ip, port, 1800), offer, true, direct);
@@ -2086,10 +2094,10 @@ public final class Huddle implements Player.Listener, Player.Remote {
         connections.execute(() -> {
             Diag.log("route", lan ? "trying shared Wi-Fi" : "trying Wi-Fi Direct");
             boolean success = source.upgrade(dialer, offer.str("ticket"), lan, route,
-                    () -> attempt == upgradeAttempt && upgrading
+                    () -> attempt == upgradeAttempt && step == Step.SWITCHING
                             && (song == null || !song.cancelled() && !song.audioReceived()));
             main.post(() -> {
-                if (attempt != upgradeAttempt || guest != source || !upgrading) {
+                if (attempt != upgradeAttempt || guest != source || step != Step.SWITCHING) {
                     if (success) source.restoreStandby(route + 1);
                     return;
                 }
@@ -2105,17 +2113,18 @@ public final class Huddle implements Player.Listener, Player.Remote {
 
     private void tryReverse(GuestCore source) {
         if (!routes.allowDirect(nowMs()) || !source.canRequestRoutes() || !source.canOfferHotspot() || !discovery.directAllowed()
-                || !discovery.wifiOn() || reverseActive) { tryInternet(source); return; }
+                || !discovery.wifiOn() || reverseActive || sharedLink(source)) { tryInternet(source); return; }
         int attempt = ++upgradeAttempt;
-        reverseActive = upgrading = true;
+        reverseActive = true;
+        step = Step.SWITCHING;
         lastMessage = "Trying Wi-Fi Direct from this phone…";
         fire();
         discovery.createReverse(r -> {
-            if (guest != source || attempt != upgradeAttempt || !upgrading) return;
+            if (guest != source || attempt != upgradeAttempt || step != Step.SWITCHING) return;
             if (r == null) { reverseFailed(source); return; }
             source.offerDirect(r.ssid, r.pass, r.freq, attempt);
             main.postDelayed(() -> {
-                if (guest == source && attempt == upgradeAttempt && upgrading) reverseFailed(source);
+                if (guest == source && attempt == upgradeAttempt && step == Step.SWITCHING) reverseFailed(source);
             }, Discovery.DIRECT_MS + 6000);
         });
     }
@@ -2137,19 +2146,19 @@ public final class Huddle implements Player.Listener, Player.Remote {
         joinedRoom.ssid = ssid;
         joinedRoom.pass = pass;
         joinedRoom.freq = offer.integer("freq");
-        upgrading = true;
+        step = Step.SWITCHING;
         lastMessage = "Connecting to Wi-Fi Direct…";
         int attempt = ++upgradeAttempt;
         Runnable fallback = () -> {
-            if (attempt != upgradeAttempt || guest != source || !upgrading) return;
+            if (attempt != upgradeAttempt || guest != source || step != Step.SWITCHING) return;
             discovery.disconnectDirect();
             // Give Android time to leave the failed group before asking this phone to own one.
             main.postDelayed(() -> {
-                if (attempt == upgradeAttempt && guest == source && upgrading) tryReverse(source);
+                if (attempt == upgradeAttempt && guest == source && step == Step.SWITCHING) tryReverse(source);
             }, 350);
         };
         discovery.connectDirect(joinedRoom, (ip, ok) -> {
-            if (attempt != upgradeAttempt || guest != source || !upgrading) return;
+            if (attempt != upgradeAttempt || guest != source || step != Step.SWITCHING) return;
             if (!ok) { fallback.run(); return; }
             switchLocal(source, Link.Tcp.to(ip, port, 2500), offer, false, fallback);
         });
@@ -2159,7 +2168,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private void finishHotspot(GuestCore source, boolean connected) {
         if (source != guest || role != JOINED) return;
         recoveringSong = null;
-        requestingHotspot = upgrading = false;
+        if (step != Step.INTERNET) step = Step.NONE;
         if (!connected) {
             directUpgrade = lanUpgrade = false;
             hotspot.close();
@@ -2169,7 +2178,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             refreshTiming();
         }
         Diag.log("route", connected ? "connected via " + connectionName() : "keeping original link");
-        lastMessage = connected || checkingInternet ? "" : "Using " + connectionName() + ".";
+        lastMessage = connected || step == Step.INTERNET || sharedLink(source) ? "" : "Using " + connectionName() + ".";
         if (!findingWifi()) {
             pendingOffers.forEach(Runnable::run);
             pendingOffers.clear();
@@ -2262,7 +2271,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void onInternet(Msg offer) {
             post(() -> {
                 int attempt = offer.integer("attempt");
-                if (role != JOINED || !checkingInternet || attempt != upgradeAttempt || guestUdp == null) return;
+                if (role != JOINED || step != Step.INTERNET || attempt != upgradeAttempt || guestUdp == null) return;
                 Diag.log("route", "trying direct internet upgrade");
                 Udp u = guestUdp;
                 int route = source.route();
@@ -2274,14 +2283,14 @@ public final class Huddle implements Player.Listener, Player.Remote {
                             u.setSecret(secret);
                             InetSocketAddress peer = u.punch(addresses(Arrays.asList(offer.str("addresses").split(",", 9))), 1100);
                             if (peer != null) ok = source.upgrade(u.dialer(peer), offer.str("ticket"), false, route,
-                                    () -> attempt == upgradeAttempt && checkingInternet);
+                                    () -> attempt == upgradeAttempt && step == Step.INTERNET);
                         }
                     } catch (IllegalArgumentException | InterruptedException ignored) { }
                     boolean connected = ok;
                     Diag.log("route", connected ? "internet upgraded" : "internet probe or upgrade failed");
                     main.post(() -> {
                         if (source.route() != route + (connected ? 1 : 0)) return;
-                        if (guest == source && checkingInternet && attempt == upgradeAttempt)
+                        if (guest == source && step == Step.INTERNET && attempt == upgradeAttempt)
                             finishInternet(source, connected);
                         else if (connected) source.restoreStandby(route + 1);
                     });
@@ -2293,7 +2302,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             post(() -> {
                 if (role != JOINED || guest != source) return;
                 if (offer.bool("reverse")) {
-                    if (!reverseActive || !upgrading || offer.integer("attempt") != upgradeAttempt) return;
+                    if (!reverseActive || step != Step.SWITCHING || offer.integer("attempt") != upgradeAttempt) return;
                     int port = offer.integer("port");
                     if (offer.str("ticket").isEmpty() || port < 1 || port > 65535 || discovery.reverseGateway() == null) {
                         reverseFailed(source);
@@ -2303,23 +2312,24 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     switchLocal(source, () -> Hotspot.dialFromHotspot(offer, port), offer, false, () -> reverseFailed(source));
                     return;
                 }
-                if (!requestingHotspot || offer.has("attempt") && offer.integer("attempt") != upgradeAttempt) return;
-                requestingHotspot = false;
+                if (step != Step.ASKING || offer.has("attempt") && offer.integer("attempt") != upgradeAttempt) return;
+                step = Step.NONE;
                 if (offer.bool("routes")) { upgradeRoutes(source, offer); return; }
                 if (offer.bool("direct")) { upgradeDirect(source, offer); return; }
                 if (source.slow() && offer.str("ticket").isEmpty() && !guestHotspotTried
                         && source.canOfferHotspot() && names.size() == 2 && needHotspot()) {
                     // If the host cannot open a hotspot, let the other phone provide it once.
                     requestWifi(false, true);
-                    if (requestingHotspot) return;
+                    if (step == Step.ASKING) return;
                 }
                 if (!source.slow() || offer.str("ticket").isEmpty()) { finishHotspot(source, false); return; }
-                lastMessage = hotspot.active() ? "Connecting…" : "Join the local hotspot when Android asks.";
-                upgrading = true;
+                lastMessage = hotspot.active() ? "Connecting…" : "Join the local hotspot when Android asks."
+                        + (hotspot.dropsWifi(false) ? " Your Wi-Fi may disconnect." : "");
+                step = Step.SWITCHING;
                 int attempt = upgradeAttempt;
                 fire();
                 hotspot.join(source, offer, work, ok -> {
-                    if (attempt == upgradeAttempt && upgrading) finishHotspot(source, ok);
+                    if (attempt == upgradeAttempt && step == Step.SWITCHING) finishHotspot(source, ok);
                 });
             });
         }
@@ -2347,8 +2357,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 reverseActive = false;
                 failedGroup = null;
                 upgradeAttempt++;
-                checkingInternet = false;
-                directUpgrade = lanUpgrade = requestingHotspot = upgrading = false;
+                step = Step.NONE;
+                directUpgrade = lanUpgrade = false;
                 hotspot.close();
                 if (source.canRequestRoutes() && (source.slow() || source.internet())) fasterWifi();
                 else if (source.slow()) { tryInternet(source); return; }
@@ -2375,7 +2385,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                 reverseActive = lanUpgrade = internetUpgrade = false;
                 selfWarm = 0;
                 hotspot.close();
-                checkingInternet = requestingHotspot = upgrading = directUpgrade = false;
+                step = Step.NONE;
+                directUpgrade = false;
                 upgradeAttempt++;
                 if (role == JOINING && "lost".equals(why) && pendingFail != null) {   // not a host there: next option
                     Runnable next = pendingFail;
@@ -2638,6 +2649,39 @@ public final class Huddle implements Player.Listener, Player.Remote {
         fire();
     }
 
+    /** True if this phone joined through the router and has no upgraded link. */
+    private boolean sharedLink(GuestCore g) {
+        return !g.slow() && !g.internet() && !g.usingHotspot() && lastDialer == null && !discovery.directOwner(lastIp);
+    }
+
+    // Shared Wi-Fi is the first choice while it keeps up. Ask for Direct over the
+    // working link, and keep that link as the backup after the switch.
+    private boolean leaveWifi(GuestCore source, GuestCore.Download song, String why) {
+        long now = nowMs();
+        if (findingWifi() || onlyBluetooth || testNoWifi || joinedRoom == null || !source.canRequestRoutes()
+                || !sharedLink(source) || !discovery.wifiOn() || !discovery.directAllowed()
+                || !routes.canLeaveLan(now)) return false;
+        routes.leavingLan(now);
+        failedGroup = null;
+        recoveringSong = song;
+        int attempt = ++upgradeAttempt;
+        step = Step.ASKING;
+        Diag.log("route", why + " on shared Wi-Fi, try Direct");
+        source.requestRoutes(attempt, true);
+        main.postDelayed(() -> {
+            if (guest == source && attempt == upgradeAttempt && step == Step.ASKING) finishHotspot(source, false);
+        }, 3500);
+        return true;
+    }
+
+    /** A busy router can deliver songs and still delay the clock that keeps the phones together. */
+    private void checkTiming() {
+        GuestCore g = guest;
+        if (g == null) return;
+        boolean playing = haveState && stPlay && !needsTransfer() && sharedLink(g) && !findingWifi();
+        if (timing.poor(nowMs(), playing, g.clock.canCorrect(System.nanoTime()))) leaveWifi(g, null, "unsteady clock");
+    }
+
     // Use the existing playback tick. Never disturb the control link for a preload.
     private void checkTransfer() {
         GuestCore g = guest;
@@ -2666,6 +2710,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             requestWifi(true);
             return findingWifi();
         }
+        if (sharedLink(g)) return leaveWifi(g, failed ? null : request, "slow song");
         if (!(lanUpgrade || directUpgrade) || !g.restoreStandby(route)) return false;
         routes.failed(now, lanUpgrade, directUpgrade);
         Diag.log("route", "poor transfer on " + connectionName() + ", restoring backup");
@@ -2678,6 +2723,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             volume.check();
             updates.tick(null, guest);
             checkTransfer();
+            checkTiming();
             if (haveState && System.nanoTime() - lastStateNs > 3_500_000_000L && guestWarming == 0) refreshTiming();
             follow();
             boolean checkLess = inSync || (haveState && guest != null && !guest.clock.canCorrect(System.nanoTime()));

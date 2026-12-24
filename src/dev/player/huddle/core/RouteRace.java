@@ -10,7 +10,7 @@ public final class RouteRace {
     private final ArrayDeque<Consumer<Runnable>> local = new ArrayDeque<>();
     private Consumer<Runnable> direct, internet;
     private int remaining;
-    private boolean dialing, closed, graceOver, waitingDirect, expired;
+    private boolean dialing, closed, graceOver, waitingDirect, directLate, expired;
     private final Runnable fallback;
 
     public RouteRace(int probes, Runnable fallback) {
@@ -18,7 +18,8 @@ public final class RouteRace {
         this.fallback = fallback;
     }
 
-    /** Direct has its own radio timeout. Only expire the short network checks here. */
+    /** Private details mean the host is close. Direct has its own radio timeout, and the
+     * internet waits for it until endDirectWait. Only expire the short network checks here. */
     public void detailsReady(int count, boolean includesDirect) {
         if (closed || remaining == 0) return;
         waitingDirect = includesDirect;
@@ -44,6 +45,8 @@ public final class RouteRace {
     }
 
     public void endGrace() { graceOver = true; select(); }
+    /** Direct took too long. A ready internet link may join now, and Direct can still replace it. */
+    public void endDirectWait() { directLate = true; select(); }
     public void expire() {
         expired = true;
         int pending = waitingDirect ? 1 : 0;
@@ -58,7 +61,7 @@ public final class RouteRace {
         Consumer<Runnable> next = local.pollFirst();
         if (next == null && remaining != 0 && !graceOver) return;
         if (next == null && direct != null) { next = direct; direct = null; }
-        if (next == null && internet != null) { next = internet; internet = null; }
+        if (next == null && internet != null && (!waitingDirect || directLate)) { next = internet; internet = null; }
         if (next == null) {
             if (remaining == 0) { closed = true; fallback.run(); }
             return;

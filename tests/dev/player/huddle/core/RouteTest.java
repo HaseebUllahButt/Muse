@@ -32,12 +32,23 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
             check(DirectChannel.preferred(wifi) == wifi, "Use shared channel " + wifi);
         for (int wifi : new int[]{-1, 0, 2484, 5260, 5500, 5746, 5955})
             check(DirectChannel.preferred(wifi) == 0, "Use fallback for " + wifi);
+        int five = DirectChannel.BAND_5, two = DirectChannel.BAND_2, auto = DirectChannel.AUTO;
+        plan(5180, true, 5180, two, auto);
+        plan(2437, true, 2437, auto);
+        plan(-1, true, five, two, auto);
+        plan(-1, false, two, auto);
+        plan(5500, true, two, auto);
+        plan(0, true, two, auto);
         check(DirectChannel.canPause(5745, 2437, true, true), "Idle group on another channel");
         check(!DirectChannel.canPause(5745, 5745, true, true), "Same channel");
         check(!DirectChannel.canPause(5745, 2437, false, true), "Possible Direct listener");
         check(!DirectChannel.canPause(5745, 2437, true, false), "Android reports a client");
         check(!DirectChannel.canPause(0, 2437, true, true), "Unknown Wi-Fi channel");
         check(!DirectChannel.canPause(5745, 0, true, true), "Unknown Direct channel");
+    }
+
+    private static void plan(int wifi, boolean fiveGhz, int... expected) {
+        check(java.util.Arrays.equals(DirectChannel.plan(wifi, fiveGhz), expected), "Group order for " + wifi + " " + fiveGhz);
     }
 
     private static void priority() {
@@ -254,11 +265,40 @@ public final class RouteTest implements HostCore.Events, GuestCore.Events {
         }
     }
 
+    /** A guest on a poor router moves to Direct, keeps the router link as backup, and can return to it. */
+    private void leaveSharedWifi() throws Exception {
+        host = new HostCore("Host", "router", (k, w) -> null, this);
+        GuestCore guest = new GuestCore("127.0.0.1", host.port(), this);
+        try {
+            guest.connect("Guest", "listener", 0);
+            check(joined.await(3, TimeUnit.SECONDS) && !guest.slow() && !guest.internet(), "Join over shared Wi-Fi");
+            host.setDirect("DIRECT-hd-abcd", "abcdefghijkl", 2462);
+            guest.requestRoutes(1);
+            check(offers.poll(400, TimeUnit.MILLISECONDS) == null && !member.canImprove(), "Healthy Wi-Fi stays");
+            guest.requestRoutes(2, true);
+            Msg paths = reply();
+            check(paths.integer("attempt") == 2 && paths.bool("direct"), "Offer Direct to a poor link");
+            Link.Dialer direct = Link.Tcp.to("127.0.0.1", host.port(), 1000);
+            check(guest.upgrade(direct, paths.str("ticket")) && guest.usingHotspot(), "Switch to Direct");
+            // The host confirms before it swaps its own links.
+            for (int i = 0; i < 60 && !member.hotspot; i++) Thread.sleep(20);
+            check(member.hotspot && !member.canImprove() && host.members.size() == 1, "One listener on Direct");
+            guest.hotspotLost();
+            check(reply().type.equals("fallback") && !guest.usingHotspot() && !guest.slow(), "Back to shared Wi-Fi");
+            for (int i = 0; i < 60 && member.hotspot; i++) Thread.sleep(20);
+            check(!member.hotspot && host.members.size() == 1, "Keep the listener");
+        } finally {
+            guest.leave();
+            host.close();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         directChannels();
         priority();
         new RouteTest().upgrades();
         new RouteTest().hostFallsBackFirst();
+        new RouteTest().leaveSharedWifi();
         new RouteTest().moveSong();
         System.out.println("Bluetooth song cancellation, Wi-Fi retry and exact file comparison passed");
         System.out.println("Route order, reverse Direct negotiation, repeated upgrades and fallback passed");

@@ -42,9 +42,24 @@ public final class TransferHealth {
         return slow;
     }
 
+    /** Shared Wi-Fi can carry songs well and still delay the clock. Short gaps are normal.
+     * A borderline router alternates good and bad readings, so good time only removes half as much. */
+    public static final class Timing {
+        private long last = Long.MIN_VALUE, bad;
+
+        /** True after ten seconds of unusable clock time in the current stretch of playback. */
+        public boolean poor(long now, boolean playing, boolean usable) {
+            if (!playing) { last = Long.MIN_VALUE; bad = 0; return false; }
+            long passed = last == Long.MIN_VALUE ? 0 : Math.min(1000, now - last);
+            last = now;
+            bad = usable ? Math.max(0, bad - passed / 2) : Math.min(10000, bad + passed);
+            return bad >= 10000;
+        }
+    }
+
     /** Per-room cooldowns. A failed path must not immediately win another probe. */
     public static final class Routes {
-        private long lan, direct, internet, next;
+        private long lan, direct, internet, next, leaveLan;
         private boolean provenDirect;
 
         public void directWorked() { provenDirect = true; }
@@ -55,6 +70,13 @@ public final class TransferHealth {
         public boolean allowDirect(long now) { return now >= direct; }
         public boolean allowInternet(long now) { return now >= internet; }
         public boolean canRecover(long now) { return now >= next; }
+
+        /** A Direct search can disturb the router link, so do not repeat it often. */
+        public boolean canLeaveLan(long now) { return now >= leaveLan && allowDirect(now) && canRecover(now); }
+        public void leavingLan(long now) {
+            failed(now, true, false);
+            leaveLan = now + 120000;
+        }
 
         public void failed(long now, boolean shared, boolean nearby) {
             if (shared) lan = now + 90000;
