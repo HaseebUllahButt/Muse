@@ -79,6 +79,8 @@ Your music gets quieter when the microphone starts. Other phones wait for 60 mil
 of audible voice before lowering their music. A short gap keeps the volume steady.
 Release the button to stop. Muse sends 0.2 seconds more, so your last word is not cut.
 On some phones the microphone stops the music for a moment. Only that phone catches up. The others play on.
+Some phones start the microphone slowly while they remove echo. After two slow starts, Muse uses a faster
+microphone setting there and mutes that phone's own music while you talk.
 The music returns to its previous volume after the last person stops.
 Muse sends voice through the host over the encrypted Huddle connections. It does not save voice clips.
 

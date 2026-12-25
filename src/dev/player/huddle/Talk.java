@@ -1,6 +1,8 @@
 package dev.player.huddle;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.media.AudioDeviceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -17,6 +19,7 @@ import android.widget.Toast;
 import dev.player.huddle.core.Diag;
 import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.MicStart;
 import dev.player.huddle.core.Voice;
 import dev.player.huddle.core.VoiceGain;
 import dev.player.huddle.core.VoiceMix;
@@ -38,6 +41,9 @@ final class Talk {
     private final ExecutorService output = Executors.newSingleThreadExecutor(r -> new Thread(r, "huddle-voice"));
     private volatile Object press;
     private volatile boolean live;
+    private final SharedPreferences prefs;
+    private final MicStart start;
+    private boolean silent;          // this press uses the plain microphone, so the own music must not reach it
     // The microphone hands over sound late. Record a moment after the finger lifts, or the last word is cut.
     private static final int TAIL_MS = 160;
     private volatile Object ending;
@@ -51,6 +57,8 @@ final class Talk {
 
     Talk(Context app, Player player, Runnable changed) {
         this.app = app;
+        prefs = app.getSharedPreferences("huddle_mic", Context.MODE_PRIVATE);
+        start = new MicStart(prefs.getInt("start", 0));
         this.player = player;
         this.changed = changed;
     }
@@ -61,7 +69,8 @@ final class Talk {
     String speaker() { return remote; }
 
     private void update() {
-        player.dimForVoice(live() || remoteAudible);
+        boolean recording = held() || ending != null && SystemClock.elapsedRealtime() < endsAt;
+        player.dimForVoice(silent && recording ? 0f : live() || remoteAudible ? .3f : 1f);
         changed.run();
     }
 
@@ -71,16 +80,23 @@ final class Talk {
         Object token = new Object();
         press = token;
         live = false;
-        Diag.log("talk", "press");
+        // Headphones and other outputs do not feed the music back, and do not slow the microphone.
+        AudioDeviceInfo out = player.speakerOutput();
+        boolean speaker = out == null || out.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER;
+        boolean plain = silent = speaker && start.plain();
+        Diag.log("talk", "press" + (plain ? ", plain microphone" : "") + ", output " + (out == null ? "unknown" : out.getType()));
         update();
         long pressed = SystemClock.elapsedRealtime();
-        input.execute(() -> record(token, send, end, pressed));
+        input.execute(() -> record(token, send, end, pressed, speaker, plain));
     }
 
     void release() {
         if (!held()) return;
         endsAt = SystemClock.elapsedRealtime() + TAIL_MS;
-        if (live) ending = press;
+        if (live) {
+            ending = press;
+            if (silent) main.postDelayed(this::update, TAIL_MS);
+        }
         press = null;
         live = false;
         update();
@@ -95,27 +111,28 @@ final class Talk {
         remote = "";
         remoteAudible = false;
         gaps.clear();
-        player.dimForVoice(false);
+        player.dimForVoice(1f);
     }
 
     private boolean recording(Object token) {
         return press == token || ending == token && SystemClock.elapsedRealtime() < endsAt;
     }
 
-    private void record(Object token, Consumer<String> send, Runnable end, long pressed) {
+    private void record(Object token, Consumer<String> send, Runnable end, long pressed, boolean speaker, boolean plain) {
         if (press != token) return;
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         AudioRecord mic = null;
         AcousticEchoCanceler echo = null;
         NoiseSuppressor noise = null;
         int sent = 0;
+        long began = SystemClock.elapsedRealtime();     // the last talk may still have been closing the microphone
         try {
             int channel = AudioFormat.CHANNEL_IN_MONO, format = AudioFormat.ENCODING_PCM_16BIT;
             int min = AudioRecord.getMinBufferSize(Voice.RATE, channel, format);
-            mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            mic = new AudioRecord(plain ? MediaRecorder.AudioSource.MIC : MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                     Voice.RATE, channel, format, Math.max(min, 4 * Voice.SAMPLES * 2));
             if (mic.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("Microphone not ready");
-            try {
+            if (!plain) try {
                 int id = mic.getAudioSessionId();
                 if (AcousticEchoCanceler.isAvailable()) echo = AcousticEchoCanceler.create(id);
                 if (echo != null) echo.setEnabled(true);
@@ -127,6 +144,7 @@ final class Talk {
             if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                 throw new IllegalStateException("Microphone in use by another app");
             long open = SystemClock.elapsedRealtime() - pressed;
+            if (speaker) prefs.edit().putInt("start", start.opened(plain, SystemClock.elapsedRealtime() - began)).apply();
             VoiceGain level = new VoiceGain();
             short[] frame = new short[Voice.SAMPLES];
             while (recording(token)) {

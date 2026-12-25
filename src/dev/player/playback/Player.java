@@ -992,15 +992,17 @@ public final class Player implements Engine.Callback {
 
     private final android.animation.ValueAnimator voiceFade = new android.animation.ValueAnimator();
     private float voiceGain = 1f;
-    private boolean voiceActive;
+    private float voiceLevel = 1f;
 
-    public void dimForVoice(boolean active) {
-        if (voiceActive == active) return;
-        voiceActive = active;
+    /** The music level while someone talks: 1 is normal and 0 is silent. */
+    public void dimForVoice(float level) {
+        if (voiceLevel == level) return;
+        boolean down = level < voiceLevel;
+        voiceLevel = level;
         voiceFade.cancel();
         voiceFade.removeAllUpdateListeners();
-        voiceFade.setFloatValues(voiceGain, active ? .3f : 1f);
-        voiceFade.setDuration(active ? 75 : 260);
+        voiceFade.setFloatValues(voiceGain, level);
+        voiceFade.setDuration(down ? 75 : 260);
         voiceFade.addUpdateListener(a -> {
             voiceGain = (float) a.getAnimatedValue();
             applyVolume();
