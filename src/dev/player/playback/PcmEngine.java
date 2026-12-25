@@ -47,6 +47,8 @@ final class PcmEngine {
     private int durMs;
     private Feeder feeder;
     private int loadGen;
+    /** Asked with the ms left while the end of the last song plays. True = the caller goes on from there. */
+    java.util.function.LongPredicate atEnd;
 
     PcmEngine(Context ctx, Engine.Callback cb, int session) {
         this.ctx = ctx.getApplicationContext();
@@ -59,10 +61,15 @@ final class PcmEngine {
 
     // ---- Engine calls ----
 
-    boolean load(Song s) {
+    boolean load(Song s) { return loadAt(s, 0, 0); }
+
+    /** Opens s at this position. A startNs of Long.MAX_VALUE warms up the speaker and waits for releaseAt. */
+    boolean loadAt(Song s, int ms, long startNs) {
         release();
-        Feeder f = Feeder.open(this, s, 0);
+        Feeder f = Feeder.open(this, s, Math.max(0, ms) * 1000L);
         if (f == null) return false;
+        f.startNs = startNs;
+        if (startNs > 0) f.prefill();
         attach(f, s);
         return true;
     }
@@ -135,6 +142,21 @@ final class PcmEngine {
         watch();
     }
 
+    /** Plays without sound until fadeIn or fullVolume. */
+    void startSilent() {
+        start(false);
+        gain = target = 0f;
+        applyVolume();
+    }
+
+    void fadeIn(int ms) { rampTo(1f, ms); }
+
+    void fullVolume() {
+        h.removeCallbacks(ramp);
+        gain = target = 1f;
+        applyVolume();
+    }
+
     void pause(boolean fade) {
         Feeder f = feeder;
         if (f == null) return;
@@ -190,6 +212,20 @@ final class PcmEngine {
         return true;
     }
 
+    /** Time until the last sample is heard, or Long.MAX_VALUE while there is more to decode. */
+    long leftMs() {
+        Feeder f = feeder;
+        return f == null || !f.ended ? Long.MAX_VALUE
+                : Math.max(0, f.written - f.heardFrame(System.nanoTime())) * 1000 / f.rate;
+    }
+
+    /** Plays what is left in the speaker queue, then closes without telling anyone. */
+    void finish() {
+        long left = leftMs();
+        h.removeCallbacks(watcher);
+        h.postDelayed(this::release, Math.min(1000, left) + 50);
+    }
+
     void setVolume(float v) { base = v; applyVolume(); }
     void setMaster(float v) { master = Math.max(0f, Math.min(1f, v)); applyVolume(); }
     void refreshGains() { rgSong = null; applyVolume(); }
@@ -198,6 +234,73 @@ final class PcmEngine {
     void setSyncSpeed(float s) {
         Feeder f = feeder;
         if (f != null) f.speed = Math.max(0.9f, Math.min(1.1f, s));
+    }
+
+    /**
+     * How far the position from MediaPlayer is ahead of the sound, in µs. MP3 and AAC files begin with silence
+     * from the encoder. Android removes it but still counts it, up to 60 ms. Decodes the first few packets.
+     */
+    static long countedSilenceUs(Context ctx, Song s) {
+        MediaExtractor ex = new MediaExtractor();
+        MediaCodec dec = null;
+        try {
+            ex.setDataSource(ctx, s.uri(), null);
+            MediaFormat fmt = null;
+            for (int i = 0; i < ex.getTrackCount() && fmt == null; i++) {
+                String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) { fmt = ex.getTrackFormat(i); ex.selectTrack(i); }
+            }
+            if (fmt == null || audioChipPlays(fmt)) return 0;
+            dec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
+            dec.configure(fmt, null, null, 0);
+            dec.start();
+            int rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE), ch = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+            long frames = 0, end = System.nanoTime() + 1_000_000_000L;
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            for (int packets = 0; System.nanoTime() < end; ) {
+                int i = dec.dequeueInputBuffer(0);
+                if (i >= 0) {
+                    int n = ex.readSampleData(dec.getInputBuffer(i), 0);
+                    if (n < 0) return 0;
+                    dec.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+                    ex.advance();
+                }
+                int o = dec.dequeueOutputBuffer(info, 5000);
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    rate = dec.getOutputFormat().getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                    ch = dec.getOutputFormat().getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                }
+                if (o < 0) continue;
+                dec.releaseOutputBuffer(o, false);
+                if (info.size == 0) continue;
+                if (++packets == 4) {                 // the silence is gone by now
+                    long ahead = info.presentationTimeUs - frames * 1_000_000L / rate;
+                    return ahead > 0 && ahead < 200_000 ? ahead : 0;
+                }
+                frames += info.size / 2 / Math.max(1, ch);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "start of " + s.path + ": " + e);
+        } finally {
+            if (dec != null) dec.release();
+            ex.release();
+        }
+        return 0;
+    }
+
+    /** True when the phone's audio chip can decode this song for MediaPlayer. It counts only what it plays. */
+    private static boolean audioChipPlays(MediaFormat fmt) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return false;
+        String mime = fmt.getString(MediaFormat.KEY_MIME);
+        int encoding = MediaFormat.MIMETYPE_AUDIO_MPEG.equals(mime) ? AudioFormat.ENCODING_MP3
+                : MediaFormat.MIMETYPE_AUDIO_AAC.equals(mime) ? AudioFormat.ENCODING_AAC_LC : 0;
+        if (encoding == 0) return false;
+        return android.media.AudioManager.isOffloadedPlaybackSupported(new AudioFormat.Builder().setEncoding(encoding)
+                .setSampleRate(fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE))
+                .setChannelMask(fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 1
+                        ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO).build(),
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
     }
 
     // ---- Volume ----
@@ -237,6 +340,7 @@ final class PcmEngine {
             if (f == null) return;
             if (f.failed) { release(); cb.onError(); return; }
             if (!wantPlay) return;
+            if (atEnd != null && f.ended && atEnd.test(leftMs())) return;
             Song heard = f.songAt(System.nanoTime());
             if (heard != null && heard != cur) {            // gapless change reached the speaker
                 cur = heard;
@@ -275,7 +379,7 @@ final class PcmEngine {
 
     // Only check the speaker while the end of a song is still in its audio buffer.
     // The feeder signals each boundary. Resume also checks for a boundary paused mid-buffer.
-    private void watch() {
+    void watch() {
         h.removeCallbacks(watcher);
         Feeder f = feeder;
         if (f == null) return;
