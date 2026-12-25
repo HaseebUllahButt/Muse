@@ -40,8 +40,9 @@ public final class GuestCore implements Conn.Handler {
     private final Events events;
     private volatile Conn conn, standby;
     private volatile boolean voice;
+    private final java.util.Map<Integer, Voice.Fresh> fresh = new java.util.concurrent.ConcurrentHashMap<>();
     public boolean canTalk() { return voice && !leaving && !conn.isClosed(); }
-    public void talk(String audio) { if (canTalk()) conn.voice(0, "", audio, true); }
+    public void talk(String audio) { if (canTalk()) conn.voice(0, "", audio, true, Voice.clock()); }
     /** This phone let go of the talk button. Sent after the last voice frame on the same link. */
     public void talkEnd() { if (canTalk()) conn.send(new Msg("voiceEnd")); }
     private String activeUpgrade;
@@ -478,7 +479,14 @@ public final class GuestCore implements Conn.Handler {
             case "voice": {
                 if (!voice || m.str("name").length() > 40) return;
                 short[] pcm = Voice.decode(m.str("audio"));
-                if (pcm != null) events.onVoice(m.integer("speaker"), m.str("name"), pcm, m.bool("ends"));
+                if (pcm == null) return;
+                int speaker = m.integer("speaker");
+                if (m.has("spoken")) {
+                    if (fresh.size() > 100) fresh.clear();
+                    if (!fresh.computeIfAbsent(speaker, id -> new Voice.Fresh())
+                            .accept(m.lng("spoken"), System.nanoTime() / 1_000_000L)) return;
+                }
+                events.onVoice(speaker, m.str("name"), pcm, m.bool("ends"));
                 break;
             }
             case "voiceEnd":

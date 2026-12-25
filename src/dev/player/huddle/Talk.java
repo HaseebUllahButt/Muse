@@ -38,6 +38,10 @@ final class Talk {
     private final ExecutorService output = Executors.newSingleThreadExecutor(r -> new Thread(r, "huddle-voice"));
     private volatile Object press;
     private volatile boolean live;
+    // The microphone hands over sound late. Record a moment after the finger lifts, or the last word is cut.
+    private static final int TAIL_MS = 160;
+    private volatile Object ending;
+    private volatile long endsAt;
     private Object room;
     private volatile VoiceMix mix;
     private String remote = "";
@@ -75,6 +79,8 @@ final class Talk {
 
     void release() {
         if (!held()) return;
+        endsAt = SystemClock.elapsedRealtime() + TAIL_MS;
+        if (live) ending = press;
         press = null;
         live = false;
         update();
@@ -83,13 +89,17 @@ final class Talk {
     synchronized void reset(Object source) {
         if (press != null) Diag.log("talk", "press ended by a room change");
         room = source;
-        press = null;
+        press = ending = null;
         live = false;
         mix = null;
         remote = "";
         remoteAudible = false;
         gaps.clear();
         player.dimForVoice(false);
+    }
+
+    private boolean recording(Object token) {
+        return press == token || ending == token && SystemClock.elapsedRealtime() < endsAt;
     }
 
     private void record(Object token, Consumer<String> send, Runnable end, long pressed) {
@@ -119,7 +129,7 @@ final class Talk {
             long open = SystemClock.elapsedRealtime() - pressed;
             VoiceGain level = new VoiceGain();
             short[] frame = new short[Voice.SAMPLES];
-            while (press == token) {
+            while (recording(token)) {
                 int n = mic.read(frame, 0, frame.length, AudioRecord.READ_BLOCKING);
                 if (n != frame.length) throw new IllegalStateException("Microphone stopped (" + n + ")");
                 if (sent == 0) {
@@ -136,7 +146,7 @@ final class Talk {
                 }
                 level.apply(frame);
                 String packet = Voice.encode(frame);
-                if (press == token) { send.accept(packet); sent++; }
+                if (recording(token)) { send.accept(packet); sent++; }
             }
         } catch (RuntimeException failure) {
             Diag.log("talk", "mic failed", failure);
@@ -146,12 +156,13 @@ final class Talk {
                 Toast.makeText(app, "Cannot use the microphone.", Toast.LENGTH_SHORT).show();
             });
         } finally {
+            // Tell the others right after the last frame, on the same link, so they stop showing
+            // this person as speaking at once and do not wait through a radio gap.
+            // Closing the microphone comes after: it takes up to half a second on some phones.
+            if (sent > 0) end.run();
             if (mic != null) mic.release();
             if (echo != null) echo.release();
             if (noise != null) noise.release();
-            // Tell the others right after the last frame, on the same link, so they stop showing
-            // this person as speaking at once and do not wait through a radio gap.
-            if (sent > 0) end.run();
             Diag.log("talk", "mic off after " + (SystemClock.elapsedRealtime() - pressed) + " ms, sent " + sent + " frames");
         }
     }
@@ -225,6 +236,9 @@ final class Talk {
                 }
                 if (track.write(frame, 0, frame.length, AudioTrack.WRITE_BLOCKING) != frame.length) break;
             }
+            // Release throws away what is still queued. Push the last word out with silence first.
+            java.util.Arrays.fill(frame, (short) 0);
+            for (int i = 0; i <= lead + 1 && mix == null; i++) track.write(frame, 0, frame.length);
         } catch (RuntimeException failure) {
             Diag.log("talk", "voice output failed", failure);
             android.util.Log.w("Huddle", "Voice output unavailable", failure);

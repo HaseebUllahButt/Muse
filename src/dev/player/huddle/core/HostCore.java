@@ -51,6 +51,7 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
     public static final class Member {
         public final String id, name;
         private final Voice.Limit voiceLimit = new Voice.Limit();
+        private final Voice.Fresh voiceFresh = new Voice.Fresh();
         private int speaker;
         private boolean voiceEnd;
         public volatile Conn conn;
@@ -135,14 +136,14 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
         return false;
     }
 
-    public void talk(String audio) { relay(null, audio); }
+    public void talk(String audio) { relay(null, audio, Voice.clock()); }
     /** The host let go of the talk button. */
     public void talkEnd() { relayEnd(null); }
 
-    private void relay(Member sender, String audio) {
+    private void relay(Member sender, String audio, long spoken) {
         for (Member m : members) if (m != sender && m.speaker != 0)
             m.conn.voice(sender == null ? 0 : sender.speaker, sender == null ? roomName : sender.name, audio,
-                    sender == null || sender.voiceEnd);
+                    sender == null || sender.voiceEnd, spoken);
     }
 
     private void relayEnd(Member sender) {
@@ -640,8 +641,10 @@ public final class HostCore implements Server.Control, Server.Gate, Conn.Handler
                 String audio = m.str("audio");
                 short[] pcm = Voice.decode(audio);
                 if (pcm == null) return;
+                long spoken = m.has("spoken") ? m.lng("spoken") : -1;
+                if (spoken >= 0 && !who.voiceFresh.accept(spoken, got / 1_000_000L)) return;
                 // Only the host assigns speaker IDs and names. Never echo back to the sender.
-                relay(who, audio);
+                relay(who, audio, spoken);
                 events.onVoice(this, who.speaker, who.name, pcm, who.voiceEnd);
                 break;
             }

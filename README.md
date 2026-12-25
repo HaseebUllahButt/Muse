@@ -77,7 +77,8 @@ Press and hold the microphone in Huddle or on the player. If Android asks for mi
 access, allow it and hold the button again. Everyone with voice support hears you.
 Your music gets quieter when the microphone starts. Other phones wait for 60 milliseconds
 of audible voice before lowering their music. A short gap keeps the volume steady.
-Release the button to stop sending your voice.
+Release the button to stop. Muse sends 0.2 seconds more, so your last word is not cut.
+On some phones the microphone stops the music for a moment. Only that phone catches up. The others play on.
 The music returns to its previous volume after the last person stops.
 Muse sends voice through the host over the encrypted Huddle connections. It does not save voice clips.
 

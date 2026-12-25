@@ -136,11 +136,15 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         // One frame is not enough to start. Waiting for a second absorbs normal Wi-Fi jitter.
         if (!"A".equals(mix.read(out, 5)) || out[0] != 0) throw new AssertionError("Voice started without a buffer");
         mix.offer(1, "A", a, 20);
-        mix.offer(2, "B", b, 20);
-        mix.offer(2, "B", b, 25);
-        if (!"A +1".equals(mix.read(out, 30)) || out[0] != 32767) throw new AssertionError("Voice overlap");
-        if (mix.read(out, 50) == null || out[0] != 32767) throw new AssertionError("Buffered voice lost");
-        if (!"A +1".equals(mix.read(out, 70)) || out[0] != 0) throw new AssertionError("Gap not silent");
+        mix.offer(1, "A", a, 25);
+        for (int i = 0; i < 3; i++) mix.offer(2, "B", b, 20 + i);
+        // Sample 109 is a peak of the tone, after the short fade in.
+        if (!"A +1".equals(mix.read(out, 30)) || out[109] != 32767 || out[0] > 1000) throw new AssertionError("Voice overlap");
+        for (int i = 50; i <= 70; i += 20)
+            if (mix.read(out, i) == null || out[0] != 32767) throw new AssertionError("Buffered voice lost");
+        // Speech that runs out dies away without a step, then stays silent.
+        if (!"A +1".equals(mix.read(out, 90)) || out[0] < 20000 || Math.abs(out[319]) > 200) throw new AssertionError("Click in a gap");
+        if (!"A +1".equals(mix.read(out, 110)) || out[0] != 0) throw new AssertionError("Gap not silent");
         if (mix.read(out, 400) != null) throw new AssertionError("Lost speaker kept music quiet");
         // The last word of a speech: one frame left after a gap plays soon, not after the long timeout.
         mix.offer(4, "D", a, 420);
@@ -234,7 +238,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
             if (i >= 10 && i < 15) mix.offer(3, "C", speech, now, true);
             if (i == 30) mix.end(3);
             mix.read(out, now);
-            if (mix.shouldDim() != (i >= 13 && i < 30))
+            if (mix.shouldDim() != (i >= 14 && i < 30))
                 throw new AssertionError("Wrong music level at frame " + i);
         }
         for (int i = 0; i < 5; i++) {
@@ -243,7 +247,7 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         }
         mix.read(out, 71200);
         if (!mix.shouldDim()) throw new AssertionError("Speech did not lower music");
-        mix.read(out, 74000);
+        for (int ms = 71220; ms <= 74000; ms += 20) mix.read(out, ms);
         if (mix.shouldDim()) throw new AssertionError("Lost speaker kept music quiet");
     }
 
@@ -294,6 +298,17 @@ public final class ReconnectTest implements HostCore.Events, GuestCore.Events {
         int reads = 0;
         while (old.read(out, 20 + 20 * ++reads) != null && reads < 100) { }
         if (reads >= 100) throw new AssertionError("Speaker without an end never expired");
+        // Small jitter that once emptied the buffer must not keep cutting the speech.
+        VoiceMix jitter = new VoiceMix(false, new java.util.HashMap<>());
+        int[] late = {0, 0, 0, 90, 70, 50, 30, 10};
+        java.util.TreeMap<Integer, Integer> arrive = new java.util.TreeMap<>();
+        for (int i = 0; i < 400; i++) arrive.merge(i * 20 + late[i % 8], 1, Integer::sum);
+        int cuts = 0;
+        for (int ms = 0; ms < 7800; ms += 10) {
+            for (int k = arrive.getOrDefault(ms, 0); k > 0; k--) jitter.offer(7, "J", a, ms, true);
+            if (ms % 20 == 0 && jitter.read(out, ms) != null && ms > 1000 && out[0] == 0) cuts++;
+        }
+        if (cuts > 0) throw new AssertionError("Small jitter still cuts speech: " + cuts);
         System.out.println("Bursty talk link: no flicker, smooth after learning, end finishes at once");
     }
 

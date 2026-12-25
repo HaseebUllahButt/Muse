@@ -20,7 +20,10 @@ public final class VoiceMix {
     public static final int MAX_WAIT = 40;
     /** A speaker that sends voiceEnd is kept this long through a silent link. */
     static final int HOLD = 2500;
+    /** Speech ran out once: wait for a gap of this many ms from now on. */
+    private static final int SHORT_GAP = 100;
     private static final int FRAME_MS = 1000 * Voice.SAMPLES / Voice.RATE;
+    private static final int FADE = Voice.RATE / 200;   // 5 ms
     private static final int START_FRAMES = 60 / FRAME_MS;
     // Quiet input can still be amplified by 1.5 on the sending phone.
     private static final double MIN_LEVEL = VoiceGain.QUIET * 1.5;
@@ -31,7 +34,7 @@ public final class VoiceMix {
     /** gaps keeps what was learned about each speaker's link from one talk to the next. */
     public VoiceMix(boolean remote, Map<Integer, Integer> gaps) {
         // Long-distance paths deliver frames in bursts. Do not ramp up the song between bursts.
-        prebuffer = remote ? 5 : 2;
+        prebuffer = remote ? 5 : 3;
         trim = remote ? 15 : 6;
         capacity = remote ? 25 : 10;
         timeout = remote ? 700 : 350;
@@ -48,6 +51,8 @@ public final class VoiceMix {
         int run;                 // frames that came in at once, the size of the current burst
         boolean flowing, ended, ends;
         int audible;
+        int count;
+        short[] played;          // the last frame heard, null after silence
 
         // Count frames actually played, never queued or discarded frames. Once speech
         // starts, keep one level through gaps until this speaker finishes or expires.
@@ -76,9 +81,11 @@ public final class VoiceMix {
             if (since > 100) slow++;
             t.run = since < FRAME_MS / 2 ? t.run + 1 : 1;
             // Forget an old long gap slowly: 1 ms per frame, so about 8 s of steady speech for 400 ms.
+            // Keep a short gap longer, or the same small jitter would cut the next sentence too.
             // A burst of n frames at once means the link was quiet for about n frames before it,
             // so the first burst already teaches the gap.
-            t.gap = (int) Math.min(2000, Math.max(Math.max(since, (long) t.run * FRAME_MS), t.gap - 1));
+            t.gap = (int) Math.min(2000, Math.max(Math.max(since, (long) t.run * FRAME_MS),
+                    t.gap - (t.gap > SHORT_GAP || (++t.count & 7) == 0 ? 1 : 0)));
         }
         if (t.ended) { t.ended = false; t.flowing = false; }   // a new press before the last one finished
         t.ends = ends;
@@ -115,18 +122,37 @@ public final class VoiceMix {
         });
         if (active.isEmpty()) return null;
         Arrays.fill(sum, 0);
-        for (Talker t : active.values()) {
+        for (Map.Entry<Integer, Talker> e : active.entrySet()) {
+            int id = e.getKey();
+            Talker t = e.getValue();
             int extra = extra(t);
             if (!t.flowing && (t.frames.size() >= prebuffer + extra
                     || !t.frames.isEmpty() && nowMs - t.last > Math.max(drain, t.gap + 20))) t.flowing = true;
             if (!t.flowing) { t.listen(null); continue; }
             // On a bursty link the queue swings by one burst; trim only above that.
-            if (t.frames.size() > trim + 2 * extra) { t.frames.removeFirst(); dropped++; }
+            short[] skipped = null;
+            if (t.frames.size() > trim + 2 * extra) { skipped = t.frames.removeFirst(); dropped++; }
             short[] frame = t.frames.pollFirst();
             t.listen(frame);
-            if (frame == null) { t.flowing = false; underruns++; continue; }
+            if (frame == null) {
+                t.flowing = false;
+                underruns++;
+                t.gap = Math.max(t.gap, SHORT_GAP);
+                gaps.merge(id, t.gap, Math::max);
+                // Let the sound die away backwards from where it stopped. A hard stop is a click.
+                if (t.played != null) for (int i = 0, n = sum.length; i < n; i++)
+                    sum[i] += t.played[n - 1 - i] * (n - i) / n;
+                t.played = null;
+                continue;
+            }
             frames++;
-            for (int i = 0; i < sum.length; i++) sum[i] += frame[i];
+            for (int i = 0, n = sum.length; i < n; i++) {
+                int s = frame[i];
+                if (skipped != null) s = (skipped[i] * (n - i) + s * i) / n;   // no step where a frame is left out
+                else if (t.played == null && i < FADE) s = s * (i + 1) / FADE;
+                sum[i] += s;
+            }
+            t.played = frame;
         }
         for (int i = 0; i < sum.length; i++) out[i] = (short) Math.max(-32768, Math.min(32767, sum[i]));
         String first = active.values().iterator().next().name;

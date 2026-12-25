@@ -69,6 +69,27 @@ public final class Voice {
         return pcm;
     }
 
+    private static final long ORIGIN = System.nanoTime();
+    /** When a frame was spoken, in ms on the speaker's own clock. */
+    static long clock() { return (System.nanoTime() - ORIGIN) / 1_000_000L; }
+
+    /**
+     * Drops speech that arrives long after it was said. A nearly stopped Bluetooth link once
+     * delivered a 3 second talk as single frames over two minutes.
+     */
+    static final class Fresh {
+        static final int LATE = 1500, FORGET = 10_000;
+        private long base, last;
+        private boolean known;
+        synchronized boolean accept(long spoken, long now) {
+            long delay = now - spoken;
+            if (!known || now - last > FORGET || delay < base) base = delay;
+            known = true;
+            last = now;
+            return delay - base <= LATE;
+        }
+    }
+
     /** Bound bursts from a peer before the host fans them out to the room. */
     static final class Limit {
         private long next;

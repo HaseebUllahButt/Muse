@@ -22,6 +22,7 @@ import dev.player.huddle.core.ClockSync;
 import dev.player.huddle.core.Files;
 import dev.player.huddle.core.GuestCore;
 import dev.player.huddle.core.HostCore;
+import dev.player.huddle.core.HostTime;
 import dev.player.huddle.core.TrackInfo;
 import dev.player.huddle.core.OpusFile;
 import dev.player.huddle.core.Diag;
@@ -1060,6 +1061,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
             player.setRemote(null);
             waitingSong = null;
             warming = startAt = 0;
+            clearRoomTime();
             hostKey = hostNextKey = null;
             player.setExact(false);
             discovery.setUdp(null, null, null);
@@ -1707,6 +1709,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     private boolean schedule(int position) {
         startPosition = position;
         startAt = 0;
+        clearRoomTime();
         long request = warming = System.nanoTime();
         // Keep the guest playing if this phone cannot reopen the song for a jump.
         if (!player.syncStartAt(position, Long.MAX_VALUE)) {
@@ -1770,6 +1773,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         clearFailure();
         waitingSong = null;
         warming = startAt = 0;
+        clearRoomTime();
         if (host == null) return;
         Song cur = player.getCurrent();
         TrackInfo t = toSend(cur);
@@ -1855,22 +1859,74 @@ public final class Huddle implements Player.Listener, Player.Remote {
         long now = System.nanoTime();
         if (startAt != 0 && startAt + 300_000_000L > now && player.isPlaying()) {
             host.sendState(hostKey, true, startPosition * 1000L, startAt);
+            roomTime.set(hostKey, startPosition * 1000L, startAt);
             return;
         }
         long pos = mediaPosUs(now) - latency.extraMs() * 1000L;
-        host.sendState(hostKey == null ? "" : hostKey, waitingSong == null && player.isPlaying(), pos, now);
+        String key = hostKey == null ? "" : hostKey;
+        boolean on = waitingSong == null && player.isPlaying();
+        if (!on || !host.hasListeners()) roomTime.clear();
+        else if (catching != 0 || now < caughtUpAt) pos = roomTime.positionUs(now);
+        else {
+            pos = roomTime.share(key, pos, now);
+            if (roomTime.mustCatchUp(now)) catchUp(now);
+            else if (roomTime.slipped()) main.postDelayed(this::sendHostState, 250);
+        }
+        host.sendState(key, on, pos, now);
+    }
+
+    // The room's time, kept while only this phone's speaker slips.
+    private final HostTime roomTime = new HostTime();
+    private long catching, caughtUpAt;
+
+    private void clearRoomTime() {
+        roomTime.clear();
+        catching = caughtUpAt = 0;
+    }
+
+    /** Moves only the host's own music back to the room's time. Listeners play on. */
+    private void catchUp(long now) {
+        int pos = (int) (roomTime.positionUs(now) / 1000) + latency.extraMs() + WARM_MS;
+        if (pos < 0 || pos > player.getDuration() - 1000) return;
+        long slip = mediaPosUs(now) / 1000 - latency.extraMs() - roomTime.positionUs(now) / 1000;
+        roomTime.catchingUp(now);
+        if (!player.syncStartAt(pos, Long.MAX_VALUE)) return;
+        catching = now;
+        Diag.log("sync", "host slipped " + slip + " ms, catching up alone");
+        main.post(new Runnable() {
+            @Override public void run() {
+                if (catching != now || role != HOSTING) return;
+                long t = System.nanoTime();
+                if (!player.speakerReady() && t - now < 800_000_000L) { main.postDelayed(this, 16); return; }
+                catching = 0;
+                long when = roomTime.timeAt((pos - latency.extraMs()) * 1000L);
+                if (when - t < 40_000_000L) {          // too slow: start now, and let the room follow
+                    when = t + 100_000_000L;
+                    roomTime.clear();
+                }
+                player.startPrepared(when);
+                caughtUpAt = roomTime.known(hostKey) ? when + 500_000_000L : 0;
+            }
+        });
     }
 
     @Override public void onTrackChanged(Song song, int direction) { if (role == HOSTING) announceTrack(); }
 
     @Override public void onPlayStateChanged(boolean playing) {
-        if (!playing) { waitingSong = null; warming = startAt = 0; }
+        if (!playing) {
+            // A paused catch-up still waits for its start time. Open the song again without one.
+            if (catching != 0) player.syncSeek((int) (roomTime.positionUs(System.nanoTime()) / 1000) + latency.extraMs());
+            waitingSong = null;
+            warming = startAt = 0;
+            clearRoomTime();
+        }
         if (role == HOSTING) main.postDelayed(this::sendHostState, playing ? 150 : 0);
     }
 
     @Override public void onSeeked(int ms) {
         if (role != HOSTING) return;
         startAt = 0;
+        clearRoomTime();
         sendHostState();
     }
 

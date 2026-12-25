@@ -158,13 +158,14 @@ public final class Conn {
         return send(piece);
     }
 
-    void voice(int speaker, String name, String audio, boolean ends) {
+    void voice(int speaker, String name, String audio, boolean ends, long spoken) {
         lastVoice = System.nanoTime();
         // A phone that shares its radio between two channels sends in bursts every few hundred ms.
         // Keep that much speech; only drop it when the link is really stuck.
         if (queue.size() >= 50) return;
         Msg m = new Msg("voice").put("speaker", speaker).put("name", name).put("audio", audio);
         if (ends) m.put("ends", true);
+        if (spoken >= 0) m.put("spoken", spoken);
         m.expiresNs = System.nanoTime() + 1_000_000_000L;
         send(m);
     }
