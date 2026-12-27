@@ -2,6 +2,7 @@ package dev.player.huddle.opus;
 
 import android.graphics.BitmapFactory;
 import dev.player.huddle.SongExtras;
+import dev.player.huddle.core.Diag;
 import dev.player.library.Song;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
@@ -64,6 +65,7 @@ public final class Transcode {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec dec = null;
         Job job;
+        String type = "unknown", step = "open";
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(part), opened == null ? 256 * 1024 : 32 * 1024);
              Pipeline encoder = new Pipeline(job = new Job(out, tags(src, song, extras), bitrate))) {
             if (opened != null) opened.accept(part);
@@ -75,9 +77,12 @@ public final class Transcode {
                 if (m != null && m.startsWith("audio/")) { ex.selectTrack(i); inFmt = f; break; }
             }
             if (inFmt == null) throw new IOException("No audio track");
-            dec = MediaCodec.createDecoderByType(inFmt.getString(MediaFormat.KEY_MIME));
+            type = inFmt.getString(MediaFormat.KEY_MIME);
+            step = "decoder";
+            dec = MediaCodec.createDecoderByType(type);
             dec.configure(inFmt, null, null, 0);
             dec.start();
+            step = "convert";
 
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             boolean inEos = false;
@@ -116,11 +121,23 @@ public final class Transcode {
             if (cancelled.getAsBoolean()) throw new CancellationException();
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            else if (!(e instanceof CancellationException)) Log.w(TAG, "cannot convert " + src.getName(), e);
+            else if (!(e instanceof CancellationException)) {
+                Log.w(TAG, "cannot convert " + src.getName(), e);
+                Throwable t = e.getCause() == null ? e : e.getCause();
+                StackTraceElement[] at = t.getStackTrace();
+                // The log can leave the phone. Never write the file name or the message text.
+                Diag.log("opus", "cannot convert " + type + " step=" + step + " " + t.getClass().getSimpleName()
+                        + (at.length > 0 ? " at " + at[0].getMethodName() + ":" + at[0].getLineNumber() : "")
+                        + " readable=" + src.canRead());
+            }
             part.delete();
             return false;
         } finally {
-            try { if (dec != null) { dec.stop(); dec.release(); } } catch (Exception ignored) { }
+            // A decoder in an error state refuses stop. Release it anyway, or the next songs find none left.
+            if (dec != null) {
+                try { dec.stop(); } catch (Exception ignored) { }
+                try { dec.release(); } catch (Exception ignored) { }
+            }
             ex.release();
         }
         boolean ok = part.renameTo(dest);

@@ -13,6 +13,7 @@ import android.widget.Toast;
 
 import dev.player.Prefs;
 import dev.player.huddle.Huddle;
+import dev.player.huddle.core.Diag;
 import dev.player.fx.AudioOutputs;
 import dev.player.fx.Eq;
 import dev.player.fx.SleepTimer;
@@ -156,6 +157,7 @@ public final class Player implements Engine.Callback {
     /** Replaces the queue with list and plays item index; category is CATEGORY_ALBUM or CATEGORY_FOLDER. */
     public void play(List<Song> list, int index, int category) {
         if (remote != null && index >= 0 && index < list.size() && remote.onPlay(list.get(index))) return;
+        takeSoundBack();
         setList(list, index, category, 0);
     }
 
@@ -214,7 +216,15 @@ public final class Player implements Engine.Callback {
 
     /** Starts or continues playback of the current song. */
     public void resume() {
-        if (remote != null && (transientLoss || callMode)) return;
+        if (remote != null && (transientLoss || callMode)) {
+            if (!takeSoundBack()) {
+                Diag.log("sound", "play refused, call=" + callMode + " mode=" + audio.getMode());
+                if (!byListener) message("Another app is using the sound");
+                return;
+            }
+            resumeOnFocus = manualRejoin = false;
+            if (remote.onInterruption(false)) return;     // a listener follows the host again
+        }
         if (manualRejoin) {
             manualRejoin = false;
             if (remote != null && remote.onInterruption(false)) return;
@@ -235,6 +245,20 @@ public final class Player implements Engine.Callback {
         resumeOnFocus = false;
         playAfterRestore = false;
         pauseInternal();
+    }
+
+    private boolean byListener;
+
+    /** Runs a command from a listener. It never takes the sound from another app on this phone. */
+    public void forListener(Runnable command) {
+        byListener = true;
+        try { command.run(); } finally { byListener = false; }
+    }
+
+    /** The user chose to play here, so another app gives up the sound. A call keeps it. False if still blocked. */
+    private boolean takeSoundBack() {
+        if (remote == null || !transientLoss && !callMode) return true;
+        return !byListener && !callMode && audio.getMode() == AudioManager.MODE_NORMAL && askForFocus();
     }
 
     private void pauseInternal() {
@@ -925,7 +949,10 @@ public final class Player implements Engine.Callback {
     // ---- Audio focus ----
 
     private boolean requestFocus() {
-        if (syncBlocked()) return false;
+        return !syncBlocked() && askForFocus();
+    }
+
+    private boolean askForFocus() {
         if (debugMute) return true;
         if (focus == null) {
             focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -936,6 +963,9 @@ public final class Player implements Engine.Callback {
                     .build();
         }
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false;
+        // Android sends no "gain" event for a request that it grants at once. Without this the old
+        // interruption stayed, and every Play in the next Huddle was refused.
+        transientLoss = false;
         ducked = false;                 // focus is ours again: back to full volume
         applyVolume();
         return true;
@@ -959,6 +989,9 @@ public final class Player implements Engine.Callback {
     }
 
     private void onFocusChange(int change) {
+        Diag.log("sound", change == AudioManager.AUDIOFOCUS_GAIN ? "back"
+                : change == AudioManager.AUDIOFOCUS_LOSS ? "taken by another app"
+                : change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ? "taken for a moment" : "lower for a moment");
         switch (change) {
             case AudioManager.AUDIOFOCUS_GAIN:
                 ducked = false;

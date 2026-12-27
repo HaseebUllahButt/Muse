@@ -47,7 +47,7 @@ public final class Files {
         private FutureTask<Void> sender;
         private long size = -1;
         private volatile long sent;
-        private volatile boolean cancelled;
+        private volatile boolean cancelled, unusable;
 
         private Stream(Conn conn) { this.conn = conn; }
 
@@ -69,6 +69,12 @@ public final class Files {
                             out.write(buf, 0, n);
                             out.flush();
                             sent += n;
+                        } else if (done && size < 0) {
+                            // The song failed, not the link. Say so, or the listener changes networks.
+                            unusable = true;
+                            out.writeInt(-1);
+                            out.flush();
+                            return null;
                         } else if (done) {
                             if (sent != size || sent == 0) throw new IOException("Incomplete encoding");
                             out.writeInt(0);
@@ -120,7 +126,7 @@ public final class Files {
             if (stream != null && stream.sender != null) {
                 stream.finish(f);
                 c.link.endOutput();
-                outcome = "done";
+                outcome = stream.unusable ? "failed conversion" : "done";
                 c.input().read();
                 return;
             }
@@ -249,6 +255,7 @@ public final class Files {
                     if (chunks) {
                         n = in.readInt();
                         if (n == 0) { size = in.readLong(); break; }
+                        if (n == -1) outcome = "failed, no copy from the other phone";
                         if (n < 0 || n > BLOCK) return false;
                         in.readFully(buf, 0, n);
                     } else {

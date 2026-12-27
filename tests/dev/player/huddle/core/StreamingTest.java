@@ -248,6 +248,17 @@ public final class StreamingTest implements HostCore.Events, GuestCore.Events {
                     || !Arrays.equals(data, java.nio.file.Files.readAllBytes(download.dest.toPath())))
                 throw new AssertionError("Legacy sender");
         } finally { server.close(); }
+        // A song that cannot be converted must not look like a broken network link.
+        server = new Server((Files.StreamingSource) (key, what, stream) -> {
+            File part = new File(dir, "bad.part");
+            try (FileOutputStream out = new FileOutputStream(part)) { stream.start(part, 50000, () -> false); }
+            catch (java.io.IOException e) { throw new AssertionError(e); }
+            return null;
+        }, "token"::equals, null);
+        try {
+            if (Files.receiveOnce(null, Link.Tcp.to("127.0.0.1", server.port(), 5000), "token", "song", "opus",
+                    download.dest, null, () -> false)) throw new AssertionError("Failed conversion accepted");
+        } finally { server.close(); }
         System.out.println("Encrypted streaming, cancelled upload, retry and legacy transfers passed");
     }
 

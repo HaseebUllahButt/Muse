@@ -1502,13 +1502,15 @@ public final class Huddle implements Player.Listener, Player.Remote {
         @Override public void onCommand(HostCore.Member m, String cmd, int arg) {
             main.post(() -> {
                 if (role != HOSTING) return;
-                switch (cmd) {
-                    case "play": player.resume(); break;
-                    case "pause": player.pause(); break;
-                    case "next": player.next(); break;
-                    case "prev": player.prev(); break;
-                    case "seek": player.seekTo(arg); break;
-                }
+                player.forListener(() -> {
+                    switch (cmd) {
+                        case "play": player.resume(); break;
+                        case "pause": player.pause(); break;
+                        case "next": player.next(); break;
+                        case "prev": player.prev(); break;
+                        case "seek": player.seekTo(arg); break;
+                    }
+                });
             });
         }
 
@@ -1563,7 +1565,8 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     Song s = received;
                     served.put(t.key, s);
                     sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
-                    if (player.getCurrent() == null) player.play(java.util.Collections.singletonList(s), 0);
+                    if (player.getCurrent() == null)
+                        player.forListener(() -> player.play(java.util.Collections.singletonList(s), 0));
                     else {
                         player.playNext(s);
                         player.playAt(player.getIndex() + 1);
@@ -1603,7 +1606,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
                     Song s = received;
                     served.put(t.key, s);
                     sharers.put(s, new Sharer(m.name, SharedSender.tag(m.id), t.key));
-                    addUpNext(s);
+                    player.forListener(() -> addUpNext(s));
                     fire();
                 });
             });
@@ -1699,6 +1702,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
     @Override public boolean deferStart() {
         if (role != HOSTING || hostKey == null || !host.hasListeners()) return false;
         waitingSong = player.getCurrent();
+        nextWaitLog = nowMs() + 4000;          // a normal start is faster than this
         main.post(this::checkStart);
         return true;
     }
@@ -1753,6 +1757,7 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         lead = Math.max(lead, startLeadMs(0));
         warming = 0;
+        skipped = 0;
         startAt = System.nanoTime() + lead * 1_000_000L;
         player.startPrepared(startAt - latency.extraMs() * 1_000_000L);
         sendHostState();
@@ -1761,11 +1766,22 @@ public final class Huddle implements Player.Listener, Player.Remote {
         Diag.log("sync", "group ready " + ready + ", lead " + lead + " ms after " + (System.nanoTime() - request) / 1_000_000 + " ms");
     }
 
+    private long nextWaitLog;
+    private void logWait(String what) {
+        long now = nowMs();
+        if (now < nextWaitLog) return;
+        nextWaitLog = now + 5000;
+        Diag.log("sync", "start waits for " + what + host.members.stream().map(m -> " [" + m.status
+                + (hostKey != null && hostKey.equals(m.readyKey) ? ", has song" : ", no song") + "]")
+                .collect(java.util.stream.Collectors.joining()));
+    }
+
     private void checkStart() {
         if (waitingSong == null || role != HOSTING || !player.isPlaying()
                 || waitingSong != player.getCurrent()) return;
-        if (!host.allReady(hostKey)) return;
+        if (!host.allReady(hostKey)) { logWait("listeners"); return; }
         if (schedule(player.getPosition())) waitingSong = null;
+        else logWait("this phone's speaker");
         fire();
     }
 
@@ -1848,10 +1864,24 @@ public final class Huddle implements Player.Listener, Player.Remote {
         }
         main.post(() -> {
             if (role == IDLE || cancelled.getAsBoolean()) return;
-            lastMessage = "Could not convert " + s.title + " to Opus. No original was sent.";
+            lastMessage = "Could not share " + s.title + ".";
+            if (role == HOSTING && waitingSong == s) skipUnshared(s);
             fire();
         });
         return null;
+    }
+
+    private int skipped;             // songs in a row that this phone could not share
+
+    /** Nobody can start this song, so the room must not wait for it. */
+    private void skipUnshared(Song s) {
+        int next = player.getIndex() + 1;
+        List<Song> q = player.getQueue();
+        if (skipped >= 5 || next >= q.size()) { player.pause(); return; }
+        skipped++;
+        lastMessage = "Could not share " + s.title + ". Playing the next song.";
+        Diag.log("sync", "skip a song that cannot be shared");
+        player.playAt(next);
     }
 
     private void sendHostState() {
