@@ -14,10 +14,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** WebRTC carries the same encrypted control and transfer links as a nearby Huddle. */
 final class RemotePeer implements PeerConnection.Observer {
     private static PeerConnectionFactory factory;
-    private static synchronized PeerConnectionFactory factory(Context app) {
+    private static synchronized PeerConnectionFactory factory(Context app) throws IOException {
         if (factory == null) {
+            dev.player.updates.CallLibrary.load(app);
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app)
-                    .setEnableInternalTracer(false).createInitializationOptions());
+                    .setEnableInternalTracer(false)
+                    .setNativeLibraryLoader(name -> true).createInitializationOptions());
             factory = PeerConnectionFactory.builder().createPeerConnectionFactory();
         }
         return factory;

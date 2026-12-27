@@ -308,6 +308,10 @@ ADB_SERIAL=SERIAL APP_ID=dev.player.test ./build.sh install
    `<!-- muse-urgent -->` to the release notes. Muse shows a notice on the next
    check and still waits for playback and Huddle to stop before automatic installation.
 
+The app does not carry the native WebRTC library for invite links. Muse downloads it on
+Wi-Fi after the first invite. If you change the WebRTC version in `build.sh`, run
+`tools/call-library.sh`. Then publish the new files and update `CallLibrary.java`.
+
 For a gradual release, publish a GitHub prerelease with the final version tag.
 Add `<!-- muse-rollout:10 -->` to the notes for the first 10 percent of phones.
 Use a number from 1 to 99. Each installation keeps its own random group number.

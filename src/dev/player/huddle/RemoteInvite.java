@@ -1,5 +1,6 @@
 package dev.player.huddle;
 
+import dev.player.updates.CallLibrary;
 import dev.player.huddle.core.Diag;
 import android.content.Context;
 import dev.player.huddle.core.HostCore;
@@ -45,6 +46,7 @@ final class RemoteInvite implements Link.Dialer {
     RemoteInvite(Context app, HostCore host, String invite) {
         this.app = app;
         this.host = host;
+        CallLibrary.want(app);
         key = host == null ? invite : random();
         try { base = SITE + "/v1/" + text(MessageDigest.getInstance("SHA-256").digest(bytes(key))) + "/"; }
         catch (Exception e) { throw new IllegalStateException(e); }
@@ -99,6 +101,7 @@ final class RemoteInvite implements Link.Dialer {
     }
 
     private RemotePeer createPeer() throws Exception {
+        if (!CallLibrary.ready(app)) throw new IOException("No call library yet");     // the relay is faster than waiting
         List<PeerConnection.IceServer> servers = new ArrayList<>();
         servers.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer());
         try {

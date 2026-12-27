@@ -11,6 +11,7 @@ The Android App Links file in the Worker must match the app package and signing 
 
 Direct WebRTC connections use Cloudflare STUN without a key.
 If WebRTC cannot connect, the Durable Object pairs two WebSockets for voice and controls and two more for files.
+A phone without the native WebRTC library also uses this relay. This is normal for its first invite.
 It forwards encrypted bytes only between the two participants. This works without a TURN key.
 Cloudflare counts Workers and Durable Object usage for this traffic.
 

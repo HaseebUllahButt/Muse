@@ -8,7 +8,8 @@ SDK=${ANDROID_HOME:-$HOME/Android/Sdk}; BT=$SDK/build-tools/35.0.0; JAR=$SDK/pla
 KS=$HOME/.android/debug.keystore
 rm -rf build && mkdir -p build/gen build/classes build/dex
 "$BT/aapt2" compile --dir res -o build/res.zip
-# Android WebRTC uses native libraries for ICE, DTLS and separate data channels.
+# Android WebRTC gives invite links a direct path. The app carries only its Java part.
+# Phones download the native library when they need it. See tools/call-library.sh.
 RTC=144.7559.14
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/muse
 mkdir -p "$CACHE"
@@ -19,8 +20,7 @@ if ! echo "$hash  $aar" | sha256sum -c --status 2>/dev/null; then
   echo "$hash  $aar.tmp" | sha256sum -c --status
   mv "$aar.tmp" "$aar"
 fi
-unzip -q "$aar" classes.jar 'jni/*/*.so' -d build
-mv build/jni build/lib
+unzip -q "$aar" classes.jar -d build
 # WebSocket relay for networks that block peer-to-peer traffic.
 fetch_jar() {
   local path="$1" sha="$2" jar="$CACHE/${1##*/}"
@@ -42,11 +42,14 @@ fi
 [ -n "${DEBUGGABLE:-}" ] && RENAME+=(--debug-mode)
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 35 "${RENAME[@]}" \
   --extra-packages "$(IFS=:; echo "${LOCATION_PACKAGES[*]}")" \
-  --java build/gen -o build/unsigned.apk "${LOCATION_RES[@]}" build/res.zip
+  --proguard build/manifest.pro --java build/gen -o build/unsigned.apk "${LOCATION_RES[@]}" build/res.zip
 javac -nowarn --release 17 -cp "$JAR:build/*" -d build/classes $(find src build/gen -name '*.java')
-"$BT/d8" --lib "$JAR" --min-api 26 --output build/dex build/*.jar $(find build/classes -name '*.class')
+# Remove unused library code. The Google libraries bring their own rules.
+for aar in "$CACHE"/play-services-*.aar; do unzip -p "$aar" proguard.txt 2>/dev/null || true; echo; done >build/google.pro
+(cd build/classes && zip -qr ../app.jar .)
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --lib "$JAR" --min-api 26 --output build/dex \
+  --pg-conf tools/shrink.pro --pg-conf build/manifest.pro --pg-conf build/google.pro build/*.jar
 (cd build/dex && zip -qj ../unsigned.apk classes*.dex)
-(cd build && zip -qr unsigned.apk lib)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
   -dname "CN=Android Debug" -keyalg RSA -validity 10000 >/dev/null 2>&1

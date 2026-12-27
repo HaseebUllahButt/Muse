@@ -60,7 +60,7 @@ final class UpdateFile {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("No space for update");
         File temp = new File(dir, "download.apk");
         try {
-            download(tag, wifi, active, temp);
+            download(new URL(Release.download(tag)), wifi, active, temp);
             String expected = Updates.digest(c, tag);
             if (!expected.isEmpty() && !expected.equals(sha256(temp))) throw new IOException("Checksum mismatch");
             if (!verified(c, temp, tag)) throw new IOException("Invalid Muse update");
@@ -81,8 +81,7 @@ final class UpdateFile {
         return hex.toString();
     }
 
-    private static void download(String tag, Network wifi, BooleanSupplier active, File temp) throws IOException {
-        URL url = new URL(Release.download(tag));
+    static void download(URL url, Network wifi, BooleanSupplier active, File temp) throws IOException {
         for (int redirects = 0; redirects <= 4; redirects++) {
             if (!active.getAsBoolean()) throw new IOException("Stopped");
             HttpURLConnection conn = (HttpURLConnection) (wifi == null ? url.openConnection() : wifi.openConnection(url));
