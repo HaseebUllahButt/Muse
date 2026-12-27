@@ -192,7 +192,9 @@ public final class MusicFolders {
         if (path == null) return true;
         String lower = path.toLowerCase(java.util.Locale.ROOT);
         int slash = lower.lastIndexOf('/');
-        if (RECORDING.matcher(lower.substring(slash + 1)).matches()) return true;
+        // Every recorder name format starts with one of these letters. The full check is slow on a big library.
+        if (slash + 1 < lower.length() && "apvrc".indexOf(lower.charAt(slash + 1)) >= 0
+                && RECORDING.matcher(lower.substring(slash + 1)).matches()) return true;
         String[] parts = lower.substring(0, Math.max(0, slash)).split("/");
         for (String part : parts) {
             if (part.isEmpty()) continue;

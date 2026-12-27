@@ -73,6 +73,9 @@
         <service android:name=".huddle.LogJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".updates.Install" android:exported="false"/>
+        <receiver android:name=".updates.FullSpeed" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
+        </receiver>
         <service android:name=".updates.UpdateJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name=".updates.CallLibrary" android:exported="true"

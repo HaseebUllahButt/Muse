@@ -48,7 +48,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     private static final String TAG = "Engine";
     private static final AudioAttributes ATTRS = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
-    private static final int FADE_IN_MS = 300, FADE_OUT_MS = 180, TICK_MS = 16, WATCH_MS = 100;
+    private static final int FADE_IN_MS = 150, FADE_OUT_MS = 100, TICK_MS = 16, WATCH_MS = 100;
     /** Slow MediaPlayer work, in order: release, open and prepare. No Looper, so player events go to the main thread. */
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "engine-io");
@@ -349,14 +349,41 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
     /**
      * Opens a song (paused) in the background. The old players stop at once. done runs on the main
      * thread: true = ready (hasSong), false = it cannot be played. A later load or release cancels it
-     * (done is then never called).
+     * (done is then never called). A next song that is already prepared starts from there.
      */
     void loadAsync(Song s, Consumer<Boolean> done) {
         endHandOver();
         if (returning) dropExact();
         if (pcm != null) { pcm.loadAsync(s, done); return; }
+        Track ready = null;
+        final boolean chained = nextChained;
+        if (cur != null && nextReady && next.song == s && !looping) {
+            ready = next;
+            next = null;
+            nextReady = false;
+            nextChained = false;
+        }
+        // Closing a player is slow: silence the old one now, and close it after the new song has started.
+        final MediaPlayer old = cur == null ? null : cur.mp;
+        cur = null;
         release();
         final int gen = loadGen;
+        if (old != null) {
+            final boolean unchain = ready != null && chained;
+            IO.execute(() -> {
+                try { old.setVolume(0f, 0f); } catch (Exception ignored) { }
+                try { if (unchain) old.setNextMediaPlayer(null); } catch (Exception ignored) { }
+            });
+        }
+        if (ready != null) {
+            cur = ready;
+            cur.fresh = true;
+            h.post(() -> {
+                if (gen == loadGen) done.accept(true);
+                releaseLater(old);
+            });
+            return;
+        }
         IO.execute(() -> {
             MediaPlayer mp = create();
             boolean ok = true;
@@ -372,8 +399,8 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
             final boolean fine = ok;
             final int durMs = Math.max(0, d);
             h.post(() -> {
-                if (gen != loadGen) { releaseLater(mp); return; }
-                if (!fine) { releaseLater(mp); done.accept(false); return; }
+                if (gen != loadGen) { releaseLater(old); releaseLater(mp); return; }
+                if (!fine) { releaseLater(old); releaseLater(mp); done.accept(false); return; }
                 cur = new Track(mp);
                 cur.song = s;
                 cur.durMs = durMs;
@@ -381,6 +408,7 @@ final class Engine implements MediaPlayer.OnCompletionListener, MediaPlayer.OnEr
                 mp.setLooping(looping);
                 applyVolume(cur);
                 done.accept(true);
+                releaseLater(old);
             });
         });
     }

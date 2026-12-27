@@ -12,7 +12,7 @@ import android.view.animation.AnimationUtils;
 
 /**
  * Play / pause button layered on the wave. One round black button, the same size when paused and when playing;
- * only its icon morphs between play and pause (250 ms) with a slight scale bounce. While the wave is dragged or
+ * only its icon morphs between play and pause with a slight scale bounce. While the wave is dragged or
  * flung, one small "1:23 / 3:45" label shows the target time above the button; it fades out 600 ms after the
  * release. Touches outside the button are not taken, so they fall through to the wave below.
  */
@@ -26,7 +26,7 @@ public class PlayControlsView extends View {
         void onStop();
     }
 
-    private static final long MORPH_MS = 250, SEEK_MS = 250, RIPPLE_IN_MS = 300, RIPPLE_OUT_MS = 250;
+    private static final long MORPH_MS = 160, SEEK_MS = 250, RIPPLE_IN_MS = 300, RIPPLE_OUT_MS = 250;
     private static final long LABEL_IN_MS = 150, LABEL_HOLD_MS = 600, LABEL_OUT_MS = 250;
     private static final int BLACK = 0xFF000000, WHITE = 0xFFFFFFFF, RIPPLE = 0x55999999, LABEL_BG = 0xB3000000;
     /** Start time "on the next drawn frame": a busy main thread right after a tap must not eat into the morph. */
@@ -99,7 +99,7 @@ public class PlayControlsView extends View {
     /** Sets who hears taps and long-presses. */
     public void setListener(Listener l) { listener = l; }
 
-    /** Switches the icon between play and pause; animate = 250 ms morph with a small bounce. */
+    /** Switches the icon between play and pause; animate = morph with a small bounce. */
     public void setPlaying(boolean playing, boolean animate) {
         float t = playing ? 1 : 0;
         long now = now();

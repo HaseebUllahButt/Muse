@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     }
 
     private void openPlayer() {
+        if (Library.hasPermission(this)) Library.get().load(this, null); // read the songs while the screen is built
         player = Player.init(this);
         dev.player.huddle.Huddle.get(this).restoreRoom(false);
         handleDebugIntent(getIntent());
@@ -91,6 +92,11 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, dev.player.huddle.HuddleActivity.class).setData(intent.getData()));
             intent.setData(null);
         } else if (intent.hasExtra("music_tab")) screen.selectTab(intent.getIntExtra("music_tab", 1));
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        dev.player.updates.FullSpeed.prepare(this, null);
     }
 
     @Override protected void onDestroy() {

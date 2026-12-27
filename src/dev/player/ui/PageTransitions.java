@@ -9,16 +9,16 @@ import android.view.ViewGroup;
 
 /**
  * "Pivot zoom" page swaps for list pages (spec 3.5). Forward: the old page grows to 1.5x and fades out while the new
- * one grows from 0.5x to 1x and fades in, accelerate-decelerate, 250 ms. Back is the reverse. At the end the old page
+ * one grows from 0.5x to 1x and fades in, accelerate-decelerate. Back is the reverse. At the end the old page
  * is removed from the container and its scale and alpha are reset, so it can be reused.
  */
 public final class PageTransitions {
     private PageTransitions() {}
 
     /** Timed transition length (ms). */
-    public static final long DURATION = 250;
+    public static final long DURATION = 170;
     /** Finish times after a back drag: commit and cancel (ms), spec 2.3. */
-    public static final long COMMIT_MS = 250, CANCEL_MS = 500;
+    public static final long COMMIT_MS = 170, CANCEL_MS = 250;
     /** Scale the leaving page reaches going forward (and the returning page starts from going back). */
     public static final float BIG = 1.5f;
     /** Scale the entering page starts from going forward (and the leaving page reaches going back). */

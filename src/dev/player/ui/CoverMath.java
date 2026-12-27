@@ -8,7 +8,7 @@ final class CoverMath {
     static final float PAGE = 0.75f;
     static final float RELEASE_VELOCITY_FACTOR = 0.0001f;
     static final float RELEASE_THRESHOLD = 0.2f;
-    static final float SETTLE_BASE_S = 0.65f;
+    static final float SETTLE_BASE_S = 0.32f;
     static final float SETTLE_FLING_SHARE = 0.2f;
     static final float CATEGORY_THRESHOLD = 0.6f;
     static final float VERTICAL_COMMIT_DP_S = 500f;
@@ -22,7 +22,7 @@ final class CoverMath {
         return 0;
     }
 
-    /** Settle time in ms: speed = remaining/0.65 s + 0.2 x |fling| (fling counts only if it goes the same way). */
+    /** Settle time in ms: speed = remaining/0.32 s + 0.2 x |fling| (fling counts only if it goes the same way). */
     static long settleMs(float remainingPx, float flingPxPerS) {
         float d = Math.abs(remainingPx);
         if (d < 0.5f) return 0;

@@ -50,6 +50,11 @@ for aar in "$CACHE"/play-services-*.aar; do unzip -p "$aar" proguard.txt 2>/dev/
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --lib "$JAR" --min-api 26 --output build/dex \
   --pg-conf tools/shrink.pro --pg-conf build/manifest.pro --pg-conf build/google.pro build/*.jar
 (cd build/dex && zip -qj ../unsigned.apk classes*.dex)
+# The updater gives this list to Android, so a new version runs at full speed at once.
+[ ! -e build/dex/classes2.dex ] || { echo "tools/speed-list.py reads one dex file only." >&2; exit 1; }
+mkdir -p build/extra/assets
+python3 tools/speed-list.py build/dex/classes.dex build/extra/assets/base.dm
+(cd build/extra && zip -qr ../unsigned.apk assets)
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
   -dname "CN=Android Debug" -keyalg RSA -validity 10000 >/dev/null 2>&1

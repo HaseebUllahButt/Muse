@@ -12,6 +12,11 @@ public final class SongName {
             "(?i)\\s*(?:[|｜]|[-–—] |[(\\[])\\s*(?:official (?:music )?(?:audio|video|lyrics?|lyrics? video|visuali[sz]er)"
             + "|lyrics? video|\\d{2,4}\\s*k(?:bps)?|HD|4K)\\s*[)\\]]?\\s*$");
 
+    private static final Pattern UNDERSCORES = Pattern.compile("_{2,}"), SPACES = Pattern.compile("\\s+"),
+            RATE = Pattern.compile("(?i)[(\\[]\\s*\\d{2,4}\\s*k(bps)?\\s*[)\\]]"),
+            NUMBER = Pattern.compile("^\\d{1,3}\\s*[-.]\\s+"),
+            CONTROL = Pattern.compile("[|｜\\p{Cntrl}]+"), DOTS = Pattern.compile("^[. ]+");
+
     private SongName() {}
 
     public static String label(String title, String artist) {
@@ -28,7 +33,21 @@ public final class SongName {
         return t.isEmpty() || a.isEmpty() ? null : new String[]{t, a};
     }
 
+    /** A quick look at the end of the name. Most names have no suffix, and the full check is slow on a big library. */
+    private static boolean maySuffix(String s) {
+        int end = s.length();
+        boolean bracket = false;
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (c == ' ' || c >= '\t' && c <= '\r') end--;
+            else if (!bracket && (c == ')' || c == ']')) { bracket = true; end--; }
+            else return c > 127 || "ocsrkdOCSRKD".indexOf(c) >= 0;
+        }
+        return false;
+    }
+
     private static String clean(String value) {
+        if (!maySuffix(value)) return value.trim();
         String old;
         do {
             old = value;
@@ -47,7 +66,7 @@ public final class SongName {
         String a = artist == null ? "" : artist.trim();
         if (a.equalsIgnoreCase("<unknown>") || a.equalsIgnoreCase("Unknown artist")) a = "";
         String[] named = parse(base);
-        if (named != null && base.contains(SEP) && !SUFFIX.matcher(base).find()
+        if (named != null && base.contains(SEP) && !(maySuffix(base) && SUFFIX.matcher(base).find())
                 && (title == null || !title.trim().equalsIgnoreCase(named[1]))) return named;
         named = parse(clean(base));
         if (named != null) return inOrder(named, a);
@@ -55,10 +74,11 @@ public final class SongName {
         boolean fromFile = t.isEmpty() || t.equals(base);
         if (fromFile) t = base;
         if (fromFile || (t.contains("_") && !t.contains(" "))) {
-            t = t.replaceAll("_{2,}", " - ").replace('_', ' ')
-                    .replaceAll("(?i)[(\\[]\\s*\\d{2,4}\\s*k(bps)?\\s*[)\\]]", "")
-                    .replaceFirst("^\\d{1,3}\\s*[-.]\\s+", "")
-                    .replaceAll("\\s+", " ").trim();
+            if (t.contains("__")) t = UNDERSCORES.matcher(t).replaceAll(" - ");
+            t = t.replace('_', ' ');
+            if (t.indexOf('(') >= 0 || t.indexOf('[') >= 0) t = RATE.matcher(t).replaceAll("");
+            if (!t.isEmpty() && t.charAt(0) >= '0' && t.charAt(0) <= '9') t = NUMBER.matcher(t).replaceFirst("");
+            t = SPACES.matcher(t).replaceAll(" ").trim();
         }
         t = clean(t);
         named = parse(t);
@@ -110,7 +130,8 @@ public final class SongName {
 
     private static String part(String text, String fallback) {
         if (text == null) return fallback;
-        String s = text.replaceAll("[|｜\\p{Cntrl}]+", " ").replaceAll("\\s+", " ").replaceFirst("^[. ]+", "").trim();
+        String s = CONTROL.matcher(text).replaceAll(" ");
+        s = DOTS.matcher(SPACES.matcher(s).replaceAll(" ")).replaceFirst("").trim();
         return s.isEmpty() ? fallback : translate(s, UNSAFE, SAFE);
     }
 

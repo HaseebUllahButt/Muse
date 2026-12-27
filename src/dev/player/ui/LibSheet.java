@@ -132,7 +132,7 @@ public final class LibSheet extends Dialog {
         box.setTranslationY(Ui.dp(400));
         box.post(() -> {
             box.setTranslationY(box.getHeight());
-            box.animate().translationY(0).setDuration(350).setInterpolator(Ease.DECEL2).start();
+            box.animate().translationY(0).setDuration(200).setInterpolator(Ease.DECEL2).start();
         });
     }
 
@@ -144,7 +144,7 @@ public final class LibSheet extends Dialog {
             InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
             if (imm != null) imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
         }
-        box.animate().translationY(Math.max(box.getHeight(), Ui.dp(200))).setDuration(200)
+        box.animate().translationY(Math.max(box.getHeight(), Ui.dp(200))).setDuration(140)
                 .setInterpolator(Ease.ACCEL_DECEL).withEndAction(() -> {
                     try { super.dismiss(); } catch (RuntimeException ignored) { }
                 }).start();

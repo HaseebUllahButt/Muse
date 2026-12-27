@@ -55,7 +55,7 @@ import dev.player.ui.WaveBlockView;
 public class MainScreen extends FrameLayout implements Player.Listener, Huddle.Listener {
     private static final int MINI_ART_PX = 144;
     private static final long NEIGHBOUR_DELAY_MS = 700, NEXT_WAVE_DELAY_MS = 4000;
-    private static final long SCENE_IN_MS = 500, SCENE_OUT_MS = 250, PANEL_IN_MS = 350, PANEL_OUT_MS = 200;
+    private static final long SCENE_IN_MS = 260, SCENE_OUT_MS = 180, PANEL_IN_MS = 200, PANEL_OUT_MS = 140;
     private static final String[] REPEAT_HINTS = {"Repeat off", "Repeat all", "Repeat one"};
 
     private final Player player = Player.get();
@@ -494,7 +494,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
     }
 
     // =====================================================================================
-    // Panels: full-screen pages over everything. 350 ms in, 200 ms out. Back closes the top one.
+    // Panels: full-screen pages over everything. Back closes the top one.
     // =====================================================================================
 
     /** Shows a full-screen panel on top (slides up and fades in). */
@@ -678,15 +678,15 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
             if (commit && panels.contains(v)) {
                 panels.remove(v);
                 viz.setCovered(!panels.isEmpty());
-                if (m == DOWN) v.animate().translationY(h).setDuration(250).setInterpolator(Ease.DECEL1);
-                else v.animate().translationX(w).setDuration(250).setInterpolator(Ease.DECEL1);
+                if (m == DOWN) v.animate().translationY(h).setDuration(160).setInterpolator(Ease.DECEL1);
+                else v.animate().translationX(w).setDuration(160).setInterpolator(Ease.DECEL1);
                 v.animate().withEndAction(() -> removePanelView(v)).start();
-                if (panels.isEmpty()) panelScrim.animate().alpha(0f).setDuration(250).setInterpolator(Ease.DECEL1).start();
+                if (panels.isEmpty()) panelScrim.animate().alpha(0f).setDuration(160).setInterpolator(Ease.DECEL1).start();
                 updateWindowState();
             } else {
-                v.animate().translationX(0f).translationY(0f).setDuration(300).setInterpolator(Ease.OUT_CUBIC)
+                v.animate().translationX(0f).translationY(0f).setDuration(200).setInterpolator(Ease.OUT_CUBIC)
                         .withEndAction(MainScreen.this::invalidate).start();
-                if (panels.size() == 1) panelScrim.animate().alpha(1f).setDuration(300).setInterpolator(Ease.OUT_CUBIC).start();
+                if (panels.size() == 1) panelScrim.animate().alpha(1f).setDuration(200).setInterpolator(Ease.OUT_CUBIC).start();
             }
             MainScreen.this.invalidate();
         }
@@ -979,7 +979,7 @@ public class MainScreen extends FrameLayout implements Player.Listener, Huddle.L
         wave.setScaleY(fs);
     }
 
-    /** Animates to the player (0, 500 ms) or the library (1, 250 ms), decelerate(2). */
+    /** Animates to the player (0) or the library (1), decelerate(2). */
     private void animateScene(float target) {
         if (sceneAnim != null) sceneAnim.cancel();
         if (target == 0 && library.searching()) library.hideKeyboard();

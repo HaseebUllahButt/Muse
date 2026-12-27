@@ -14,7 +14,7 @@ public final class Ease {
     public static final TimeInterpolator DECEL2 = t -> { float u = 1 - t; u *= u; return 1 - u * u; };
     /** Accelerate-decelerate (cosine). */
     public static final TimeInterpolator ACCEL_DECEL = t -> (float) (Math.cos((t + 1) * Math.PI) / 2 + 0.5);
-    /** Programmatic track change on the cover pager, 550 ms. */
+    /** Programmatic track change on the cover pager. */
     public static final TimeInterpolator PAGER_JUMP = bezier(0.5f, 0.1f, 0.15f, 0.99f);
     /** Wave seekbar fling decay and spring-back. */
     public static final TimeInterpolator WAVE = bezier(0.103f, 0.389f, 0.307f, 0.966f);

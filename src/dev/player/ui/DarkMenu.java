@@ -16,10 +16,10 @@ import android.widget.TextView;
 
 /**
  * Our own dark popup menu, drawn inside the app's root layout so it can animate (spec 3.5:
- * popups enter in 350 ms, exit in 200 ms; radius 24, elevation 8). Tap outside or system back closes it.
+ * popups scale and fade; radius 24, elevation 8). Tap outside or system back closes it.
  */
 public class DarkMenu extends FrameLayout {
-    private static final long IN_MS = 350, OUT_MS = 200;
+    private static final long IN_MS = 160, OUT_MS = 110;
 
     private final LinearLayout card;
     private Runnable onDismissed;

@@ -11,7 +11,7 @@ final class NavMath {
     /** Overscroll past the end that changes category, in pages (spec 2.2 / 2.6). */
     static final float CATEGORY_THRESHOLD = 0.6f;
     /** Settle time with no fling, in seconds (spec 2.2). */
-    static final float SETTLE_SECONDS = 0.65f;
+    static final float SETTLE_SECONDS = 0.32f;
     /** Share of the fling speed added to the settle speed (spec 2.2). */
     static final float FLING_SHARE = 0.2f;
     /** Progress past which a drag-driven transition commits (spec 2.3 / 2.6 / 3.5). */
@@ -27,7 +27,7 @@ final class NavMath {
         return 0;
     }
 
-    /** Settle duration in ms: distance / (distance / 0.65 s + 0.2 x |v| when the fling goes the same way). */
+    /** Settle duration in ms: distance / (distance / 0.32 s + 0.2 x |v| when the fling goes the same way). */
     static long settleMillis(float remainingPx, float velocityPxPerSec, boolean sameDirection) {
         float rem = Math.abs(remainingPx);
         if (rem < 0.5f) return 0;

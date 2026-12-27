@@ -89,9 +89,9 @@ public class CoverPagerView extends View {
     private static final int MODE_PAGE = 0, MODE_CAT_OUT = 1, MODE_CAT_IN = 2;
     private static final int V_PROGRESS = 0, V_RUBBER = 1;
     private static final float PAUSED_SCALE = 0.975f;
-    private static final long PLAY_MS = 320, JUMP_MS = 550, ART_FADE_MS = 200, HIRES_FADE_MS = 300;
-    private static final long CAT_IN_MS = 350, CAT_WAIT_MS = 1500;
-    private static final long V_COMMIT_MS = 250, V_CANCEL_MS = 500;
+    private static final long PLAY_MS = 200, JUMP_MS = 300, ART_FADE_MS = 120, HIRES_FADE_MS = 300;
+    private static final long CAT_IN_MS = 220, CAT_WAIT_MS = 1500;
+    private static final long V_COMMIT_MS = 170, V_CANCEL_MS = 250;
     private static final float SHADOW_ALPHA = 0.30f, SHADOW_SCALE = 0.25f;
     private static final String NOTE = "♪";
 
@@ -324,7 +324,7 @@ public class CoverPagerView extends View {
         onPosChanged();
     }
 
-    /** Moves to track index (550 ms, PAGER_JUMP); more than 2 pages away jumps with no animation. */
+    /** Moves to track index (PAGER_JUMP); more than 2 pages away jumps with no animation. */
     public void animateToIndex(int index) {
         if (count == 0) return;
         int i = clampIndex(index);

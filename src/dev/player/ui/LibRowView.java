@@ -19,7 +19,7 @@ import android.view.animation.AnimationUtils;
  * ellipsised on bind, not in onDraw, so long titles never overlap.
  */
 final class LibRowView extends View {
-    private static final long ART_FADE_MS = 200;
+    private static final long ART_FADE_MS = 120;
     private static final String[] NUMS = new String[1000];
     private static final int[] EMPTY_STATE = new int[0];
 

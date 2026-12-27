@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 /** Install Muse itself. Android decides whether a confirmation is required. */
 public final class Install extends BroadcastReceiver {
     static final int ID = 35421;
-    private static final String MANUAL = "update_needs_confirmation";
+    private static final String MANUAL = "update_needs_confirmation", PLAIN = "update_without_speed_list";
 
     static boolean needsConfirmation(Context c, String tag) {
         return tag.equals(Prefs.get(c).getString(MANUAL, ""));
@@ -69,7 +69,8 @@ public final class Install extends BroadcastReceiver {
         PackageInstaller installer = c.getPackageManager().getPackageInstaller();
         var params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(c.getPackageName());
-        params.setSize(apk.length());
+        byte[] speed = Prefs.bool(c, PLAIN, false) ? null : FullSpeed.list(apk);
+        params.setSize(apk.length() + (speed == null ? 0 : speed.length));
         if (Build.VERSION.SDK_INT >= 31)
             params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         int id = installer.createSession(params);
@@ -79,6 +80,10 @@ public final class Install extends BroadcastReceiver {
                     var out = session.openWrite("base.apk", 0, apk.length())) {
                 byte[] buffer = new byte[65536];
                 for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                session.fsync(out);
+            }
+            if (speed != null) try (var out = session.openWrite("base.dm", 0, speed.length)) {
+                out.write(speed);
                 session.fsync(out);
             }
             if (!active.getAsBoolean()) return false;
@@ -114,6 +119,9 @@ public final class Install extends BroadcastReceiver {
             int id = result.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
             try { c.getPackageManager().getPackageInstaller().abandonSession(id); }
             catch (RuntimeException ignored) { }
+        } else if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+            // This phone may refuse the speed list. The next try sends only the app.
+            Prefs.get(c).edit().putBoolean(PLAIN, true).apply();
         }
         Prefs.get(c).edit().putString(MANUAL, tag).apply();
         if (status == PackageInstaller.STATUS_FAILURE_ABORTED && !automatic) return;
